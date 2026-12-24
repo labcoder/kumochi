@@ -7,15 +7,15 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, IntoElement, Memo, ParentElement, Signal, Styled, cleanup, computed, dynamic, each,
-    effect, open_url, px, signal, spawn, view, when,
+    Accessible, Element, IntoElement, Memo, ParentElement, Signal, Styled, cleanup, computed,
+    dynamic, each, effect, element_ref, open_url, px, signal, spawn, untracked, view, when,
 };
 
 use crate::platform::shell::connections::{Input, Projection, Visit};
 use crate::ui::theme::Size;
 
 use super::Settings;
-use crate::ui::button::{Kind, action, action_button, compact, growing};
+use crate::ui::button::{Kind, action, action_button, compact, compact_link, growing};
 use crate::ui::dropdown::fitting_dropdown;
 use crate::ui::question::question;
 use crate::ui::setting::{action_strip, title};
@@ -263,37 +263,76 @@ fn provider_row(
 }
 
 /// A row's buttons. Each stays, and so keeps the focus, while the row offers the same thing under the
-/// same words, and a press sends the action of the row as it shows then.
+/// same words, and a press sends the action of the row as it shows then. A row takes its Check away as
+/// it starts checking, so one with the focus stays until the focus leaves: while the row doesn't offer
+/// it, it only looks and reads as unavailable, and a press on it does nothing.
 fn actions(
     provider: Provider,
     offered: impl Fn() -> Vec<Action> + 'static,
     press: impl Fn(Provider, Action) + Clone + 'static,
 ) -> impl IntoElement {
+    let offered = computed(offered);
+    let checks = computed(move || offered.with(|all| all.iter().any(is_check)));
+    let held = signal(None::<Action>);
+    let all = move || {
+        let mut all = offered.get();
+        if let Some(check) = held.get().filter(|_| !checks.get()) {
+            let after =
+                |it: &Action| matches!(it.kind(), ActionKind::Disconnect | ActionKind::CopyCode);
+            all.insert(all.iter().position(after).unwrap_or(all.len()), check);
+        }
+        all
+    };
     action_strip().child(each(
-        offered,
-        |action| (action.kind(), action.label()),
+        all,
+        |action| (action.kind(), (!is_check(action)).then(|| action.label())),
         move |shown, _| {
-            let strings = catalog();
-            let (kind, label) = shown.with_untracked(|it| (it.kind(), strings.get(it.label())));
-            let name = format!("{}, {label}", strings.get(provider.title()));
-            let (look, dense) = match kind {
-                ActionKind::PasteKey | ActionKind::CancelSignIn => (Kind::Secondary, false),
-                ActionKind::CopyCode => (Kind::Link, false),
-                ActionKind::Check => (Kind::Link, true),
-                ActionKind::Disconnect => (Kind::Secondary, true),
-                ActionKind::SignIn => (Kind::Primary, false),
+            let kind = shown.with_untracked(Action::kind);
+            let label = move || catalog().get(shown.with(Action::label));
+            let off = move || kind == ActionKind::Check && !checks.get();
+            let name = move || {
+                let name = format!("{}, {}", catalog().get(provider.title()), label());
+                if off() {
+                    catalog().with_model(Text::LocalUnavailable, &name)
+                } else {
+                    name
+                }
+            };
+            let words = move || SharedString::from(label());
+            let button = match kind {
+                ActionKind::PasteKey | ActionKind::CancelSignIn => {
+                    action_button(words, Kind::Secondary, || false)
+                }
+                ActionKind::CopyCode => action_button(words, Kind::Link, || false),
+                ActionKind::Check => growing(compact_link(words, off), ButtonSize::Compact),
+                ActionKind::Disconnect => growing(
+                    compact(words, Kind::Secondary, || false),
+                    ButtonSize::Compact,
+                ),
+                ActionKind::SignIn => action_button(words, Kind::Primary, || false),
+            };
+            let button = if kind == ActionKind::Check {
+                let check = element_ref();
+                check.on_focus_in(move || held.set(Some(shown.get_untracked())));
+                check.on_focus_out(move || held.set(None));
+                button.element_ref(&check)
+            } else {
+                button
             };
             let press = press.clone();
-            let button = if dense {
-                growing(compact(label, look, || false), ButtonSize::Compact)
-            } else {
-                action_button(label, look, || false)
-            };
             button
-                .on_press(move || press(provider, shown.get_untracked()))
-                .accessibility_label(name)
+                .on_press(move || {
+                    if !untracked(off) {
+                        press(provider, shown.get_untracked());
+                    }
+                })
+                .accessibility_label(move || Some(name().into()))
         },
     ))
+}
+
+fn is_check(action: &Action) -> bool {
+    action.kind() == ActionKind::Check
 }
 
 fn github_details(

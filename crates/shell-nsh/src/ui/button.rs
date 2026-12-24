@@ -208,6 +208,15 @@ pub(crate) fn compact_link_with_confirmation(
         }))
 }
 
+/// A compact link that only looks disabled while `off`, for one that has to keep the focus: the system
+/// takes it from a disabled control.
+pub(crate) fn compact_link(
+    label: impl IntoReactive<SharedString>,
+    off: impl Fn() -> bool + 'static,
+) -> ButtonElement {
+    frame(Kind::Link, Size::Compact.metrics(), || false).child(button_label(label, Kind::Link, off))
+}
+
 /// The width of a [`compact_icon`] button.
 pub(crate) const COMPACT_ICON: f32 = Size::Compact.metrics().height;
 

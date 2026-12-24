@@ -538,6 +538,7 @@ fn a_rows_buttons_stay_while_the_row_says_something_else() {
                 named.unwrap_or_else(|| panic!("no {name}"))
             });
             assert_eq!(*mounted.get_or_insert(buttons), buttons, "{says}");
+            assert!(core.listens(buttons[1], EventKind::Press), "{says}");
             assert!(core.component_event(buttons[0], EventKind::Press, &press));
             checks.extend(
                 row.actions
@@ -548,5 +549,145 @@ fn a_rows_buttons_stay_while_the_row_says_something_else() {
         }
         assert_eq!(PRESSED.take(), checks);
         assert_ne!(checks[0], checks[1]);
+    }
+}
+
+/// Someone who presses Check stays on it while the row checks and offers nothing, and as it comes back
+/// under other words. Until then its name says it's unavailable and a press does nothing, and it goes
+/// once the focus leaves. Mutations: offer only what the row does; keep it without the focus; send its
+/// press; know it by its words; name it the same throughout.
+#[test]
+fn a_focused_check_stays_while_its_row_checks() {
+    use crate::platform::shell::connections::Inline;
+    use kumochi_protocol::message::{GitHubLogin, GitHubView};
+    let key = |anthropic| LinkEvent::Connections {
+        generation: 1,
+        view: ConnectionsView {
+            anthropic,
+            anthropic_revision: Some(1),
+            claude_code: ClaudeCodeView::NotFound,
+        },
+    };
+    let login = || GitHubLogin::new("example").expect("fixture login");
+    let github = |view| LinkEvent::GitHub {
+        generation: 1,
+        view,
+        received_at: Instant::now(),
+    };
+    let refused = || key(KeyView::Rejected(KeyRejection::Credit));
+    let typed = Inline {
+        verified: false,
+        busy: false,
+    };
+    let key_name = "Anthropic API key, Check connection";
+    let cases = [
+        (
+            Provider::ClaudeKey,
+            None,
+            [refused(), key(KeyView::Checking), refused()],
+            [key_name; 2],
+        ),
+        (
+            Provider::ClaudeKey,
+            Some(typed),
+            [refused(), key(KeyView::Checking), refused()],
+            [key_name; 2],
+        ),
+        (
+            Provider::GitHub,
+            None,
+            [
+                github(GitHubView::ConnectedUnlisted {
+                    login: login(),
+                    listing: false,
+                }),
+                github(GitHubView::ConnectedUnlisted {
+                    login: login(),
+                    listing: true,
+                }),
+                github(GitHubView::NotVerified { login: login() }),
+            ],
+            ["GitHub, Refresh", "GitHub, Check again"],
+        ),
+    ];
+    for (provider, inline, events, [before, after]) in cases {
+        let now = Instant::now();
+        let mut model = Connections::default();
+        model.set_session(Some(1));
+        model.open(Surface::Settings, |_| false);
+        let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+        core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+        core.mount_root(&Root::new::<LiveRows>(|| ()));
+        let mut items = core.commit().expect("mounted connections").items;
+        let whole = items.iter().find_map(|item| match item {
+            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
+            _ => None,
+        });
+        let whole = whole.expect("the rows' own press");
+        let press = nsh_core::EventPayload::Press(nsh_core::PressEvent::default());
+        let mut show =
+            |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, event: &LinkEvent| {
+                model.receive(event, now, |_| false);
+                let rows = model.rows(now);
+                let row = rows.iter().find(|row| row.provider == provider);
+                let offered = row.expect("the row").actions.iter();
+                let offered = offered.clone().any(|it| it.kind() == ActionKind::Check);
+                NEXT.set(Some(Projection {
+                    rows,
+                    inline,
+                    ..Projection::default()
+                }));
+                assert!(core.component_event(whole, EventKind::Press, &press));
+                items.extend(core.commit().map_or_default(|batch| batch.items));
+                offered
+            };
+        let named = |items: &[MountItem], id| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id: it, props } if *it == id => {
+                    props.accessibility.label.as_deref().map(str::to_owned)
+                }
+                _ => None,
+            })
+        };
+        assert!(show(&mut core, &mut items, &events[0]));
+        let check = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some(before) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        });
+        let check = check.unwrap_or_else(|| panic!("no {before}"));
+        let focus = |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, states, event| {
+            core.set_states(check, states);
+            core.component_event(check, event, &nsh_core::EventPayload::None);
+            core.run_frame(nsh_core::time::now());
+            items.extend(core.commit().map_or_default(|batch| batch.items));
+        };
+        focus(
+            &mut core,
+            &mut items,
+            nsh_core::tailwind::state::FOCUSED,
+            EventKind::Focus,
+        );
+
+        assert!(!show(&mut core, &mut items, &events[1]));
+        assert_eq!(named(&items, check), Some(format!("{before}, unavailable")));
+        assert!(core.component_event(check, EventKind::Press, &press));
+        assert_eq!(PRESSED.take(), []);
+
+        assert!(show(&mut core, &mut items, &events[2]));
+        assert_eq!(named(&items, check).as_deref(), Some(after));
+        assert!(core.component_event(check, EventKind::Press, &press));
+        assert_eq!(PRESSED.take().len(), 1);
+
+        assert!(!show(&mut core, &mut items, &events[1]));
+        assert!(core.listens(check, EventKind::Press));
+        focus(&mut core, &mut items, 0, EventKind::Blur);
+        assert!(
+            !core.listens(check, EventKind::Press),
+            "gone with the focus"
+        );
     }
 }
