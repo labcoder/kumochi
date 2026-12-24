@@ -1450,21 +1450,23 @@ fn leaving_settles_a_native_write_once_even_before_its_result_arrives() {
 }
 
 /// A sent turn names its new task before or after the field shows the clear. Either way the task's
-/// box opens without the sent words, and with whatever was typed since the press; words typed into
-/// the sent ones keep the whole field. Mutation: decline a clear the field didn't show.
+/// box opens without the sent words, and with whatever was typed since the press; words typed before
+/// or into the sent ones keep the whole field. Mutation: decline a clear the field didn't show.
 #[test]
 fn a_new_tasks_box_opens_without_the_words_that_made_it() {
     let edits = [
         (None, ""),
         (Some(("a picnic with cake", 8, 10)), "with cake"),
         (Some(("my a picnic", 0, 3)), "my a picnic"),
+        (Some(("a big picnic", 2, 4)), "a big picnic"),
     ];
     for shown_first in [true, false] {
         for (typed, left) in edits {
             let runtime = Runtime::default();
             let _entered = runtime.enter();
             let mut desk = Desk::new();
-            let (field, new) = new_task_sent(&mut desk, "a picnic");
+            let (field, new, clear) = new_task_sent(&mut desk, "a picnic", CLOUD);
+            desk.editors.told(clear);
             if let Some((text, at, inserted)) = typed {
                 assert!(field.native_edit(&nsh_core::StampedEdit {
                     text: text.into(),
@@ -1503,31 +1505,148 @@ fn a_new_tasks_box_opens_without_the_words_that_made_it() {
     }
 }
 
-/// A key the New field hears after its box left, before it showed the clear, isn't lost: its whole
-/// text reaches the task's box. Mutation: leave at a stamp the field never showed.
+/// A key the New field hears after its box left, before it showed the clear, reaches the task's box
+/// without the sent words, or with all of them where the edit doesn't show they're whole. Words sent
+/// to the model on this computer then still ask before a cloud model gets them. Mutations: leave at a
+/// stamp the field never showed; keep the sent words in every late text; take them off by the text
+/// alone; let the clear end whose they were.
 #[test]
-fn a_key_after_an_unshown_clears_leave_reaches_the_new_task() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let mut desk = Desk::new();
-    let (field, new) = new_task_sent(&mut desk, "a picnic");
-    let shown = field.stamp();
-    let task = named(&mut desk, new);
-    field.hold();
-    assert!(!field.native_edit(&nsh_core::StampedEdit {
-        text: "a picnic!".into(),
-        stamp: shown,
-        splice: None,
-    }));
-    desk.settle();
-    field.release();
-    field.follow(Some((task, desk.custody.pane())));
-    desk.settle();
-    assert_eq!(field.draft.get_untracked(), "a picnic!");
+fn a_late_key_brings_no_whole_sent_words_and_keeps_whose_the_rest_were() {
+    let typed = |start, end, inserted| {
+        Some(InputSplice {
+            start,
+            end,
+            inserted,
+        })
+    };
+    for (edits, left) in [
+        (&[("a picnic!", typed(8, 8, 1))][..], "!"),
+        (
+            &[
+                ("a picnic!", typed(8, 8, 1)),
+                ("a picnic!?", typed(9, 9, 1)),
+            ],
+            "!?",
+        ),
+        (&[("a picnics", typed(0, 8, 9))], "a picnics"),
+        (&[("a picnic!", None)], "a picnic!"),
+        (&[("picnic", typed(0, 2, 0))], "picnic"),
+    ] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (field, new, clear) = new_task_sent(&mut desk, "a picnic", Reader::Local);
+        desk.editors.told(clear);
+        let shown = field.stamp();
+        let task = named(&mut desk, new);
+        field.hold();
+        for (text, splice) in edits {
+            assert!(!field.native_edit(&nsh_core::StampedEdit {
+                text: (*text).into(),
+                stamp: shown,
+                splice: *splice,
+            }));
+        }
+        desk.settle();
+        field.release();
+        field.follow(Some((task, desk.custody.pane())));
+        desk.settle();
+        assert_eq!(field.draft.get_untracked(), left, "{edits:?}");
+        field.press(Seen::default());
+        assert_eq!(desk.decide_for(&luna()), None, "{edits:?}: the line first");
+    }
 }
 
-/// A New box that sent `words`, whose field was given the clear and hasn't shown it.
-fn new_task_sent(desk: &mut Desk, words: &str) -> (BoxEditor, SlotKey) {
+/// A clear that waited behind a composition as the box left takes the sent words too. What the
+/// composition puts in after reaches the task's box: the field says no range for it, so the sent
+/// words come with it, and still ask before a cloud model gets them. Mutation: decline the waiting
+/// clear.
+#[test]
+fn a_clear_waiting_behind_a_composition_goes_with_the_box() {
+    for (composed, left) in [(None, ""), (Some("a picnicにほん"), "a picnicにほん")] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (field, new, clear) = new_task_sent(&mut desk, "a picnic", Reader::Local);
+        field.begin_composition();
+        desk.editors.told(clear);
+        assert!(field.value()().stage.is_none(), "the clear waits");
+        let shown = field.stamp();
+        let task = named(&mut desk, new);
+        field.follow(Some((task, desk.custody.pane())));
+        desk.settle();
+        assert_eq!(field.draft.get_untracked(), "", "{composed:?}");
+        if let Some(text) = composed {
+            assert!(!field.native_edit(&nsh_core::StampedEdit {
+                text: text.into(),
+                stamp: shown,
+                splice: None,
+            }));
+        }
+        assert!(!field.end_composition());
+        desk.settle();
+        while let StampedValue {
+            stamp,
+            stage: Some(stage),
+            ..
+        } = field.value()()
+        {
+            let shown = stage.claim();
+            field.delivered(nsh_core::InputWrite { stamp, shown });
+            desk.settle();
+        }
+        assert_eq!(field.phase.get_untracked(), Phase::Writes);
+        assert_eq!(field.draft.get_untracked(), left);
+        if composed.is_some() {
+            field.press(Seen::default());
+            assert_eq!(desk.decide_for(&luna()), None, "the line first");
+        }
+    }
+}
+
+/// The brain is lost before it saved the new task, whose name made the box's field again before or
+/// after it showed the clear: New's box has the words once, nothing waits behind Restore, and they
+/// send again. Mutation: decline a clear the field didn't show.
+#[test]
+fn a_field_made_again_before_its_clear_landed_keeps_no_second_copy_of_the_words() {
+    for shown_first in [true, false] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (field, new, clear) = new_task_sent(&mut desk, "plan the trip", CLOUD);
+        desk.editors.told(clear);
+        if shown_first {
+            assert!(field.value()().stage.expect("staged").claim());
+        }
+        let task = named(&mut desk, new);
+        field.follow(Some((task, desk.custody.pane())));
+        desk.settle();
+        let _ = desk.custody.intent(Shown::Chat);
+        field.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+        desk.settle();
+        let _ = desk.custody.lost(PAIR);
+        let _ = desk.custody.intent(Shown::Detail(new));
+        field.follow(Some((new, desk.custody.pane())));
+        desk.settle();
+        let case = format!("the clear shown first: {shown_first}");
+        assert_eq!(field.draft.get_untracked(), "plan the trip", "{case}");
+        assert_eq!(desk.custody.held(new), None, "{case}: only in the box");
+        field.press(Seen::default());
+        desk.settle();
+        let pressed = desk.decide(Admission::Proceed);
+        assert!(matches!(pressed, Pressed::Send(_)), "{case}: {pressed:?}");
+    }
+}
+
+fn luna() -> Reader {
+    Reader::Cloud(ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("luna").expect("a slug"),
+    })
+}
+
+/// A New box that sent `words` to `to`, and the clear the pump would tell it.
+fn new_task_sent(desk: &mut Desk, words: &str, to: Reader) -> (BoxEditor, SlotKey, BoxTold) {
     let field = desk.mount();
     let new = desk.custody.new_draft();
     let _ = desk.custody.intent(Shown::Detail(new));
@@ -1537,16 +1656,19 @@ fn new_task_sent(desk: &mut Desk, words: &str) -> (BoxEditor, SlotKey) {
     assert!(field.edited(words));
     field.press(Seen::default());
     desk.settle();
-    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+    let Some(BoxInput::Press { source, .. }) = desk.pressed.pop() else {
+        panic!("a box pressed");
+    };
+    let facts = Facts {
+        to,
+        ..facts(Admission::Proceed)
+    };
+    let Pressed::Send(permit) = desk.custody.press(source, Kind::Plain, &facts) else {
         panic!("the press sends");
     };
     let write = desk.custody.sent(permit, 1, words.into()).clear.unwrap();
-    desk.editors.told(BoxTold::Clear {
-        write,
-        sent: words.into(),
-    });
-    assert!(field.value()().stage.is_some());
-    (field, new)
+    let sent = words.into();
+    (field, new, BoxTold::Clear { write, sent })
 }
 
 /// The brain names the task the turn from `new` made.
@@ -1975,10 +2097,7 @@ fn a_box_starts_on_a_stamp() {
 
 /// A field with words that were for the model on this computer, sent to Luna once: the line shows.
 fn under_the_line(desk: &mut Desk) -> (BoxEditor, Reader) {
-    let luna = Reader::Cloud(ScreenRecipient {
-        connection: ConnectionKind::ChatGpt,
-        slug: ModelSlug::new("luna").expect("a slug"),
-    });
+    let luna = luna();
     let home = (desk.custody).spoken_home(SlotKey::Kumo, "mine".into(), &Reader::Local);
     assert_eq!(home, None, "parked");
     let field = desk.mount();
