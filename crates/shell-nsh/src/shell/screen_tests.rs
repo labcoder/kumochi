@@ -4672,14 +4672,15 @@ enum Refills {
     Taken,
     /// Something was typed since, so they wait behind Restore.
     TypedSince,
-    /// Another conversation shows.
+    /// The box left it for another conversation, where the check was ticked since.
     Elsewhere,
 }
 
 /// Esc, or the box's Stop, after a pictured send was written and before its run is named: the person
 /// cancelled, so the words come back with their check and no line, and the next Send takes a fresh
 /// lease. The check never comes back to other words. Mutations: say the capture failed; say the
-/// words weren't sent; put the check back before the field answers; put it back wherever the box is.
+/// words weren't sent; put the check back before the field answers; put it back over one ticked
+/// elsewhere; drop it unsaid there.
 #[test]
 fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
     use chat::boxed::{BoxInput, BoxTold};
@@ -4714,8 +4715,14 @@ fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
         let told = std::iter::from_fn(|| typed.heard.try_recv().ok());
         assert_eq!(told.filter(|told| *told == cancel).count(), 1, "{state}");
         if let Refills::Elsewhere = refills {
+            let source = typed.at.expect("the clear applied");
+            let words = String::new().into();
+            let leave = BoxInput::Leave { source, words };
+            typed.ask(chat::compose::Input::Box(leave), now);
             assert!(typed.shell.chat.runs_mut().select_thread(None));
+            drop(typed.told_box(now));
             typed.tick(now);
+            assert!(typed.checked(), "{state}: ticked in the other chat");
         }
         typed.shell.apply(LinkEvent::CaptureDone {
             generation: 1,
@@ -4728,21 +4735,25 @@ fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
             reason: None,
         });
         let told = typed.told_box(now);
-        let [chat::compose::Told::Box(BoxTold::Write(refill))] = &told[..] else {
-            panic!("{state}: the words and nothing else: {told:?}");
-        };
-        assert_eq!(refill.words.as_str(), WORDS, "{state}");
-        match refills {
-            Refills::Taken => typed.apply(refill, now),
-            Refills::TypedSince => {
+        match (refills, &told[..]) {
+            (Refills::Elsewhere, []) => {}
+            (
+                Refills::Taken | Refills::TypedSince,
+                [chat::compose::Told::Box(BoxTold::Write(refill))],
+            ) => {
+                assert_eq!(refill.words.as_str(), WORDS, "{state}");
                 assert!(!typed.checked(), "{state}: until the field answers");
-                let at = typed.at.expect("the clear applied");
-                let id = refill.id;
-                let answer = Answer::Declined(Source { edits: 1, ..at });
-                let answered = chat::compose::Input::Box(BoxInput::Answered { id, answer });
-                typed.ask(answered, now);
+                if let Refills::Taken = refills {
+                    typed.apply(refill, now);
+                } else {
+                    let at = typed.at.expect("the clear applied");
+                    let id = refill.id;
+                    let answer = Answer::Declined(Source { edits: 1, ..at });
+                    let answered = chat::compose::Input::Box(BoxInput::Answered { id, answer });
+                    typed.ask(answered, now);
+                }
             }
-            Refills::Elsewhere => {}
+            _ => panic!("{state}: the words and nothing else: {told:?}"),
         }
         let told = typed.told_box(now);
         assert!(told.is_empty(), "{state}: {told:?}");
@@ -4759,6 +4770,7 @@ fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
                 continue;
             }
             Refills::Elsewhere => {
+                assert!(screen.included.is_some(), "{state}: its own check stays");
                 assert_eq!(screen.gone, None, "{state}: this message lost nothing");
                 assert!(typed.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
                 let back = typed.screen(now).expect("the button shows");

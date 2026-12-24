@@ -160,6 +160,8 @@ impl Model {
         let Some((slot, check)) = compose.stopped.take_if(settled) else {
             return;
         };
+        // shortcut: a hold's words coming home here in the same gap would get the check too, shown
+        // before anything is sent; have `box_heard` name the words that came if that's ever seen.
         let back = custody.given_back(slot).is_some();
         custody.end_given_back(slot);
         if back && compose.screen.is_none() {
