@@ -5447,6 +5447,13 @@ space. While the page loads, the loading line can be shorter than
 the Older messages button it stands in for. The list can't scroll above its start, so the message
 sits higher by the difference until the page arrives.
 
+Chat may not know the reader's place when a page lands: the engine refuses a wheel's sample that was
+taken before the list's last change, and at the very start no other sample follows it. The list's
+own offset is still right then, so the list holds its first visible row by itself, at its very
+start too because Chat listens for `on_load_more_at_start`. The `nsh-core` patch makes it hold the
+next row when the page replaces that one, as it does a loading line. The key Chat gives the list for
+a day's line includes the row under it, so older messages of the same day replace that line too.
+
 The list takes a scroll to a row by the row's number, and reads it after the same commit's row
 changes. A newer page can land in the frame that would put the reader back at their message, and
 evict rows above it: the number would then name a later message. So that scroll waits while the
