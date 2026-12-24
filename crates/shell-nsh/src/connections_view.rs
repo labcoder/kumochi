@@ -7,8 +7,9 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, Element, IntoElement, Memo, ParentElement, Signal, Styled, cleanup, computed,
-    dynamic, each, effect, element_ref, open_url, px, signal, spawn, untracked, view, when,
+    Accessible, Element, IntoElement, Memo, ParentElement, SharedString, Signal, Styled, cleanup,
+    computed, dynamic, each, effect, element_ref, open_url, px, signal, spawn, untracked, view,
+    when,
 };
 
 use crate::platform::shell::connections::{Input, Projection, Visit};

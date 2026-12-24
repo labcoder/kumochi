@@ -665,6 +665,8 @@ fn a_focused_check_stays_while_its_row_checks() {
             core.run_frame(nsh_core::time::now());
             items.extend(core.commit().map_or_default(|batch| batch.items));
         };
+        core.run_frame(nsh_core::time::now());
+        items.extend(core.commit().map_or_default(|batch| batch.items));
         focus(
             &mut core,
             &mut items,

@@ -2391,8 +2391,21 @@ fn looking_for_a_server_keeps_the_focus() {
             }));
         });
         let find = catalog().get(Text::LocalFind);
-        let (_, now) = page.named(AccessibilityRole::Button, &find);
-        assert!(!now.state.disabled, "busy: {busy}");
+        let texts = page.page.texts();
+        let (words, ..) = texts
+            .iter()
+            .find(|(.., text)| *text == find)
+            .expect("Find models");
+        let path = path_from_root(&page.page.items, *words);
+        let now = page.page.items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if path.contains(id) && props.accessibility.role == AccessibilityRole::Button =>
+            {
+                Some(props.accessibility.state.disabled)
+            }
+            _ => None,
+        });
+        assert_eq!(now, Some(false), "busy: {busy}");
     }
     let mut inputs = page.page.items.iter().filter_map(|item| match item {
         MountItem::Input { config, .. } => Some(config.submit()),
