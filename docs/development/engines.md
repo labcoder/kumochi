@@ -1100,7 +1100,7 @@ As the brain starts, `Brain::check_saved_server` starts one for the server in
 `LOCAL_CHAT` is off `LoopbackEndpoint::configured` refuses its address, so the route reads
 `LocalOff` and nothing is contacted. Saving, changing or removing the server in
 [settings](settings.md#config-keys) starts a check at once, and `CheckLocalServer` starts another for
-a server that wasn't running. So does a turn to one that isn't Ready; nothing else checks again.
+a server that wasn't running. So does a turn to one that isn't Ready, and so does a hold refused for that; nothing else checks again.
 
 The shell follows it in `ControlToShell::LocalServer`: the saved address, model id and pictures
 answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. It's sent on connect

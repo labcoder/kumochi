@@ -971,12 +971,21 @@ impl Brain {
         if Instant::now() >= hold.deadline {
             return self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link);
         }
-        if hold
-            .snapshot
-            .as_ref()
-            .is_some_and(|snapshot| !self.coordinator.admits_hold(snapshot))
+        if let Some(snapshot) = &hold.snapshot
+            && !self.coordinator.admits_hold(snapshot)
         {
-            return self.hold_end(HoldStatus::Failed(HoldFailure::ChoiceChanged), link);
+            let failure = if snapshot.arrived.is_empty() {
+                HoldFailure::NoConnection
+            } else {
+                HoldFailure::ChoiceChanged
+            };
+            let local = snapshot.kind() == ConnectionKind::LocalChat;
+            self.hold_end(HoldStatus::Failed(failure), link)?;
+            return if local {
+                self.look_for_server(link)
+            } else {
+                Ok(())
+            };
         }
         let (state, stt) = self.hold_voice();
         if state == PartState::Loading && hold.ask.is_none() {
