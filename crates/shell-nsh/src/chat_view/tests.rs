@@ -2377,6 +2377,7 @@ pub(crate) fn assert_send_follows(chat: Chat, send: impl FnOnce()) {
 }
 
 struct ThumbHost {
+    clock: Cell<f64>,
     state: RefCell<ScrollState>,
     viewport: Size<Points>,
     reader: Cell<Option<Points>>,
@@ -2392,7 +2393,7 @@ impl ScrollHost for ThumbHost {
     }
 
     fn now(&self) -> f64 {
-        0.0
+        self.clock.get()
     }
 
     fn listens(&self, _: EventKind) -> bool {
@@ -2422,6 +2423,7 @@ fn scroll_host(sample: &ReaderScrollEvent) -> ThumbHost {
     state.y = sample.offset.y;
     state.indicator = true;
     ThumbHost {
+        clock: Cell::default(),
         state: RefCell::new(state),
         viewport: sample.size,
         reader: Cell::new(None),
@@ -3721,6 +3723,56 @@ fn a_page_the_older_button_asks_for_keeps_the_reader() {
     m.change(Change::Publish);
     older_page_arrives(&mut m, &PageEventKind::User, Some(151));
     assert_kept(&m, FIRST_ROW, before);
+}
+
+/// A frame in which the list's own scrolls reach the wheel's host as they are mounted.
+fn frame_with_host(m: &mut Mounted, host: &ThumbHost) {
+    let list = m.list();
+    m.flush(Frames::Hold);
+    m.core.run_frame(nsh_core::time::now());
+    m.flush_with_mounts(Frames::Hold, |item| match item {
+        MountItem::ScrollBy { id, dx, dy } if *id == list => {
+            scroll::scroll_by(host, point(*dx, *dy));
+        }
+        MountItem::Command { id, command } if *id == list => scroll::command(host, command),
+        MountItem::ScrollContent { id, size } if *id == list => scroll::content(host, *size),
+        _ => {}
+    });
+    while let Ok(input) = m.sent() {
+        m.chat.fixture_input(&input);
+    }
+}
+
+#[test]
+fn an_older_page_lets_a_turned_wheel_glide_on() {
+    let mut m = notched_to_the_top(480.0, 250);
+    let before = seen_at(&m, FIRST_ROW);
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    let host = scroll_host(&m.physical_sample());
+    route_wheel(&mut m, 1.0);
+    scroll::wheel_step(&host, point(px(0.0), px(55.0)));
+    // The page lands before the wheel's first frame.
+    m.chat.fixture_update(|threads, _| {
+        reply(threads, &older(Some(201)), 151..=200, Some(151));
+    });
+    m.changes.try_send(Change::Publish).expect("receiver");
+    frame_with_host(&mut m, &host);
+    assert_eq!(m.window(), (151, 250), "one page more");
+    assert_kept(&m, FIRST_ROW, before);
+    for frame in 0..40 {
+        host.clock.set(f64::from(frame) * 8.0);
+        scroll::frame(&host, host.clock.get());
+        if let Some(y) = host.reader.take() {
+            let from = m.physical_sample().offset.y;
+            m.move_to(y.0);
+            let mut sample = m.physical_sample();
+            sample.delta.y = y - from;
+            m.native_reader(sample);
+        }
+        frame_with_host(&mut m, &host);
+    }
+    assert_kept(&m, FIRST_ROW, before - 55.0);
 }
 
 /// The numbers of the "Row N" messages in the list's view.

@@ -747,12 +747,8 @@ impl List {
             let stamp = self.invalidate();
             if active && width.0 > 0.0 {
                 // With the new rows, not a frame later: at its very start the list holds no row.
-                if matches!(conversation.reading.get_untracked(), Reading::At(_))
-                    && conversation.known_end.get().is_some()
-                    && self.viewport.get() == visit.map(|v| (v, Viewport::Measured))
-                {
-                    self.restore();
-                }
+                let held =
+                    self.viewport.get() == visit.map(|v| (v, Viewport::Measured)) && self.hold();
                 request_animation_frame(move |_| {
                     if self.accepts(visit)
                         && self.width.get_untracked() == width
@@ -775,7 +771,9 @@ impl List {
                                 self.remeasure();
                             }
                             _ => {
-                                self.restore();
+                                if !held {
+                                    self.restore();
+                                }
                                 self.look();
                             }
                         }

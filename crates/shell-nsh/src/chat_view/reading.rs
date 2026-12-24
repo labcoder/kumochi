@@ -52,22 +52,12 @@ impl List {
     pub(super) fn restore(self) {
         let c = self.conversation;
         let reading = c.reading.get_untracked();
-        let width = self.column_width();
         if reading != Reading::Following
-            && width.0 > 0.0
-            && self.height.get_untracked().0 > 0.0
-            && let Some(place) = c.known_end.get()
-            && let Some(index) = c
-                .page
-                .with_untracked(|p| p.rows.iter().position(|&(k, _)| k == place.key))
+            && let Some((index, from_top)) = self.held_row()
         {
             self.delta_basis.replace(None);
-            self.element.scroll_to_index(
-                u32::try_from(index).expect("bounded chat rows"),
-                percentage(0.0),
-                px(-place.at_width(width).0),
-                false,
-            );
+            self.element
+                .scroll_to_index(index, percentage(0.0), from_top, false);
             return;
         }
         match reading {
@@ -101,6 +91,33 @@ impl List {
                 }
             }
         }
+    }
+
+    /// Where the held row stands now and how far below the list's top it belongs.
+    fn held_row(self) -> Option<(u32, Points)> {
+        let (c, width) = (self.conversation, self.column_width());
+        let place = c
+            .known_end
+            .get()
+            .filter(|_| width.0 > 0.0 && self.height.get_untracked().0 > 0.0)?;
+        let index = c
+            .page
+            .with_untracked(|p| p.rows.iter().position(|&(k, _)| k == place.key))?;
+        let index = u32::try_from(index).expect("bounded chat rows");
+        Some((index, px(-place.at_width(width).0)))
+    }
+
+    /// Holds the row a reader's place counts from as rows land above it, in the same commit and
+    /// without ending a wheel's glide. False where no row is held.
+    pub(super) fn hold(self) -> bool {
+        let held = self
+            .held_row()
+            .filter(|_| matches!(self.conversation.reading.get_untracked(), Reading::At(_)));
+        if let Some((index, from_top)) = held {
+            self.delta_basis.replace(None);
+            self.element.keep_index(index, from_top);
+        }
+        held.is_some()
     }
 
     fn remember_end(self) {
