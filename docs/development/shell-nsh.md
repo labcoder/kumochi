@@ -674,6 +674,10 @@ Settings is drawn as Paper lays it out, from five more:
   `settings_view::preview` draws the pictures: Dusk's and Day's skies stay the same in either
   look, and the backdrops show this look's `glass-thin`, `glass` and `background`. The skies, the blur behind
   and Solid's stripes are `preview-*` tokens. The picture dims while the choice can't be made.
+  `ui::radio::row` is a choice on a line of its own, with notes that can change under it. The system
+  takes the focus from a disabled control, so one that is disabled while it has the focus only dims,
+  takes no press and adds "unavailable" to its name until the focus leaves. It is scrolled to when it
+  changes place in its list while it has the focus.
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
@@ -765,7 +769,8 @@ a dropdown row under General; it saves with the appearance and shows Saving… a
 notes. The name and help fields say Unsaved or Saved under their label at rest. Once an edit made
 there is saved, a check and the text's own color mark that Saved, in the same line, until the next
 edit or until General is left (`general::saved_line`). It follows the brain's yes to that edit
-(`FieldState::saves`), so a refused save never gets it, whatever text comes back. A voice model's row is one line, what it does, its
+(`FieldState::saves`), so a refused save never gets it, whatever text comes back. Shortcut says
+what it's waiting for or found under its buttons, so none of them moves when pressed. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -1660,6 +1665,9 @@ opens still mounts then. Mounted inside the motion, Kumo on its first frame and 
 before the first frame. That frame is drawn about 30 ms after the pointer instead of 11 and shows
 the card where the second frame used to, and the opening settles when it did.
 
+Words that change as the peek is asked to close reach the card before it moves, so they say so
+(`PeekCopy::closing`). The card keeps the ones it had until it is asked to open again.
+
 Mounting isn't showing. The first line mounts only for a peek, never for a panel asked for from
 the bar, and an ask withdrawn before its first frame takes the mount back. The line is drawn, and
 exposed to a screen reader, only once the words show and the card's clip has passed its centre,
@@ -2064,7 +2072,9 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an Anthropic key
 refused or out of credit) or Pick another model (a model that needs data retention the key has
 off). The first two open Settings › Connections through the header's navigation; the last opens the
-box's own picker, as the plan card's does, in Kumo's chat and in a task.
+box's own picker, as the plan card's does, in Kumo's chat and in a task. What's wrong with the model
+on this computer is said in its error's own words with no move, such as "The model server on this
+computer isn't answering. Start it, then try again.", since Try again is on the line above.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
 add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
@@ -2233,7 +2243,11 @@ A native reader movement names the committed visit, viewport and row mapping. Ch
 wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
 off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
-the last measured message or end across host changes until it can be measured. While following,
+the last measured message or end across host changes until it can be measured. A place in a
+row that isn't a message is kept in `known_end`, also while the list has no height. A day's or
+loading line is kept by the first other row under it. Any other row, such as an opened activity row,
+is kept by itself, since its height changes when it opens or rewraps. When an older page adds work
+to the top of that activity row, either place moves to the row under it. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps. Latest has a slot of its own below the list that keeps its height while Latest
@@ -4049,8 +4063,9 @@ applies each call's steps at once.
   `voice::reply::Writing` keeps the pace and only a place in the reply's text: 35 letters a
   second, eased faster when the reply is ahead, so the last word comes within about 10 seconds of
   the reply's end. Words show whole; a run of more than 16 letters without a space shows as it's
-  written. It asks for a wake every 50 ms while letters wait and for none after. It lets go of old
-  text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
+  written. It asks for a wake every 50 ms while letters wait and for none after. A run of blank
+  lines is read as one, there and in the announcement, since the Markdown reader takes far longer
+  over a run than its length. It lets go of old text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
   break or a space, where the lines can wrap anew once and the marks around the cut can show.
   `ui/written.rs` is one wrapped text that eases up a line as each fills; with reduced motion
   nothing eases and a line shows once it's whole. What the reply came to is its `Outcome`, which
@@ -5400,6 +5415,27 @@ nothing the list shows, no new look follows it, and the page comes with the read
 
 The list hears every notch over it, including one the composer's own scroll still owns. At a
 clamp under the pointer that notch loads one page, and the reader's place is kept.
+
+A page of older messages goes in above the reader without moving what they see. A message cut by
+the top of the list holds its own place, by its anchor. When a day's line or the loading line is
+there instead, `List::keep_row` holds the first other row under it, as far from the top as it was,
+and only if every row above that one has been measured at this width. If the page adds work to the
+top of the activity row held, the row under that one is held instead. That place goes to the
+list in the same commit as the new rows: a list at its very start holds no row by itself. It goes as
+`ElementRef::keep_index`, which the `nsh-core` patch adds. Upstream's scrolls to a row are absolute,
+and the backends end a wheel's glide on one, so a notch turned just before the page landed was
+lost. `keep_index` sends the list's own relative scroll, which the glide moves along with. The wheel
+can also move the list after that commit and before the backend applies it. The held place moves by
+as much, so that part of the notch isn't taken back. The space above a message depends on who wrote
+the row before it, so `Conversation::publish` corrects a held place when an older row changes that
+space. While the page loads, the loading line can be shorter than
+the Older messages button it stands in for. The list can't scroll above its start, so the message
+sits higher by the difference until the page arrives.
+
+The list takes a scroll to a row by the row's number, and reads it after the same commit's row
+changes. A newer page can land in the frame that would put the reader back at their message, and
+evict rows above it: the number would then name a later message. So that scroll waits while the
+chat has rows the list hasn't been given, and the frame after they arrive puts the reader back.
 
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.

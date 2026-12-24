@@ -570,8 +570,8 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **History keeps evidence about the original turn.** The run remembers its first user-turn
   grant, separate from inline compaction. A closed connection failure and accepted answer
   text prove a partial answer. Without text, a pre-seed sign-out or failed bearer admission
-  can prove the user-turn request never went out, and so does a cloud host that couldn't be reached
-  before a write; a `Whole` HTTP refusal of its first upload
+  can prove the user-turn request never went out, and so does a host, or a model server on this
+  computer, that couldn't be reached before a write; a `Whole` HTTP refusal of its first upload
   ([responses.md](responses.md), "What a refusal proves"), whatever its status, proves it
   wasn't accepted. `history_failure::delivery` works this out apart from the cause, and a failure
   with no cause to save, such as an unreachable host, is still saved as the generic one. History
@@ -584,7 +584,10 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A generic
   `Engine` refusal (`fail_with`) before any grant that could carry this user turn, such as nothing
   connected, a model the route doesn't offer or a screen it can't take, is saved as `Refused`
-  with `NotSent` (OSC-1872). That proves only that the current turn wasn't sent: an inline rewrite
+  with `NotSent` (OSC-1872). When the model on this computer is what's wrong, it's saved under that
+  cause instead (`history_failure::refused`): its server isn't answering, the model is gone, runs on
+  Ollama's servers or isn't the one the conversation started with, Ollama is too old, or the message
+  is too long. The chat says it under the message, so it lasts past the live run state. That proves only that the current turn wasn't sent: an inline rewrite
   before it may have sent the previous summary, and a bearer may have been fetched. A specific
   cause, such as `ChatGptSignIn` with `NotSent`, keeps its own, and after that grant a refusal
   keeps the failure it was given. A run that a newer turn replaces before that grant ends
@@ -641,8 +644,8 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **Draws come only from an offered tool** (D13-H2). A `draw` call opens the draw buffer only
   when the admitted request offered `draw`, or when the dev fixture answers (`trusted_draw`,
   which exists only in debug builds). Any other draw is an unknown call and draws nothing.
-- **The shell hears why** in `RunState.error`, sent only with `Failed`. shortcut: it isn't
-  stored, so a reloaded page shows the generic failure.
+- **The shell hears why** in `RunState.error`, sent only with `Failed`. shortcut: only the causes
+  in `HistoryFailureCause` are stored, so for any other a reloaded page shows the generic failure.
 
 ### Falling back
 

@@ -67,6 +67,19 @@ fn letters(text: &str) -> usize {
     text.chars().filter(|c| !c.is_whitespace()).count()
 }
 
+/// `markdown` with every run of blank lines as one and its line endings as the Markdown reader reads
+/// them. The card shows no blank line, and the reader takes far longer over a run than its length.
+#[must_use]
+pub fn squeezed(markdown: &str) -> String {
+    let mut blank = false;
+    let kept = |line: &&str| {
+        let empty = line.trim_matches([' ', '\t', '\n']).is_empty();
+        !(std::mem::replace(&mut blank, empty) && empty)
+    };
+    let markdown = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    markdown.split_inclusive('\n').filter(kept).collect()
+}
+
 /// Where the text after the first block of `rest` begins, so letting go of the block rewraps
 /// nothing.
 /// shortcut: a block too long to read at once is cut at a line or a space, where the lines on the
@@ -101,6 +114,7 @@ impl Writing {
         now: Instant,
         plain: impl Fn(&str) -> String,
     ) -> (String, Written) {
+        let plain = |text: &str| plain(&squeezed(text));
         if self.from < part {
             self.from = part;
             self.before = self.thousandths.div_ceil(1000);

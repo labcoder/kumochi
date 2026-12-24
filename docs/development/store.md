@@ -549,7 +549,8 @@ no delivery proof (`unproven`). Reasons written before `unproven` read unchanged
 decodes a reason it doesn't know as no recorded cause, so it reads an `unproven` turn as a generic
 failure that offers Ask again. A turn whose run the brain refused with a generic `Engine` failure
 before any grant that could carry this user turn is saved as `connection/refused/not_sent`, so it
-reads Not sent and offers Try again; a specific cause keeps its own code. An older build's store
+reads Not sent and offers Try again; a specific cause keeps its own code, the model on this computer's
+(`local_not_answering` and the five after it) included. An older build's store
 decoder reads that reason as a generic failure that offers Ask again, as every such refusal read
 before.
 

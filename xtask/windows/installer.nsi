@@ -25,6 +25,7 @@ DirText "$(InstallDirectoryExists)"
   !insertmacro ${operation} "parakeet-license.txt"
   !insertmacro ${operation} "phonon-license.txt"
   !insertmacro ${operation} "supertonic-license.txt"
+  !insertmacro ${operation} "lfm3-audio-license.txt"
 !macroend
 
 !macro InstallFile name

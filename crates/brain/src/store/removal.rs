@@ -90,7 +90,8 @@ impl Store {
     }
 }
 
-/// Drops each local tag no run names any more, so the table returns to zero when they all go; a parked turn that still carries one writes its own frozen identity back at its bind.
+/// Drops each local tag no run names any more, so the table returns to zero when they all go; a
+/// parked turn that still carries one writes its own frozen identity back at its bind.
 fn prune_tags(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute(
         "DELETE FROM local_tags

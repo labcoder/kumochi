@@ -292,7 +292,6 @@ pub(crate) fn section(
             leave(route.serial, Action::Leave);
         }
     });
-    let escape = press;
     nsh_core::element::effect(move || {
         let section = model.get();
         if !section.can_listen()
@@ -316,7 +315,7 @@ pub(crate) fn section(
         .gap(px(8.0))
         .text_color(|| theme().foreground)
         .child(title(label.clone()))
-        .child(pad_view(model, pad, invoker, escape, label))
+        .child(pad_view(model, pad, invoker, press, label))
         .child(
             view()
                 .flex_row()
@@ -325,6 +324,7 @@ pub(crate) fn section(
                 .children(invokers)
                 .children(writes),
         )
+        .child(under_buttons(model))
         .child(when(
             move || model.get().can_listen(),
             move || text(pass_through.clone()).text_color(|| theme().muted_foreground),
@@ -474,7 +474,7 @@ fn pad_view(
                 ))
                 .child(when(
                     move || model.get().chord().is_none(),
-                    move || text(move || model.get().status()).accessibility_elements_hidden(true),
+                    move || text(move || model.get().split().0).accessibility_elements_hidden(true),
                 )),
         )
         .child(when(
@@ -495,20 +495,21 @@ fn pad_view(
                     }))
             },
         ))
-        .child(when(
-            move || model.get().chord().is_some() && !model.get().status().is_empty(),
-            move || {
-                view()
-                    .accessibility_elements_hidden(true)
-                    .pt(px(4.0))
-                    .child(text(move || model.get().status()))
-            },
-        ))
+}
+
+/// What the section says besides its top line. Under the buttons, so it never moves the one just
+/// pressed; the live line at the top says it to a screen reader.
+fn under_buttons(model: Signal<Section>) -> impl IntoElement {
+    when(
+        move || !model.get().split().1.is_empty(),
+        move || text(move || model.get().split().1).accessibility_elements_hidden(true),
+    )
 }
 
 /// What one use of the shortcut does, checked once Try it here has just seen it.
 fn gesture(does: Text, seen: impl Fn() -> bool + Clone + 'static) -> impl IntoElement {
     let marked = seen.clone();
+    let shown = move || if marked() { 1.0_f32 } else { 0.0 };
     let ink = move || {
         if seen() {
             theme().foreground
@@ -525,9 +526,8 @@ fn gesture(does: Text, seen: impl Fn() -> bool + Clone + 'static) -> impl IntoEl
                 .flex_shrink(1.0)
                 .min_w(px(0.0)),
         )
-        .child(when(marked, || {
-            text("✓").accessibility_elements_hidden(true)
-        }))
+        // Always takes its room, so the line never wraps because of it.
+        .child(text("✓").opacity(shown).accessibility_elements_hidden(true))
 }
 
 impl Section {
@@ -604,7 +604,15 @@ impl Section {
             .join("\n")
     }
 
-    /// What the section says under the keys, a line each.
+    /// [`Self::description`] as drawn: the top line, which is the keys or why there are none, and
+    /// the lines under the buttons.
+    fn split(self) -> (String, String) {
+        let all = self.description();
+        let (top, rest) = all.split_once('\n').unwrap_or((&all, ""));
+        (top.to_owned(), rest.to_owned())
+    }
+
+    /// What the section says besides the keys, a line each.
     fn status(self) -> String {
         let strings = catalog();
         if self.saved.is_none() {
@@ -859,6 +867,26 @@ pub(super) mod tests {
         );
     }
 
+    fn texts(items: &[MountItem], words: &str) -> Vec<nsh_core::NodeId> {
+        let found = items.iter().filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == words => Some(*id),
+            _ => None,
+        });
+        found.collect()
+    }
+
+    /// The check on the line that says `words`.
+    fn check_beside(
+        core: &Core<ApproxTextEngine>,
+        items: &[MountItem],
+        words: &str,
+    ) -> nsh_core::NodeId {
+        let top = |id| core.measure(id).expect("laid out").page.y;
+        let line = top(texts(items, words)[0]);
+        let mut checks = texts(items, "✓").into_iter();
+        checks.find(|id| top(*id) == line).expect("its check")
+    }
+
     /// Mutations: mark both lines; mark the other one; mark neither.
     #[test]
     fn a_practiced_press_checks_what_it_does() {
@@ -868,15 +896,15 @@ pub(super) mod tests {
                 feedback: practiced,
                 ..Section::project(&Binding::default(), KeysState::Armed)
             });
-            let top = |words: &str| {
-                let id = items.iter().find_map(|item| match item {
-                    MountItem::Text { id, text, .. } if text.text == words => Some(*id),
+            ["Hold to talk", "Double-tap to type"].map(|line| {
+                let check = check_beside(&core, &items, line);
+                let style = items.iter().rev().find_map(|item| match item {
+                    MountItem::ViewStyle { id, style } if *id == check => Some(style.opacity),
                     _ => None,
-                })?;
-                Some(core.measure(id).expect("laid out").page.y)
-            };
-            ["Hold to talk", "Double-tap to type"]
-                .map(|line| top(line).expect("the line") == top("✓").unwrap_or(Points(-1.0)))
+                });
+                // A plain style isn't mounted.
+                style.unwrap_or(1.0) > 0.0
+            })
         };
         let practiced = |outcome| seen(Some(Feedback::Practiced(outcome)));
         assert_eq!(seen(None), [false, false]);
@@ -897,14 +925,9 @@ pub(super) mod tests {
         core.set_font_scale(2.25);
         core.set_viewport(Size::new(Points(248.0), Points(900.0)));
         core.commit();
-        let place = |words: &str| {
-            let id = items.iter().find_map(|item| match item {
-                MountItem::Text { id, text, .. } if text.text == words => Some(*id),
-                _ => None,
-            });
-            core.measure(id.expect("mounted")).expect("laid out").frame
-        };
-        let (line, check) = (place("Double-tap to type"), place("✓"));
+        let words = "Double-tap to type";
+        let [line, check] = [texts(&items, words)[0], check_beside(&core, &items, words)]
+            .map(|id| core.measure(id).expect("laid out").frame);
         assert_eq!(check.origin.x, line.origin.x + line.size.width + px(4.0));
         assert!(check.origin.x + check.size.width <= px(248.0), "{check:?}");
     }
@@ -1372,6 +1395,74 @@ pub(super) mod tests {
             _ => None,
         });
         given.expect("a label").to_string()
+    }
+
+    /// Whatever a press makes the section say, the buttons stay under the pointer, however the text
+    /// wraps. Mutations: draw what it says over them; give the check room only once it shows.
+    #[test]
+    fn what_the_section_says_never_moves_its_buttons() {
+        let chord = ShortcutChord::new(1, Some(6)).expect("allowed");
+        for (width, scale) in [(440.0, 1.0), (145.0, 1.0), (248.0, 2.25), (154.0, 2.25)] {
+            for saved in [
+                ShortcutView::Default,
+                ShortcutView::Custom(chord),
+                ShortcutView::Invalid,
+                ShortcutView::Unverified,
+            ] {
+                let rest = Section {
+                    saved: Some(saved),
+                    ..Section::project(&Binding::default(), KeysState::Armed)
+                };
+                let (post, updates) = async_channel::bounded(1);
+                UPDATES.set(Some(updates));
+                let (mut core, items) = mount(rest);
+                core.set_font_scale(scale);
+                core.set_viewport(Size::new(Points(width), Points(3000.0)));
+                core.commit();
+                let buttons = ["Press to set", "Try it here", "Save shortcut"]
+                    .map(|label| control(&items, label));
+                let places = |core: &Core<ApproxTextEngine>| {
+                    buttons.map(|button| core.measure(button).expect("laid out").page)
+                };
+                let at_rest = places(&core);
+                let says = |feedback| Section {
+                    feedback: Some(feedback),
+                    ..rest
+                };
+                let waits = |target| Section {
+                    route: Route {
+                        target,
+                        ..rest.route
+                    },
+                    ..rest
+                };
+                for next in [
+                    waits(Target::Capture(1)),
+                    waits(Target::Practice(1, chord)),
+                    says(Feedback::Practiced(Practiced::HoldDetected)),
+                    says(Feedback::Practiced(Practiced::DoubleTap)),
+                    says(Feedback::Cancelled),
+                    says(Feedback::Refused),
+                    says(Feedback::SaveFailed),
+                    Section {
+                        candidate: Some(keys::DEFAULT),
+                        ..rest
+                    },
+                    Section {
+                        candidate: Some(chord),
+                        saving: true,
+                        ..rest
+                    },
+                ] {
+                    post.try_send(next).expect("room for one");
+                    core.run_component_tasks();
+                    let said = core.commit().expect("a change").items;
+                    assert_eq!(texts(&said, &next.split().1).len(), 1);
+                    let now = places(&core);
+                    assert_eq!(now, at_rest, "{width} {scale} {}", next.description());
+                }
+            }
+        }
     }
 
     /// Keys known at last, then a practiced press, are changes to the line already there: a new
