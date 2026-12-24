@@ -147,10 +147,8 @@ pub(crate) struct ShaderState {
     backdrop: (Readback, Pixels),
     /// How a fill's frames reach its window ([`host`]).
     host: host::Host,
-    /// Where the window's last frame could compose a fill, the frame it
-    /// showed, and how many new frames in a row it showed there
-    /// ([`host::SETTLE`]).
-    settle: std::cell::Cell<(Option<crate::compose::Placement>, u64, u8)>,
+    /// How long a fill has stayed where it is ([`host::SETTLED`]).
+    settle: std::cell::Cell<host::Settle>,
     /// Its frames could not be presented to a visual: drawn until its
     /// layer changes.
     host_refused: bool,
