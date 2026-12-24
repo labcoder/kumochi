@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord, WorkingTask};
+use kumochi_protocol::message::{ErrorKey, ModelName, PartState, ShortcutChord, WorkingTask};
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::link::Refusal;
@@ -80,6 +80,11 @@ impl Default for PeekCopy {
 }
 
 impl PeekCopy {
+    /// Whether a failure's sentence has the card to itself, with no second line under it.
+    pub(crate) fn failed_alone(&self) -> bool {
+        self.destructive && self.second.is_empty()
+    }
+
     pub(crate) fn first_parts(&self) -> (&str, &str) {
         self.state_end
             .and_then(|end| self.first.split_at_checked(end))
@@ -174,10 +179,7 @@ impl<'a> Glance<'a> {
         };
         Self {
             voice,
-            model: view
-                .default_model
-                .as_ref()
-                .map_or("", |model| model.model.as_str()),
+            model: prefs.default_model_name().map_or("", ModelName::as_str),
             ..unread
         }
     }
@@ -575,19 +577,41 @@ mod tests {
     use std::time::{Instant, UNIX_EPOCH};
 
     use kumochi_protocol::message::{
-        ConnectionKind, DockPosition, Effort, GestureId, Incarnation, ModelChoice, ModelName,
-        ModelSlug, Phase, RunId, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId,
-        ThreadKind, ThreadRow, VoiceView,
+        ConnectionKind, DataToShell, DockPosition, Effort, GestureId, Incarnation, ModelChoice,
+        ModelInfo, ModelName, ModelSlug, Phase, RunId, TaskFact, TaskRun, TaskRunOutcome,
+        TaskState, ThreadId, ThreadKind, ThreadRow, VoiceView,
     };
 
     use super::*;
     use crate::platform::shell::{
-        KeyEffect, LinkEvent, LinkHandle, NativeEvent, Next, Owed, Pick, Shell, tests::settings_at,
+        KeyEffect, LinkEvent, LinkHandle, NativeEvent, Next, Owed, Pick, Shell,
+        chat::pick::ModelShown, tests::settings_at,
     };
     use crate::platform::shortcut::names::{CTRL, SECOND, TALK};
 
-    #[cfg(windows)]
     impl PeekCopy {
+        /// What the peek shows for a hold refused with `text`, with everything a glance could add.
+        pub(crate) fn refused_for_tests(text: Text) -> Self {
+            Key::project(
+                Mood::Failed,
+                None,
+                None,
+                Glance {
+                    voice: Some(Text::PeekVoiceConfigured),
+                    model: "Example model",
+                    ..Glance::default()
+                },
+                LinkState::Connected,
+                None,
+                KeysRole::default(),
+                Offer::None,
+                Some(text),
+                None,
+            )
+            .render()
+        }
+
+        #[cfg(windows)]
         pub(crate) fn escape_for_tests(control: Escape) -> Self {
             Key::mood(Mood::Ready).escape(Some(control), false).render()
         }
@@ -693,6 +717,57 @@ mod tests {
         event
     }
 
+    /// A catalog on `generation` that lists each `[slug, name]`.
+    fn listed(generation: u64, connection: ConnectionKind, models: &[[&str; 2]]) -> LinkEvent {
+        let models = models.iter().map(|[slug, name]| ModelInfo {
+            slug: ModelSlug::new(slug).unwrap(),
+            display_name: ModelName::new(name).unwrap(),
+            supported_efforts: None,
+        });
+        LinkEvent::Data {
+            generation,
+            message: DataToShell::Models {
+                connection,
+                models: models.collect(),
+                images: None,
+            },
+            bytes: 1,
+        }
+    }
+
+    /// The glance names the default as Chat's button does, by its catalog's name, and says nothing
+    /// until one lists it: a local model's slug is a tag of ours, not a name.
+    /// Mutation: show the saved choice's slug.
+    #[test]
+    fn the_glance_names_the_model_as_chat_does_and_never_by_its_slug() {
+        for (connection, slug, name) in [
+            (
+                ConnectionKind::LocalChat,
+                "local-392cfd2d48d0aba4",
+                "slow-model",
+            ),
+            (ConnectionKind::ChatGpt, "gpt-6-luna", "GPT-6 Luna"),
+        ] {
+            let mut shell = shell();
+            let mut settings = settings(1, slug, true);
+            let LinkEvent::Settings { view, .. } = &mut settings else {
+                unreachable!()
+            };
+            view.default_model.as_mut().unwrap().connection = connection;
+            shell.apply(settings);
+            let model = |shell: &mut Shell| lines(shell).map(|copy| copy.model);
+            assert_eq!(model(&mut shell), None, "nothing lists {slug} yet");
+            shell.apply(listed(1, connection, &[[slug, name]]));
+            assert_eq!(model(&mut shell).as_deref(), Some(name));
+            let ModelShown::Model { name: chip, .. } = shell.settings_chip().model else {
+                panic!("the chip names {slug}")
+            };
+            assert_eq!(chip, name);
+            shell.apply(listed(1, connection, &[]));
+            assert_eq!(model(&mut shell).as_deref(), Some(""));
+        }
+    }
+
     /// Mutation: say it whatever Kumo shows, or whether Esc is held or not.
     #[test]
     fn only_a_speaking_kumo_with_esc_held_says_esc_stops_it() {
@@ -729,6 +804,7 @@ mod tests {
         };
         shell.apply(voice(1, PartState::Ready));
         assert_eq!(lines(&mut shell), None);
+        shell.apply(listed(1, ConnectionKind::ChatGpt, &[["first"; 2]]));
         shell.apply(settings(1, "first", true));
         assert_lines(
             &mut shell,
@@ -748,6 +824,7 @@ mod tests {
         shell.apply(settings(1, "stale", true));
         shell.apply(voice(1, PartState::Ready));
         assert_eq!(lines(&mut shell), None);
+        shell.apply(listed(2, ConnectionKind::ChatGpt, &[["current"; 2]]));
         shell.apply(settings(2, "current", true));
         assert_lines(
             &mut shell,
@@ -820,6 +897,7 @@ mod tests {
     #[test]
     fn a_run_that_moved_names_the_model_on_this_computer_until_it_ends() {
         let mut shell = shell();
+        shell.apply(listed(1, ConnectionKind::ChatGpt, &[["first"; 2]]));
         shell.apply(settings(1, "first", true));
         lines(&mut shell);
         let phase = |phase| LinkEvent::RunState {
@@ -877,6 +955,7 @@ mod tests {
     fn a_hop_labels_its_own_task_until_the_standing_notice_returns() {
         let mut shell = shell();
         let marker = "private-sentinel";
+        shell.apply(listed(1, ConnectionKind::ChatGpt, &[[marker; 2]]));
         shell.apply(settings(1, marker, true));
         shell.apply(phase(Phase::Thinking));
         shell.apply(phase(Phase::Done));
