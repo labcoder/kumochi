@@ -1526,6 +1526,39 @@ fn a_key_after_an_unshown_clears_leave_reaches_the_new_task() {
     assert_eq!(field.draft.get_untracked(), "a picnic!");
 }
 
+/// The brain is lost before it saved the new task, whose name made the box's field again before or
+/// after it showed the clear: New's box has the words once, nothing waits behind Restore, and they
+/// send again. Mutation: decline a clear the field didn't show.
+#[test]
+fn a_field_made_again_before_its_clear_landed_keeps_no_second_copy_of_the_words() {
+    for shown_first in [true, false] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (field, new) = new_task_sent(&mut desk, "plan the trip");
+        if shown_first {
+            assert!(field.value()().stage.expect("staged").claim());
+        }
+        let task = named(&mut desk, new);
+        field.follow(Some((task, desk.custody.pane())));
+        desk.settle();
+        let _ = desk.custody.intent(Shown::Chat);
+        field.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+        desk.settle();
+        let _ = desk.custody.lost(PAIR);
+        let _ = desk.custody.intent(Shown::Detail(new));
+        field.follow(Some((new, desk.custody.pane())));
+        desk.settle();
+        let case = format!("the clear shown first: {shown_first}");
+        assert_eq!(field.draft.get_untracked(), "plan the trip", "{case}");
+        assert_eq!(desk.custody.held(new), None, "{case}: only in the box");
+        field.press(Seen::default());
+        desk.settle();
+        let pressed = desk.decide(Admission::Proceed);
+        assert!(matches!(pressed, Pressed::Send(_)), "{case}: {pressed:?}");
+    }
+}
+
 /// A New box that sent `words`, whose field was given the clear and hasn't shown it.
 fn new_task_sent(desk: &mut Desk, words: &str) -> (BoxEditor, SlotKey) {
     let field = desk.mount();
