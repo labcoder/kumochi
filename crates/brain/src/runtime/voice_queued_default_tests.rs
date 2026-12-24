@@ -8,6 +8,7 @@ use kumochi_protocol::message::{
     AudioSession, ControlToBrain, ControlToShell, DataToBrain, DataToShell, Narration,
     OutputGeneration, PartState, Phase, RunId, ScreenChoice, SettingsOp,
 };
+use kumochi_protocol::voice::VoicePart;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{Notify, mpsc};
 
@@ -382,6 +383,55 @@ async fn voice_preview_expires_while_valid_pcm_progress_keeps_the_drain_timer_fr
         }) }).await;
         assert_eq!(shell.data().await, DataToShell::RunEnd { run });
     }).await;
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
+/// The shell holds the whole answer's audio when the removal commits, so only a revoke quiets it.
+#[tokio::test]
+async fn removing_the_voice_quiets_the_answer_it_already_made_and_the_answer_still_finishes() {
+    let scratch = Scratch::new("voice-remove-quiets");
+    let (mut brain, load, _, fetched) = attached(&scratch, "");
+    let ended = queued(&mut brain, async |mut shell| {
+        let output = OutputGeneration(1);
+        register(&mut shell, Mode::Silent, PartState::NotInstalled, output).await;
+        install_spoken_replies(&mut shell, &fetched, &load).await;
+    })
+    .await;
+    assert_eq!(ended, Ended::Lost);
+
+    let removal = brain.hold_config_write();
+    super::queue_fixture_removal(&mut brain, VoicePart::SpokenReplies);
+    let ended = queued(&mut brain, async |mut shell| {
+        let output = OutputGeneration(2);
+        register(&mut shell, Mode::Speaking, PartState::Ready, output).await;
+        let run = submit(&mut shell, 1).await;
+        speak(&mut shell, run).await;
+        loop {
+            if let DataToShell::SpeechPcm(pcm) = shell.data().await
+                && pcm.last.is_some()
+            {
+                break;
+            }
+        }
+        removal
+            .send(Gate::Write)
+            .expect("the write waits on the gate");
+        assert_eq!(
+            current_control(&mut shell).await,
+            ControlToShell::SpeechRevoked { run }
+        );
+        shell
+            .send(&ControlToBrain::SpeechStopped { run, cursor: None })
+            .await;
+        let phase = loop {
+            if let ControlToShell::RunState { phase, .. } = current_control(&mut shell).await {
+                break phase;
+            }
+        };
+        assert_eq!(phase, Phase::Done);
+    })
+    .await;
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }

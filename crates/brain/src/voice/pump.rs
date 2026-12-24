@@ -12,6 +12,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use kumochi_protocol::message::{RunId, SegmentId, SpokenLanguage};
+use kumochi_protocol::voice::VoicePart;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -314,6 +315,14 @@ impl Pump {
 
     pub(crate) fn serves(&self, run: RunId) -> bool {
         self.run == Some(run)
+    }
+
+    /// The run whose speech removing `part` stops: it speaks with that voice, or in a language
+    /// spoken only while that voice is installed.
+    pub(crate) fn needing(&self, part: VoicePart) -> Option<RunId> {
+        let needs = part == VoicePart::speaking(self.language)
+            || part == VoicePart::SpokenRepliesGpu && self.gpu.is_some();
+        self.run.filter(|_| needs)
     }
 
     fn serve(

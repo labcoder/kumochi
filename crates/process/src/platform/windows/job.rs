@@ -387,7 +387,8 @@ impl Job {
     }
 
     /// Refuses new processes from now on, then ends every process in this job and the jobs nested in
-    /// it and waits until none is left. A replacement needs a new job: Windows refuses a start into
+    /// it and waits until none is left. Windows can still be closing a process's files by then; only
+    /// [`Helper::exits_within`] shows that it's over. A replacement needs a new job: Windows refuses a start into
     /// a terminated job for some milliseconds, even once it's empty, so this one never takes another.
     ///
     /// It waits for no lock, so a start already under way can still land in the job; only
