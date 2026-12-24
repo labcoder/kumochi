@@ -1154,6 +1154,10 @@ data reader ends the connection, as for the tags above; the handshake refuses a 
 first. The pipe tap never records pages, so no recording format changes. The store's
 `runs.reason` gains the value `unproven` ([store](store.md)).
 
+`HistoryFailureCause::ChatGptUnreachable` (tag 16) and `AnthropicUnreachable` (17) are appended the
+same way, for a turn never sent because its provider couldn't be reached, and older readers fail on
+them as above. The store's `runs.reason` gains `chatgpt_unreachable` and `anthropic_unreachable`.
+
 ## Thread ops
 
 The ordered store writer publishes one standing task mark, with Needs you ahead of

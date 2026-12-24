@@ -5717,6 +5717,36 @@ fn a_message_stopped_before_it_was_sent_reads_not_sent_and_tries_again() {
     assert_eq!(m.words(), expected);
 }
 
+/// A message whose provider couldn't be reached says so and that nothing went, beside Try again,
+/// which says when it leaves the image out. Mutation: give one of these causes no line.
+#[test]
+fn a_message_whose_provider_was_unreachable_reads_not_sent_and_names_it() {
+    for (cause, says) in [
+        (
+            HistoryFailureCause::ChatGptUnreachable,
+            "I couldn’t reach ChatGPT.",
+        ),
+        (
+            HistoryFailureCause::AnthropicUnreachable,
+            "I couldn’t reach Anthropic.",
+        ),
+    ] {
+        for (screen, repeat) in [
+            (None, "Try again"),
+            (Some(HeldScreen::Unsent), "Try again without the image"),
+        ] {
+            let failure = HistoryFailure {
+                cause,
+                delivery: DeliveryProof::NotSent,
+            };
+            let m = stored(&[(PageEventKind::ConnectionFailed { failure, screen }, MINE)]);
+            let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", repeat, MINE, says];
+            expected.sort_unstable();
+            assert_eq!(m.words(), expected, "{cause:?} {screen:?}");
+        }
+    }
+}
+
 /// A message the model on this computer never got says why in the error's own words, beside Try again,
 /// and keeps its own. Mutation: give one of these causes no line.
 #[test]

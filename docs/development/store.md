@@ -557,6 +557,11 @@ reads Not sent and offers Try again; a specific cause keeps its own code, the mo
 decoder reads that reason as a generic failure that offers Ask again, as every such refusal read
 before.
 
+A turn never sent because its provider couldn't be reached is saved as
+`connection/chatgpt_unreachable/not_sent` or `connection/anthropic_unreachable/not_sent`. An older
+build reads either as a generic failure that offers Ask again, which is how it reads its own. A run
+saved before these reasons keeps `engine`, which doesn't say why, so it still reads as generic.
+
 A run that the user stopped, or a newer turn replaced, before that grant stays `interrupted`, with
 the reason `connection/stopped/not_sent` or `connection/replaced/not_sent`, and offers Try again. A
 run stopped or replaced after its grant keeps the reason `stop` or `replaced` and makes no claim. An

@@ -2075,6 +2075,8 @@ off). The first two open Settings › Connections through the header's navigatio
 box's own picker, as the plan card's does, in Kumo's chat and in a task. What's wrong with the model
 on this computer is said in its error's own words with no move, such as "The model server on this
 computer isn't answering. Start it, then try again.", since Try again is on the line above.
+A provider that couldn't be reached is named with no move either ("I couldn't reach ChatGPT."), under
+Not sent and Try again.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
 add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not

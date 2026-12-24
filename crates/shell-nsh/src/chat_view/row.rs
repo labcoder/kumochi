@@ -624,6 +624,8 @@ fn cause(strings: &Strings, cause: HistoryFailureCause) -> Option<(String, Optio
             Some(Text::AccountSignInAgain),
         ),
         HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
+        HistoryFailureCause::ChatGptUnreachable => (Text::ChatCauseChatGptUnreachable, None),
+        HistoryFailureCause::AnthropicUnreachable => (Text::ChatCauseAnthropicUnreachable, None),
         HistoryFailureCause::LocalNotAnswering => return local(ErrorKey::LocalNotAnswering),
         HistoryFailureCause::LocalModelGone => return local(ErrorKey::LocalModelGone),
         HistoryFailureCause::LocalTooLong => return local(ErrorKey::LocalTooLong),
