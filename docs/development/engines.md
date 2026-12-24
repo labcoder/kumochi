@@ -967,6 +967,10 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
   computer with no GPU took three minutes to answer "say hello" to one. Without a tool, the request
   says nothing of drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't
   draw here and why.
+- An answer may have four rounds with a refused compact drawing: the first and three retries. The next
+  request offers no tool, and `prompts/drawing-refused.md` tells the model to answer in words and say
+  what wasn't drawn. The tool goes sooner once the answer's own turn and refusals no longer fit beside
+  it. The reply's share of the context is set aside either way. Cloud drawing keeps its one repair round.
 - Older whole runs go first. The first request that leaves one out stores an `older_left_out` line
   ([store.md](store.md)), which the chat shows once until the thread's model changes. A run whose
   turn came before such a change stores none after it. The read of the history stops at a run
