@@ -5,15 +5,15 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::{dialog, theme};
 use nsh_core::color::rgb;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, Interactive, IntoElement, ParentElement, Signal,
-    Styled, cleanup, computed, dynamic, effect, element_ref, pixel_ratio, provide_context, px,
-    relative, scroll, signal, view,
+    AccessibilityRole, Accessible, AdaptiveColor, Element, Interactive, IntoElement, ParentElement,
+    Signal, Styled, cleanup, computed, dynamic, effect, element_ref, pixel_ratio, provide_context,
+    px, relative, scroll, signal, view,
 };
 use nsh_core::geometry::{Bounds, Points, Size as Extent};
 
-use super::List;
 use super::answer::picture::{BORDER, LARGER, PLATE, Screen, ask_on_screen, drawn, fit, ink};
 use super::pictures::{Form, Opened, Shown};
+use super::{Conversation, List};
 use crate::ui::button::{Kind, compact, compact_height};
 use crate::ui::control::focus_ring;
 use crate::ui::theme::{Size, length};
@@ -32,6 +32,31 @@ pub(super) fn lightbox(list: List) -> impl IntoElement {
     dynamic(move || opened.get().map(|opened| over(list, opened)))
 }
 
+/// While its owner lives, tells the pump that `visit` shows something over the chat. The pump takes
+/// Esc while a drawing or Kumo's voice has it, and has this closed first.
+pub(super) fn hold_escape(conversation: Conversation, visit: u64, close: impl Fn() + 'static) {
+    conversation.chat.with(|chat| chat.expand(Some(visit)));
+    cleanup(move || {
+        // The conversation can be gone by the time this is.
+        conversation.chat.try_with(|chat| {
+            if chat.expanded() == Some(visit) {
+                chat.expand(None);
+            }
+        });
+    });
+    effect(move || {
+        conversation.version.get();
+        if conversation.chat.with(|chat| chat.expanded()) != Some(visit) {
+            close();
+        }
+    });
+}
+
+/// What the chat is dimmed with.
+pub(super) fn dim() -> AdaptiveColor {
+    theme().background.opacity(0.6)
+}
+
 fn over(list: List, opened: Opened) -> impl IntoElement {
     let Opened {
         visit,
@@ -42,22 +67,7 @@ fn over(list: List, opened: Opened) -> impl IntoElement {
     let conversation = list.conversation;
     let pictures = conversation.pictures;
     let close = move || pictures.open(None);
-    conversation.chat.with(|chat| chat.expand(Some(visit)));
-    cleanup(move || {
-        // The conversation can be gone by the time this is.
-        conversation.chat.try_with(|chat| {
-            if chat.expanded() == Some(visit) {
-                chat.expand(None);
-            }
-        });
-    });
-    // The pump takes Esc while a drawing or Kumo's voice has it, and closes this first.
-    effect(move || {
-        conversation.version.get();
-        if conversation.chat.with(|chat| chat.expanded()) != Some(visit) {
-            close();
-        }
-    });
+    hold_escape(conversation, visit, close);
     provide_context(Screen {
         list: list.element,
         active: list.active,
@@ -94,7 +104,7 @@ fn over(list: List, opened: Opened) -> impl IntoElement {
                 .items_center()
                 .justify_center()
                 .p(px(MARGIN))
-                .bg(|| theme().background.opacity(0.6))
+                .bg(dim)
                 .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
                 // The pointer's alone: Esc and Close are the keyboard's and a screen reader's.
                 .child(

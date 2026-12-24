@@ -4575,6 +4575,27 @@ flowchart LR
   scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
   isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
   list out anew. Coming back shows the card, and playing takes a new press.
+- **Expand** stands after the time once the video has loaded, and Close takes its place while the video
+  is over the chat. A dialog is a view of its own, and a video can't move into one without a new
+  player. So the card itself takes a fixed place over the panel or window (`position: fixed`), with the
+  chat dimmed behind it: the backend moves the card's view, and the player keeps its place and its
+  file. The message keeps the card's room, so the chat doesn't move. Its usual fill is see-through, so
+  over the chat it takes a question's, `popover`.
+- **Nothing behind it is reached.** The card is mounted beside the host's content while it is
+  expanded, and the host disables that content and hides it from screen readers
+  (`Conversation::covered`), as a dialog's window would. The move takes the system's focus from the
+  card, so Expand and Close hand it back to the button. As for a picture, the system scrolls that
+  button up to 16 points clear of the list's edge. Where the button isn't wholly in view once the card
+  is back, the message box takes the focus instead, so the chat stays where it is.
+- **It goes back** on Close, Esc or a press beside it, with the visit it was opened in, and when its
+  play ends. `Chat::expanded` tells the pump, as for a [picture](#diagram-pictures). The chat can move
+  on under it, so going back is looked at as a scroll is, and a card out of sight then stops.
+- **Its message can go.** The list keeps the row that holds an open overlay, wherever it scrolls. The
+  history keeps the newest 200 messages, and once it drops the video's the card goes back whole: the
+  video stops, the chat is uncovered and the message box takes the focus.
+- **The chat's keys.** The system gives the list its keys from a card in its rows, wherever that is
+  drawn. While a picture or a video is over the chat, the list acts on neither them nor the wheel
+  (`List::hears`).
 - **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
 - **Controls.** One button through every state, so a press never takes the focus from under the
   keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They

@@ -241,6 +241,16 @@ impl Conversation {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture_covered(self) {
+        self.clips.get().expect("videos are on").cover();
+    }
+
+    /// Whether an expanded video covers the host the conversation shows in.
+    pub(crate) fn covered(self) -> bool {
+        self.clips.get().is_some_and(clip::Clips::covered)
+    }
+
     /// Whether a card says why Kumo can't answer now.
     pub(crate) fn carded(self) -> bool {
         self.page.with(|p| p.card.is_some())
@@ -708,6 +718,16 @@ impl List {
         visit.is_some() && self.active.get_untracked() && self.visit.get_untracked() == visit
     }
 
+    /// Whether the list acts on the keys and the wheel in `visit`: not while a picture or a video is
+    /// over it. An expanded video's keys reach it all the same, as its row's do.
+    fn hears(self, visit: Option<u64>) -> bool {
+        self.accepts(visit)
+            && self
+                .conversation
+                .chat
+                .with(|chat| chat.expanded().is_none())
+    }
+
     fn send(self, input: Input) {
         if self.active.get_untracked() {
             (self.send.get())(input);
@@ -998,7 +1018,7 @@ impl List {
                 }),
             ))
             .on_key_down(move |key: &KeyEvent| {
-                if self.accepts(visit) {
+                if self.hears(visit) {
                     self.move_cursor(key);
                 }
             })
@@ -1008,7 +1028,11 @@ impl List {
                     self.scrolled(event);
                 }
             })
-            .on_wheel(move |event: &nsh_core::WheelEvent| self.wheel(visit, event))
+            .on_wheel(move |event: &nsh_core::WheelEvent| {
+                if self.hears(visit) {
+                    self.wheel(visit, event);
+                }
+            })
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.visit.get_untracked() == visit {
                     self.height.set(bounds.size.height);
