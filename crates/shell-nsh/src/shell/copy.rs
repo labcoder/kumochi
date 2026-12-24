@@ -448,6 +448,11 @@ impl<'a> Key<'a> {
         self.first
     }
 
+    /// Whether the second line is `text`.
+    pub(super) fn shows(&self, text: Text) -> bool {
+        self.stops.is_none() && self.second == Some(text)
+    }
+
     pub(super) fn is_failure(&self) -> bool {
         self.destructive
     }
@@ -513,7 +518,6 @@ impl<'a> Key<'a> {
                             | Text::ScreenNotIncludedNotReady
                             | Text::ScreenNotIncludedNothingThere
                             | Text::ScreenNotIncludedCantShare
-                            | Text::ScreenNotIncludedUnreadable
                             | Text::ScreenNotIncludedPictureTooLarge
                             | Text::ScreenNotIncludedTurnedOff
                             | Text::ShowScreenChanged
@@ -609,6 +613,11 @@ mod tests {
                 None,
             )
             .render()
+        }
+
+        /// What the peek shows in `mood` with `notice` on its second line.
+        pub(crate) fn notice_for_tests(mood: Mood, notice: Text) -> Self {
+            Key::mood(mood).glance_line(Some(notice), None).render()
         }
 
         #[cfg(windows)]

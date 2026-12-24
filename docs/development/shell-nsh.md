@@ -937,6 +937,14 @@ Working, it reads "Task still running" instead. `Attention::working` says a task
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
+A notice on the second line (why a live hold's screen was left out, or what became of a drawing)
+shares the card's 61 points with the state over it. At the default text size it has two lines. Larger
+text shrinks the two only when they don't both fit, neither below its default size, and cuts neither.
+Known limit: the state leaves room for two lines even when the notice shrinks onto one, so it can be
+smaller than it had to be. One reason stays off the peek, though Chat says it: "something is drawn
+over the window…" (`ScreenNotIncludedUnreadable`) doesn't fit even at the default size, and nothing
+sends it now.
+
 A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
 lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
 at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
@@ -1692,6 +1700,10 @@ failures use the connection and run identity, so two runs can both say “Done�
 failure. A refresh, a change to the task title, model or Retry offer, or the return to an
 existing Needs you notice after a completion doesn't speak. That alert carries only the
 localized status, never the task title.
+
+Why a live hold's screen was left out is announced as the peek shows it, once for that hold, and
+after the status when the peek opens with it. A repeated event, a changed reason or another opening
+doesn't say it again.
 
 A hold's reply that nothing speaks is announced too, whole and once, when it's complete
 (`shell/reply.rs`): the peek's card shows only its newest lines. A reply that was stopped, came

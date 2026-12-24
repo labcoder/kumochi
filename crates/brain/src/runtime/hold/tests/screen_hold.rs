@@ -1713,14 +1713,20 @@ pub(super) fn taken(brain: &mut Brain, link: &mut Link<'_, '_>, op: SettingsOp) 
 }
 
 /// A fresh screen hold `gesture` under `notice` arms nothing, and its release captures nothing;
-/// it goes on as voice.
+/// it goes on as voice, and `why` is what its turn will say of the screen.
 fn captures_nothing(
     brain: &mut Brain,
     link: &mut Link<'_, '_>,
     output: &mut mpsc::Receiver<Vec<u8>>,
     gesture: u32,
     notice: Option<kumochi_protocol::message::NoticeRevision>,
+    why: Option<ScreenClass>,
 ) {
+    let refused = |part: &ScreenPart| match part {
+        ScreenPart::None => why.is_none(),
+        ScreenPart::Closed(class) => why == Some(*class),
+        _ => false,
+    };
     let g = GestureId(gesture);
     brain.holds.debt = None;
     assert!(
@@ -1728,11 +1734,7 @@ fn captures_nothing(
             .hold_control(&eligible(recognized(g), notice), link)
             .unwrap()
     );
-    assert!(
-        matches!(part(brain), ScreenPart::None),
-        "{gesture}: {:?}",
-        part(brain)
-    );
+    assert!(refused(part(brain)), "{gesture}: {:?}", part(brain));
     controls(output);
     assert!(
         brain
@@ -1740,11 +1742,7 @@ fn captures_nothing(
             .unwrap()
     );
     assert_eq!(controls(output), [failed(g)], "{gesture}");
-    assert!(
-        matches!(part(brain), ScreenPart::None),
-        "{gesture}: {:?}",
-        part(brain)
-    );
+    assert!(refused(part(brain)), "{gesture}: {:?}", part(brain));
     brain.holds.lost();
 }
 
@@ -1790,16 +1788,16 @@ async fn show_screen_off_closes_display_admission_until_its_save_fails() {
             "{case}"
         );
         assert!(brain.hold_to_talk_enabled(), "{case}");
-        captures_nothing(&mut brain, &mut link, &mut output, 50, old);
+        captures_nothing(&mut brain, &mut link, &mut output, 50, old, None);
         let current = brain.holds.notice;
-        captures_nothing(&mut brain, &mut link, &mut output, 51, current);
+        captures_nothing(&mut brain, &mut link, &mut output, 51, current, None);
         let held = if ahead {
             let own = brain.hold_config_write();
             first.send(Gate::Write).unwrap();
             let done = written(&mut brain.config_write).await;
             brain.settings_done(done, Some(&mut link)).unwrap();
             brain.screen_holds_changed(&mut link).unwrap();
-            captures_nothing(&mut brain, &mut link, &mut output, 52, old);
+            captures_nothing(&mut brain, &mut link, &mut output, 52, old, None);
             own
         } else {
             first
@@ -1812,18 +1810,18 @@ async fn show_screen_off_closes_display_admission_until_its_save_fails() {
             [ScreenHolds::Off(ScreenOff::TurnedOff)],
             "{case}"
         );
-        captures_nothing(&mut brain, &mut link, &mut output, 1, old);
+        captures_nothing(&mut brain, &mut link, &mut output, 1, old, None);
         let current = brain.holds.notice;
-        captures_nothing(&mut brain, &mut link, &mut output, 2, current);
+        captures_nothing(&mut brain, &mut link, &mut output, 2, current, None);
         held.send(save).unwrap();
         let done = written(&mut brain.config_write).await;
         brain.settings_done(done, Some(&mut link)).unwrap();
         brain.screen_holds_changed(&mut link).unwrap();
         assert_eq!(brain.show_screen_enabled(), refused, "{case}");
         if !refused {
-            captures_nothing(&mut brain, &mut link, &mut output, 3, old);
+            captures_nothing(&mut brain, &mut link, &mut output, 3, old, None);
             let current = brain.holds.notice;
-            captures_nothing(&mut brain, &mut link, &mut output, 4, current);
+            captures_nothing(&mut brain, &mut link, &mut output, 4, current, None);
         }
         while brain.config_write.is_some() {
             let done = written(&mut brain.config_write).await;
@@ -1836,7 +1834,14 @@ async fn show_screen_off_closes_display_admission_until_its_save_fails() {
             "{case}"
         );
         assert_ne!(fresh, old, "{case}");
-        captures_nothing(&mut brain, &mut link, &mut output, 5, old);
+        captures_nothing(
+            &mut brain,
+            &mut link,
+            &mut output,
+            5,
+            old,
+            Some(ScreenClass::NotReady),
+        );
         let g = GestureId(6);
         brain.holds.debt = None;
         assert!(
@@ -2071,7 +2076,14 @@ async fn an_ask_that_leaves_and_returns_never_revives_its_first_offer() {
             offered(recipient, name, revision)
         );
     }
-    captures_nothing(&mut brain, &mut link, &mut output, 21, Some(first));
+    captures_nothing(
+        &mut brain,
+        &mut link,
+        &mut output,
+        21,
+        Some(first),
+        Some(ScreenClass::NotReady),
+    );
     brain.close().await;
 }
 
@@ -2317,5 +2329,51 @@ async fn a_hold_whose_model_cant_see_is_stored_with_why_while_the_setting_is_on(
         let (rows, _) = store.pages().events_page(ThreadId(2), None, 10).unwrap();
         let kinds: Vec<_> = rows.into_iter().map(|row| row.kind).collect();
         assert_eq!(kinds, [kind], "case {index}");
+    }
+}
+
+/// A screen hold begun under an offer the brain has since replaced captures nothing, and its turn is
+/// stored with why. With the setting off it's a plain turn, even if it's on again before the hold's
+/// model is read. Mutations: only log the refused arm; store a reason whatever the setting says.
+#[tokio::test]
+async fn a_screen_hold_under_a_replaced_offer_is_stored_with_why_unless_the_setting_is_off() {
+    use kumochi_protocol::message::{HeldScreen, PageEventKind};
+
+    let not_ready = PageEventKind::HeldTurn {
+        screen: HeldScreen::NotIncluded(ScreenClass::NotReady),
+    };
+    for (off, kind) in [(false, not_ready), (true, PageEventKind::User)] {
+        let scratch = Scratch::new("screen-hold-replaced-offer");
+        let (mut brain, _rig, _keep) = desk(&scratch).await;
+        let (out, _output) = mpsc::channel(64);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready_notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+        brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
+        brain.screen_holds_changed(&mut link).unwrap();
+        let old = brain.holds.notice;
+        brain.coordinator.handle(signed_in(&brain, 8)).unwrap();
+        set(&mut brain, SettingsOp::SetShowScreen(!off));
+        brain.screen_holds_changed(&mut link).unwrap();
+        assert_ne!(brain.holds.notice, old, "off={off}");
+        brain.holds.debt = None;
+        let begun = eligible(recognized(KEY.gesture), old);
+        assert!(brain.hold_control(&begun, &mut link).unwrap());
+        set(&mut brain, SettingsOp::SetShowScreen(true));
+        prepared(&mut brain);
+        let hold = brain.holds.pending.as_mut().unwrap();
+        let (key, snapshot) = (hold.key, hold.snapshot.take().unwrap());
+        (hold.audio, hold.ask) = (None, None);
+        brain.hold_prepared(key, Ok(snapshot), &mut link).unwrap();
+        let words = Event::Decoded(key, SttResult::Text("words".into()));
+        brain.hold_event(words, &mut link).unwrap();
+        assert!(brain.holds.pending.is_none(), "off={off}");
+        brain.close().await;
+        let store = crate::store::Store::open(&scratch.db()).unwrap();
+        let (rows, _) = store.pages().events_page(ThreadId(2), None, 10).unwrap();
+        let kinds: Vec<_> = rows.into_iter().map(|row| row.kind).collect();
+        assert_eq!(kinds, [kind], "off={off}");
     }
 }

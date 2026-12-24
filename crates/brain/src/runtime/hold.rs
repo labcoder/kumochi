@@ -94,7 +94,7 @@ enum NoScreen {
 }
 
 impl NoScreen {
-    /// What an armed part closes as when its release starts nothing.
+    /// What a screen hold's part closes as when its arm is refused or its release starts nothing.
     fn part(self) -> ScreenPart {
         match self {
             Self::Gate(ScreenOff::TurnedOff) => ScreenPart::Discarded,

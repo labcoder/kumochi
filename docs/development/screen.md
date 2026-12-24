@@ -724,7 +724,8 @@ capture would start before the hold's recipient is read, so it takes no picture.
 **A screen hold** (`ScreenHoldRecognized`) is admitted the same way, but its part follows
 `show_screen`, not `screen_holds`, in every gate. An open gate under the hold's own offer
 ([notice revision](ipc.md#notice-revision)) only arms the part (`Armed`): nothing is captured
-while the keys are down. A closed gate or another offer leaves the hold voice-only. A hold the shell
+while the keys are down. A closed gate or another offer leaves the hold voice-only, and it closes as
+`NotReady` so its turn says why, unless `show_screen` is off. A hold the shell
 sent as voice because its model can't be sent images still closes as `ModelCantSee` while
 `show_screen` is on, so its turn says why. A screen
 hold's `ScreenRelease` starts the capture after these checks, in order: the path (`PointerPath::check`),

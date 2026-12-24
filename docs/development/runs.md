@@ -706,7 +706,10 @@ sequenceDiagram
 - **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
   message can do without it, whether or not the cloud model had it. The run drops its copy, the local
   model is told no picture came, and the line says "without your screenshot". A message that had only a
-  reason for having no picture keeps that reason under its words, and the line doesn't repeat it. History keeps the
+  reason for having no picture keeps that reason under its words, and the line doesn't repeat it. Two gaps are
+  accepted: if the model on this computer then fails too, Chat drops that reason and says only that the
+  message failed, and a picture the move leaves out is said in Chat but not on the live peek, whose
+  line names the model that is answering. History keeps the
   record of one that may have been sent, and records any other as unsent, in whichever order the
   send's receipt and its failure arrive. A hold that was cancelled, by Esc or by another model
   picked for the chat, never moves. A picture the person typed with or attached is part of what
@@ -1024,7 +1027,7 @@ eligibility under the user's standing setting, not proof that a notice was seen
 ([ipc](ipc.md#notice-revision)).
 
 A screen hold has no line while it is held. One begun while the notice is `ModelCantSee` is a voice
-hold, and has that line from its start. `hold_screen` puts the brain's refusal on it, once,
+hold, and has that line from its start. If the user turns sharing off before it has a run, the line says that instead. `hold_screen` puts the brain's refusal on it, once,
 and `releases_screen` puts the notice's reason on it, with its own line for a setting switched
 off during the hold. A hold that shows the screen at release says "too large" and "changed" in
 that flow's words; a stored turn doesn't say which flow it came from, so history reads both

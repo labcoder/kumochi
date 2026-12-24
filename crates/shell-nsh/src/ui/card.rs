@@ -185,9 +185,13 @@ fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
     let hint = computed(move || copy.with(|c| c.hint.clone()));
     let reply = computed(move || copy.with(|c| c.reply.is_some()));
     let alone = computed(move || copy.with(PeekCopy::failed_alone));
+    let notice = computed(move || copy.with(|c| c.notice));
     dynamic(move || {
         if reply.get() {
             return written::lines(copy).into_element();
+        }
+        if notice.get() {
+            return noticed(copy).into_element();
         }
         hint.with(|hint| hint.as_ref().map(|hint| hint_line(hint, copy)))
             .map_or_else(
@@ -209,6 +213,55 @@ fn whole(line: nsh_core::element::Text) -> nsh_core::element::Text {
             (length(Size::TextCaption, 12.0) / body).min(1.0)
         })
         .h(px(written::ROOM))
+}
+
+/// The state and the notice under it, which share the card's room. At larger text each shrinks only
+/// as far as both need to fit whole, to its size at 100% at the least.
+fn noticed(copy: Memo<PeekCopy>) -> View {
+    let body = || length(Size::LeadingBody, 20.0);
+    let captions = || 2.0 * length(Size::LeadingCaption, 16.0);
+    let room = move || written::ROOM - (ACTION_TOP - 27.0 - body());
+    let usual = || (1.0 / font_scale()).min(1.0);
+    let words = text(move || copy.with(|c| c.second.clone()))
+        .role(AccessibilityRole::Text)
+        .number_of_lines(0)
+        .shrink_to_fit(usual)
+        .min_h(px(0.0))
+        .flex_shrink(1.0)
+        .text_center()
+        .text_size(|| px(length(Size::TextCaption, 12.0)))
+        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+        .text_color(|| theme().muted_foreground);
+    let state = state_line(copy)
+        .relative()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .shrink_to_fit(usual)
+        .flex_shrink(1.0)
+        // Its part of the room when the notice needs two lines.
+        .min_h(move || {
+            let share = room() * body() / (body() + captions());
+            px((body() * font_scale()).min(share))
+        });
+    view()
+        .absolute()
+        .top(px(27.0))
+        .left(px(12.0))
+        .right(px(12.0))
+        .h(px(written::ROOM))
+        .flex_col()
+        .gap(move || px(written::ROOM - room()))
+        .child(state)
+        .child(
+            view()
+                .flex_col()
+                .justify_center()
+                .flex_shrink(1.0)
+                // Two lines' room while there is any to spare, so one line sits in the middle.
+                .min_h(move || px((room() - body() * font_scale()).clamp(0.0, captions())))
+                .child(words),
+        )
 }
 
 /// The state, on one line.
@@ -276,14 +329,6 @@ fn model(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
 }
 
 /// The glance row, or the button in its place: the recovery link or Esc's control.
-fn glance_height(copy: Memo<PeekCopy>) -> f32 {
-    if copy.with(|c| c.notice) {
-        2.0 * length(Size::LeadingCaption, 16.0)
-    } else {
-        ACTION_HEIGHT
-    }
-}
-
 fn glance_row(
     copy: Memo<PeekCopy>,
     card: Memo<Option<[f32; 3]>>,
@@ -304,9 +349,7 @@ fn glance_row(
         .text_size(|| px(theme().number(Size::TextCaption.token()).unwrap_or(12.0)))
         .line_height(|| px(theme().number(Size::LeadingCaption.token()).unwrap_or(16.0)))
         .style_with(move |s| {
-            if copy.with(|c| c.notice) {
-                s.whitespace_normal().text_color(theme().muted_foreground)
-            } else if copy.with(|c| c.action.is_some()) {
+            if copy.with(|c| c.action.is_some()) {
                 s.truncate().text_color(theme().primary).underline()
             } else {
                 s.truncate().text_color(theme().muted_foreground)
@@ -315,7 +358,7 @@ fn glance_row(
     view()
         .absolute()
         .top(px(ACTION_TOP))
-        .h(move || px(glance_height(copy)))
+        .h(px(ACTION_HEIGHT))
         .flex_row()
         .items_center()
         .justify_center()
@@ -328,16 +371,7 @@ fn glance_row(
             }
         })
         .children([
-            voice(copy, second)
-                .style_with(move |s| {
-                    if copy.with(|c| c.notice) {
-                        s.w_full()
-                    } else {
-                        s
-                    }
-                })
-                .justify_center()
-                .into_element(),
+            voice(copy, second).justify_center().into_element(),
             when(
                 move || copy.with(|c| !c.model.is_empty()),
                 move || model(copy),
@@ -404,7 +438,9 @@ pub(crate) fn lines(
             .then_some(action)
     });
     let row = when(
-        move || copy.with(|c| c.glance() && (c.action.is_none() || action.get().is_some())),
+        move || {
+            copy.with(|c| c.glance() && !c.notice && (c.action.is_none() || action.get().is_some()))
+        },
         move || {
             effect(move || {
                 if let Some(action) = action.get() {
@@ -432,7 +468,7 @@ pub(crate) fn lines(
             s.left(px(x - left))
                 .top(px(y - top))
                 .w(px(width))
-                .h(px(ACTION_TOP + glance_height(copy)))
+                .h(px(ACTION_TOP + ACTION_HEIGHT))
         })
         .child(first)
         .child(row);
@@ -449,6 +485,7 @@ pub(crate) fn lines(
 #[cfg(test)]
 pub(crate) mod tests {
     use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
+    use kumochi_shell_core::presence::kumo::Mood;
     use nsh_core::element::{Component, NoEvent, Root, Scope, signal};
     use nsh_core::{ApproxTextEngine, AttributedText, Core, MountItem, Points, Size, TextEngine};
 
@@ -459,6 +496,16 @@ pub(crate) mod tests {
         static COPY: std::cell::Cell<Option<PeekCopy>> = const { std::cell::Cell::new(None) };
     }
 
+    fn placed() -> DockGeometry {
+        DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 1600, 900],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("the desktop fits the peek")
+    }
+
     struct Peek;
 
     impl Component for Peek {
@@ -466,13 +513,7 @@ pub(crate) mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let geometry = DockGeometry::new(
-                Position::TopCenter,
-                [0, 0, 1600, 900],
-                1.0,
-                Some(Visibility::Open),
-            )
-            .expect("the desktop fits the peek");
+            let geometry = placed();
             let [left, top, width, ..] = geometry.local_shape(geometry.shapes.card());
             let reveal = Reveal::new(signal(Some(geometry)), None);
             let copy = signal(COPY.take().expect("one projection for the peek"));
@@ -565,6 +606,95 @@ pub(crate) mod tests {
                 assert!(bottom.0 <= 88.5, "{words:?} ends at {bottom:?} at {scale}");
                 let size = text.spans[0].style.font_size.0;
                 assert!(size >= 12.0, "{words:?} is {size} at {scale}");
+            }
+        }
+    }
+
+    /// Every sentence the peek shows on two lines: why a hold's screen was left out, or a drawing's.
+    const NOTICES: [Text; 10] = [
+        Text::ScreenNotIncludedModel,
+        Text::ScreenNotIncludedNotReady,
+        Text::ScreenNotIncludedNothingThere,
+        Text::ScreenNotIncludedCantShare,
+        Text::ScreenNotIncludedPictureTooLarge,
+        Text::ScreenNotIncludedTurnedOff,
+        Text::ShowScreenChanged,
+        Text::DrawingReplacementFailed,
+        Text::DrawingNotReturned,
+        Text::SavedDrawingRejected,
+    ];
+
+    /// A notice and the state over it are both whole on the card at any text size, one under the
+    /// other. They keep the size asked for while both fit, and are never under their size at 100%.
+    /// Mutations: never shrink the state, or the notice, or the notice's room; let the notice take
+    /// the state's part; keep two lines' room for one line.
+    #[test]
+    fn a_notice_and_its_state_are_whole_on_the_card() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+            for (mood, notice) in [Mood::Listening, Mood::NeedsYou]
+                .into_iter()
+                .flat_map(|mood| NOTICES.map(|notice| (mood, notice)))
+            {
+                let copy = PeekCopy::notice_for_tests(mood, notice);
+                let (state, words) = (copy.first.clone(), copy.second.clone());
+                let mut core = mounted(copy, scale);
+                let items = core.commit().expect("the peek mounted").items;
+                let engine = ApproxTextEngine;
+                // Its top on the card, its whole height, its box's, its font size, and its whole
+                // height at the size asked for.
+                let shown = |wanted: &str, usual: f32| {
+                    let (id, text, content) = items
+                        .iter()
+                        .find_map(|item| match item {
+                            MountItem::Text {
+                                id, text, content, ..
+                            } if text.text == wanted => Some((*id, text, *content)),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{wanted:?} is on the peek"));
+                    let mut whole = AttributedText {
+                        max_lines: 0,
+                        no_wrap: false,
+                        ..(**text).clone()
+                    };
+                    let tall = |text: &AttributedText| {
+                        let prepared = engine.prepare(text);
+                        engine.measure(&prepared, Some(content.size.width)).height.0
+                    };
+                    let (height, size) = (tall(&whole), whole.spans[0].style.font_size.0);
+                    let grown = usual * scale / size;
+                    for span in &mut whole.spans {
+                        span.style.font_size *= grown;
+                        span.style.line_height *= grown;
+                    }
+                    if let Some(strut) = &mut whole.paragraph_strut {
+                        strut.font_size *= grown;
+                        strut.line_height *= grown;
+                    }
+                    let top = core.measure(id).expect("laid out").page.y + content.origin.y;
+                    let top = top.0 - placed().local_shape(placed().shapes.card())[1];
+                    (top, height, content.size.height.0, size, tall(&whole))
+                };
+                let (top, height, room, size, asked) = shown(&state, 14.0);
+                let (under, tall, space, small, wanted) = shown(&words, 12.0);
+                let case = format!(
+                    "{words:?} at {scale}: {:?}",
+                    [
+                        [top, height, room, size, asked],
+                        [under, tall, space, small, wanted]
+                    ]
+                );
+                assert!(size >= 14.0 && small >= 12.0, "too small: {case}");
+                assert!(height <= room + 0.5 && tall <= space + 0.5, "cut: {case}");
+                assert!(
+                    top >= 26.5 && top + height <= under + 0.5,
+                    "overlap: {case}"
+                );
+                assert!(under + tall <= 88.5, "off the card: {case}");
+                if asked + 3.0 + wanted <= 61.0 {
+                    let full = [14.0 * scale, 12.0 * scale];
+                    assert_eq!([size, small], full, "shrunk with room: {case}");
+                }
             }
         }
     }

@@ -479,13 +479,21 @@ impl super::Holds {
 
 impl crate::runtime::Brain {
     /// Arms the admitted screen hold `key` for the model its offer named, while that offer still
-    /// holds, since the shell's state may lag. It captures nothing until its release.
+    /// holds, since the shell's state may lag. It captures nothing until its release. One whose
+    /// offer is gone never captures, and its turn says why unless the user turned sharing off.
     pub(super) fn hold_arm(
         &mut self,
         key: HoldKey,
         notice: Option<NoticeRevision>,
     ) -> Result<(), NoScreen> {
-        let (connection, slug) = self.offer_named(notice).ok_or(NoScreen::Unoffered)?;
+        let Some((connection, slug)) = self.offer_named(notice) else {
+            if self.show_screen_enabled()
+                && let Some(hold) = self.holds.pending.as_mut().filter(|hold| hold.key == key)
+            {
+                hold.screen = NoScreen::Unoffered.part();
+            }
+            return Err(NoScreen::Unoffered);
+        };
         let recipient = (connection, slug.clone());
         if !self.holds.arm_screen(key, recipient, notice) {
             return Err(NoScreen::NotStarted);

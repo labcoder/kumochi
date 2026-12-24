@@ -227,6 +227,7 @@ impl Runs {
             && asked.permits(&state)
         {
             self.screen_offer = Offer::Answered(asked);
+            self.hold_loses_consent(&state);
             self.screen_holds = Some(state);
             return true;
         }
@@ -237,6 +238,7 @@ impl Runs {
     /// change alone keeps the same authority and the same release.
     pub fn set_screen_holds(&mut self, state: ScreenHolds) {
         self.screen_moved();
+        self.hold_loses_consent(&state);
         if let Offer::Answered(asked) = &self.screen_offer {
             let old = self.screen_holds.as_ref();
             let same = matches!(
@@ -255,6 +257,19 @@ impl Runs {
         } else {
             global(&state)
         };
+    }
+
+    /// A hold whose model can't see says the user turned sharing off once they do, as one that was
+    /// to carry the screen does. One that already has a run keeps the reason its turn is stored with.
+    fn hold_loses_consent(&mut self, state: &ScreenHolds) {
+        let cant_see = Some(ScreenLine::NotIncluded(ScreenClass::ModelCantSee));
+        if state.for_hold() == Err(ScreenOff::TurnedOff)
+            && let Some(hold) = &mut self.hold
+            && hold.run.is_none()
+            && hold.screen == cant_see
+        {
+            hold.screen = Some(ScreenLine::TurnedOff);
+        }
     }
 
     fn lose_screen_offer(&mut self, update: Option<&ScreenHolds>) {

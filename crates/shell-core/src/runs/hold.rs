@@ -266,6 +266,11 @@ impl Runs {
         })
     }
 
+    /// [`Self::hold_screen_text`] and the hold it's of.
+    pub fn hold_screen_reason(&self) -> Option<(GestureId, Text)> {
+        Some((self.hold?.gesture, self.hold_screen_text()?))
+    }
+
     /// The current hold's line about the screen; it goes when the hold does.
     pub fn hold_screen_line(&self) -> Option<ScreenLine> {
         self.hold.and_then(|hold| hold.screen)
