@@ -708,12 +708,22 @@ pub(in crate::platform) fn settings_at(generation: u64, position: DockPosition) 
     }
 }
 
+/// The chat's status alone, with nothing in the foreground.
+fn projected(
+    shell: &Shell,
+    now: Instant,
+    at: std::time::SystemTime,
+) -> kumochi_shell_core::presence::kumo::task::Projection<'_> {
+    let runs = shell.chat.runs();
+    shell.attention.project(&runs, Facts::READY, now, at)
+}
+
 #[test]
 fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() {
     use kumochi_protocol::message::{
         Phase, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadKind, ThreadRow, WorkingTask,
     };
-    use kumochi_shell_core::presence::kumo::{Facts, Run};
+    use kumochi_shell_core::presence::kumo::Run;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let mut shell = Shell::new(LinkHandle::detached());
@@ -768,27 +778,12 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         shell.attention.working(),
         Some(WorkingTask { thread: task, run })
     );
-    assert_eq!(
-        shell
-            .attention
-            .project(&shell.chat.runs(), Facts::READY, now, at)
-            .facts
-            .run,
-        Run::Thinking
-    );
+    assert_eq!(projected(&shell, now, at).facts.run, Run::Thinking);
     assert!(shell.apply(phase(1, task, run, Phase::Done)).is_none());
-    assert_eq!(
-        shell
-            .attention
-            .project(&shell.chat.runs(), Facts::READY, now, at)
-            .notice,
-        None
-    );
+    assert_eq!(projected(&shell, now, at).notice, None);
     assert!(shell.apply(notice(1)).is_none());
     assert_eq!(
-        shell
-            .attention
-            .project(&shell.chat.runs(), Facts::READY, now, at)
+        projected(&shell, now, at)
             .notice
             .map(|row| row.title.as_str()),
         Some("Task eight")
@@ -806,13 +801,7 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         "opened"
     );
     assert!(shell.apply(notice(1)).is_none());
-    assert_eq!(
-        shell
-            .attention
-            .project(&shell.chat.runs(), Facts::READY, now, at)
-            .notice,
-        None
-    );
+    assert_eq!(projected(&shell, now, at).notice, None);
 }
 
 /// A shell with its dock bound and placed at the center, so a failed link asks the tray to offer
@@ -4613,15 +4602,17 @@ fn thinking_lasts_until_the_answer_shows_something_or_ends() {
     shell.chat_settle(due);
     assert_eq!(runs(&mut shell), [Run::None], "the words show");
 
-    for ((mut shell, _stops), why) in [
-        (hidden(), "a stop shows the words"),
-        (answering(), "a stop before any words"),
-        (thinking(), "a stop before the answer began"),
-    ] {
+    let stopped = |shell: &mut Shell, why| {
         assert!(shell.stop_moving());
         shell.chat_settle(Instant::now());
-        assert_eq!(runs(&mut shell), [Run::None], "{why}");
-    }
+        assert_eq!(runs(shell), [Run::None], "{why}");
+    };
+    let (mut shell, _stops) = hidden();
+    stopped(&mut shell, "a stop shows the words");
+    let (mut shell, _stops) = answering();
+    stopped(&mut shell, "a stop before any words");
+    let (mut shell, _stops) = thinking();
+    stopped(&mut shell, "a stop before the answer began");
 
     for (event, why) in [
         (text("One."), "words nothing speaks"),
