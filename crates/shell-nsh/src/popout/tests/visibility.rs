@@ -396,7 +396,11 @@ fn a_shortcut_lands_only_once_the_system_has_the_window_in_front() {
         ASKS.set([0; 2]);
         RESTORE.set(Some(|asked| {
             let [first, again] = ASKS.get();
-            ASKS.set(if asked { [first, again + 1] } else { [first + 1, again] });
+            ASKS.set(if asked {
+                [first, again + 1]
+            } else {
+                [first + 1, again]
+            });
             FRONT.get()
         }));
         let lease = Lease {

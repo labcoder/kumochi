@@ -759,6 +759,10 @@ pub(crate) trait Panels {
     /// Restores and activates the pop-out's window while `current` holds: `Some(true)` only once it
     /// is confirmed shown and in front, `Some(false)` when it won't be. `None` while it was asked
     /// for and isn't there yet: the next look has `asked`, and only reads it.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the window was asked for before"
+    )]
     fn popout_restore(asked: bool, current: impl Fn() -> bool) -> Option<bool>;
 
     /// The panel geometry the placed dock confirms for `opening`; `None` once it doesn't.

@@ -9,9 +9,9 @@ use kumochi_shell_core::presence::geometry::Position;
 use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowLevel, WindowPointerEvents, Workspaces};
 use nsh_platform_macos::native_view;
-use nsh_platform_macos::objc2::runtime::NSObjectProtocol;
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::rc::{Retained, Weak};
+use nsh_platform_macos::objc2::runtime::NSObjectProtocol;
 use nsh_platform_macos::objc2_app_kit::{
     NSApplication, NSRunningApplication, NSScreen, NSWindow, NSWorkspace,
 };
@@ -60,6 +60,10 @@ pub(crate) fn hold(opening: u64) {
 
 /// `popout_restore` for the window `seen` may still be restored, read again before each step: one can
 /// run code of ours that ends the request. `AppKit` does what the two ask in turns of its own.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether the window was asked for before"
+)]
 fn restore<W>(
     asked: bool,
     seen: impl Fn() -> Option<W>,
