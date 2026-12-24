@@ -756,6 +756,7 @@ mod tests {
         core.mount_root(&Root::new::<SavedLine>(|| ()));
         core.commit();
         core.run_component_tasks();
+        let mut check = None;
         for (step, value, state, visible, confirmed) in [
             ("read", "Sam", Saved, true, false),
             ("typed", "Max", Unsaved, true, false),
@@ -780,14 +781,15 @@ mod tests {
             send.try_send((field, visible)).expect("the line listens");
             core.run_component_tasks();
             let items = core.commit().map_or_default(|batch| batch.items);
-            let words: Vec<_> = items
+            check = items
                 .iter()
-                .filter_map(|item| match item {
-                    MountItem::Text { text, .. } => Some(text.text.as_str()),
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == "✓" => Some(*id),
                     _ => None,
                 })
-                .collect();
-            assert_eq!(words.contains(&"✓"), confirmed, "{step}: {words:?}");
+                .or(check);
+            let shown = check.is_some_and(|id| core.measure(id).is_some());
+            assert_eq!(shown, confirmed, "{step}");
         }
     }
 
