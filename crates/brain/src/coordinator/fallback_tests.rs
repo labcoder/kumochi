@@ -1247,7 +1247,10 @@ fn a_run_the_local_model_fails_too_ends_there() {
         (
             unreachable(),
             ErrorKey::AnthropicUnreachable,
-            Failure::Engine,
+            Failure::Connection(HistoryFailure {
+                cause: HistoryFailureCause::AnthropicUnreachable,
+                delivery: DeliveryProof::NotSent,
+            }),
         ),
     ] {
         let mut core = core();

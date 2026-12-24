@@ -823,6 +823,42 @@ along, for the shell to call `fitting` with. Settings › Models shows them
   Light alone. Windows gives each card's dedicated memory through DXGI, and Apple silicon its one
   memory as `hw.memsize`. An Intel Mac's isn't read.
 
+### Which local models draw
+
+A local model is offered drawing only once it has passed the drawing test, because one that hasn't can
+leave out what it was asked for, or change a picture nobody asked it to. `DRAWS` in
+`crates/protocol/src/local_tier.rs` lists the ones that passed. Today that's `gemma4:12b` alone.
+
+- **The name is matched exactly**, letter case included, against the id the server lists. Another tag
+  or file of the same model isn't on the list, even one the table above counts as the same tier.
+  Known limit: only the name is checked, so a different model given that name would draw too.
+- **Any other local model gets no drawing tool.** Its request says so (`prompts/no-drawing.md`), so that
+  when it's asked to draw it says it can't here. A call it makes up anyway draws nothing.
+- **Drawings already in a chat stay**, whichever model answers next.
+
+To get a name on the list, run the test through Kumochi on the server and tag people would use, with
+made-up requests and only the first answer to each counted. It passes with:
+
+| Requests | Needed | `gemma4:12b`, Ollama v0.40.25, 4,096-token context |
+|---|---|---|
+| 24 that ask for a new drawing | 20 drawn right | 23 |
+| 10 that must not draw | none draws | none did |
+| 6 that ask to change an earlier drawing | all 6 left as they were | 6 |
+
+- **The requests** are new for each run, and neither the model nor whoever runs it has seen them before.
+  Each is sent once, with no second try. The rounds an answer normally goes on to are part of it.
+- **A drawing is right** when what was painted, not only what was called, holds the boxes, arrows and
+  shapes asked for, stage by stage in order.
+- **"None draws"** counts every call to `draw`, refused ones too.
+- **An earlier drawing is left as it was** when it's still the same drawing, still shows and holds what
+  it did.
+- **Drawing code in the visible reply is a miss**, whichever request it answers.
+- **What wasn't recorded isn't a pass.** Each answer needs its calls, its painted drawing and the saved
+  chat to agree.
+
+Then add the name to `DRAWS` and its result here, in one pull request that also says which model file,
+server version and settings were used.
+
 ## The local Chat Completions transport
 
 `connections/local/` sends one streamed request of the [Chat Completions
@@ -945,7 +981,7 @@ assistant's words. The line is in the request alone, counted in its size, never 
 a cloud request. The current run's turn ends with the usual `Drawings
 on screen` line: the thread's drawings this server may read, with a screen scene listed only when the run's own route
 and model are its picture's recipient and may be sent the screen now. The request is the app's
-instructions, those runs, and at most `draw` as the offer, keeping the newest whole runs that fit
+instructions, those runs, and at most `draw` as the offer, for a model that may draw, keeping the newest whole runs that fit
 (below); nothing summarizes for a local model. Its only source is the thread.
 Kumo's chat gets a role of its own (`prompts/kumo-local.md`), which says it can't reach the tasks.
 
@@ -954,7 +990,7 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
 (`LocalArrival`), or the answer to the run's own question
 ([the context size](#the-local-servers-check)):
 
-| Context | Answer (`max_tokens`) | Request, at 3 bytes a token | Drawing |
+| Context | Answer (`max_tokens`) | Request, at 3 bytes a token | Drawing, if the model may |
 | --- | --- | --- | --- |
 | Not reported, taken as 4,096 | 1,024 | 9,216 bytes | Compact |
 | 16,384 | 4,096 | 36,864 bytes | Compact |
@@ -963,11 +999,11 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
 - The answer gets a quarter, up to `MAX_OUTPUT_TOKENS`. Three bytes a token is on the low
   side, since a server either refuses an overlong request or cuts it without saying so:
   `qwen2.5` on `llama-server` measured 3.5 with compact drawing and 3.05 with the full `draw`.
-- `window::drawing` offers the compact `draw` at every size if it fits in half the request, and
-  nothing otherwise. The full `draw` is never offered: a request holding it is about 44 KB, and a
+- `window::drawing` offers [a model that may draw](#which-local-models-draw) the compact `draw` at
+  every size if it fits in half the request, and nothing otherwise. The full `draw` is never offered: a request holding it is about 44 KB, and a
   computer with no GPU took three minutes to answer "say hello" to one. Without a tool, the request
   says nothing of drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't
-  draw here and why.
+  draw here.
 - An answer may have four rounds with a refused compact drawing: the first and three retries. The next
   request offers no tool, and `prompts/drawing-refused.md` tells the model to answer in words and say
   what wasn't drawn. The tool goes sooner once the answer's own turn and refusals no longer fit beside

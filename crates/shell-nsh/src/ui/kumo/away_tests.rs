@@ -483,6 +483,60 @@ fn the_peek_s_empty_picture_is_left_alone_while_he_is_away() {
     assert_eq!(stands(&desktop), home);
 }
 
+/// He swings past his place on the way home. Mutations: show the trail by how near he is; hide it
+/// for good.
+#[test]
+fn the_peek_s_trail_shows_again_only_once_he_has_landed() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted(clock);
+    desktop.run(5);
+    let home = pull_body(g).expect("open");
+    let sheet = Sheet::new(home, 1.0, 1.0, 1.0);
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(sheet.size[0] as f32);
+    desktop.draws = true;
+    tell.try_send(|pulls: &KumoPull, at| pulls.step(PullInput::Move([800, 660]), at))
+        .expect("pumped");
+    desktop.run(60);
+    assert_eq!(desktop.trail.to_bits(), 0);
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    let rests = sheet.frame(home);
+    let mut flight = Vec::new();
+    for _ in 0..70 {
+        desktop.run(1);
+        let [x, y, ..] = PLACED.with_borrow(|to| *to.last().expect("moved"));
+        flight.push((
+            (x - rests[0]).abs().max((y - rests[1]).abs()),
+            desktop.trail,
+        ));
+    }
+    let far = flight
+        .iter()
+        .rposition(|(off, _)| *off > 2)
+        .expect("he flies");
+    assert!(
+        flight[..=far].iter().all(|(_, trail)| trail.to_bits() == 0),
+        "{flight:?}"
+    );
+    assert!(
+        flight[far..].is_sorted_by(|(_, was), (_, is)| was <= is),
+        "{flight:?}"
+    );
+    assert!(flight.last().expect("70").1 > 0.9, "{flight:?}");
+}
+
 /// Mutation: hand over once his window has drawn, though the system can't move it yet.
 #[test]
 fn a_window_that_draws_before_the_system_has_it_leaves_him_on_the_peek() {

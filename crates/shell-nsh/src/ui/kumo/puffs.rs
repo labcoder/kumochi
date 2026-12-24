@@ -1,6 +1,6 @@
 //! The puffs behind a pulled Kumo, on a clear sheet of their own over the display he is on, just
-//! under his window and passing every click through. The peek's mount opens it with a pull and
-//! keeps it while he is held or a puff still shows. How it works: docs/development/kumo.md, "The
+//! under his window and passing every click through. The peek's mount opens it once his window shows
+//! him and keeps it while he is held or a puff still shows. How it works: docs/development/kumo.md, "The
 //! puff trail".
 
 use std::cell::{Cell, RefCell};
@@ -64,6 +64,9 @@ struct Behind {
     pulls: KumoPull,
     picture: Picture,
     under: Memo<bool>,
+    /// His own window has shown him for a frame, so the sheet may open and puffs be earned. Opening
+    /// either is a long frame's work, and the two together were a dropped one.
+    clear: Signal<bool>,
     shown: Shown,
     trail: Trail,
     /// The cloud he was last shown as, in the sheet's points, which covers a puff.
@@ -89,6 +92,8 @@ impl Behind {
         let seated = !held && off.is_some_and(|off| off.seat.is_some());
         let cut = seated || self.pulls.rescaled();
         let held = held && !cut;
+        // While he waits for his window what is out fades and nothing is earned.
+        let earns = self.clear.get() && held;
         if off.is_none() || seated {
             self.refused = false;
         }
@@ -101,15 +106,15 @@ impl Behind {
                 self.cross(body);
             }
             if let Some(bounds) = self.follow(body)
-                && held
-                && !self.refused
+                && earns
             {
-                self.trail.accept(now, self.body.centre, bounds);
+                self.open();
+                if self.window.is_some() {
+                    self.trail.accept(now, self.body.centre, bounds);
+                }
             }
         }
-        if held {
-            self.open();
-        } else {
+        if !earns {
             self.trail.end();
         }
         let look = if dark() { Look::Dusk } else { Look::Day };
@@ -230,10 +235,23 @@ pub(super) fn behind(
         puffs: signal(Puffs::default()),
         words: signal(picture.words.get_untracked()),
     };
+    let clear = signal(false);
+    effect(move || {
+        if under.get() {
+            // Ends at the effect's next run, so a window gone within the frame leaves nothing set.
+            spawn(async move {
+                next_frame().await;
+                clear.set(true);
+            });
+        } else {
+            clear.set(false);
+        }
+    });
     let behind = Rc::new(RefCell::new(Behind {
         pulls,
         picture,
         under,
+        clear,
         shown,
         trail: Trail::default(),
         body: Cloud {

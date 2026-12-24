@@ -153,9 +153,14 @@ impl Lift {
 
     /// Whether the pose has reached its aim, so only a new aim or a move changes it.
     pub fn settled(&self, now: Instant) -> bool {
+        self.swing(now) < REST
+    }
+
+    /// The farthest from its aim the pose can still be from `now` on, in physical pixels.
+    pub fn swing(&self, now: Instant) -> f64 {
         let [x, y, wider] = self.left;
         let swing = (-decay() * self.elapsed(now)).exp() / (1.0 - DAMPING * DAMPING).sqrt();
-        x.hypot(y).max(wider.abs()) * swing < REST
+        x.hypot(y).max(wider.abs()) * swing
     }
 
     fn elapsed(&self, now: Instant) -> f64 {

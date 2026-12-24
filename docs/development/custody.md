@@ -126,7 +126,12 @@ on what the composition left: after a commit it declines, so the sent words can 
 The dock, window and reply fields share this rule. A lost link does not own the field's answer.
 On leave or teardown the editor cancels any delivery not already claimed by the native field,
 settles it once and only then hands off its snapshot. If the native field already claimed the
-stamp but its event is still queued, the snapshot includes that write.
+stamp but its event is still queued, the snapshot includes that write. A clear the field never
+showed is decided on the draft the box leaves with, since its words went: a new task's name can make
+its field again before the New box showed the clear. Any other write goes back to custody. The old
+field still shows the sent words, so its late text comes without them by the rule any clear uses:
+off while they're whole at the start, kept with the rest where an edit changed them or gave no range,
+as a composition gives none. That can last as long as the composition does. No key is lost.
 
 ~~~mermaid
 sequenceDiagram
@@ -354,6 +359,9 @@ that were for the local model, so they never follow a changed model to a cloud o
   since only the local server fails so. An unknown reader counts as local while a default could be.
 - A late edit keeps the local mark of the field it came from, even if the new writer emptied its
   field before the edit arrived. This holds both for a join and for words kept behind Restore.
+  It also keeps the mark of sent words the field's last clear took, since a field that never showed that
+  clear can bring them back. So a late edit after a local send may show the line for words that are only
+  the person's own; it never goes without the line when it holds the sent ones.
   A press blocked during composition or native delivery leaves the reminder in place.
 - A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
   before each frame is written, so a default changed in between sends nothing. The permit keeps whose its

@@ -109,29 +109,73 @@ impl Clips {
         self.player().update(Player::hush);
     }
 
-    fn play(self, row: RowKey, clip: ClipPath) {
+    fn play(self, row: RowKey, clip: ClipPath) -> Option<Turn> {
         let open = self.0.with(|store| Rc::clone(&store.open));
         let player = self.player();
-        let mut turn = None;
-        player.update(|player| turn = Some(player.play(row)));
-        let Some(turn) = turn else {
-            return;
-        };
+        let mut started = None;
+        player.update(|player| started = Some(player.play(row)));
+        let turn = started?;
         let opening = open(clip);
         drop(spawn(async move {
             let file = opening.recv().await.unwrap_or(Err(NoPlay::Unplayable));
             player.update(|player| player.opened(turn, file));
         }));
+        started
+    }
+}
+
+/// The play one card started. The panel and the window each have a card for the same message, and the
+/// one that is left keeps its card and hides late, so a card shows and ends no play but its own.
+#[derive(Clone, Copy)]
+struct Own {
+    clips: Clips,
+    row: RowKey,
+    turn: Signal<Option<Turn>>,
+}
+
+impl Own {
+    fn new(clips: Clips, row: RowKey) -> Self {
+        let turn = signal(None);
+        Self { clips, row, turn }
     }
 
-    fn stop(self, row: RowKey) {
+    fn play(self, clip: ClipPath) {
+        self.turn.set(self.clips.play(self.row, clip));
+    }
+
+    /// The play while it lasts, and whether it is paused.
+    fn state(self) -> Option<(Turn, bool)> {
+        let own = self.turn.get()?;
+        let state =
+            |player: &Player<_>| player.at(self.row).map(|(turn, paused, _)| (turn, paused));
+        self.clips
+            .player()
+            .with(state)
+            .filter(|(turn, _)| *turn == own)
+    }
+
+    /// The play and its file, once that is open.
+    fn open(self) -> Option<(Turn, VideoFile)> {
+        let own = self.turn.get()?;
+        self.clips
+            .player()
+            .with(|player| match player.at(self.row)? {
+                (turn, _, Clip::Open(file)) if turn == own => Some((turn, file.clone())),
+                _ => None,
+            })
+    }
+
+    fn stop(self) {
         // The conversation can be gone by the time its last card is.
-        let Some(player) = self.0.try_with(|store| store.player) else {
+        let Some(player) = self.clips.0.try_with(|store| store.player) else {
             return;
         };
-        let plays = untracked(|| player.try_get()).is_some_and(|player| player.at(row).is_some());
-        if plays {
-            player.update(|player| player.stop(row));
+        let plays = |turn| {
+            let player = untracked(|| player.try_get());
+            player.is_some_and(|player| player.at(self.row).is_some_and(|(now, ..)| now == turn))
+        };
+        if let Some(turn) = self.turn.get_untracked().filter(|&turn| plays(turn)) {
+            player.update(|player| player.stop(turn));
         }
     }
 }
@@ -167,17 +211,9 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
     let at = (key, 0);
     let pressed = move || list.pressed(at, key, frame);
     let reshaped = move || list.pressed_still(at);
-    let state = move || {
-        clips
-            .player()
-            .with(|p| p.at(key).map(|(turn, paused, _)| (turn, paused)))
-    };
-    let playing = computed(move || {
-        clips.player().with(|player| match player.at(key)? {
-            (turn, _, Clip::Open(file)) => Some((turn, file.clone())),
-            _ => None,
-        })
-    });
+    let own = Own::new(clips, key);
+    let state = move || own.state();
+    let playing = computed(move || own.open());
     let refused = computed(move || {
         clips.player().with(|player| match player.at(key)? {
             (.., Clip::Refused(why)) => Some(*why),
@@ -188,7 +224,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
     let expansion = Expansion::new(list, turn, button);
     let runs = computed(move || refused.get().is_none() && matches!(state(), Some((_, false))));
     let controls = signal(None::<Controls>);
-    stop_out_of_sight(frame, clips, key, expansion);
+    stop_out_of_sight(frame, own, expansion);
 
     let (play, pause) = (
         strings.get(Text::ChatVideoPlay),
@@ -207,7 +243,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
         Some((turn, true)) => clips.player().update(|player| player.resume(turn)),
         None => {
             pressed();
-            clips.play(key, clip.clone());
+            own.play(clip.clone());
         }
     };
     let play_or_pause = compact(label, Kind::Secondary, move || !list.active.get())
@@ -608,12 +644,12 @@ fn clock(seconds: f64) -> String {
 /// Ends the play in `frame` once its card is out of sight: scrolled fully off its list, unmounted, as
 /// every row is when its host hides, or in a window that hides while its host stays, as the Mac's do
 /// with the app. A window under others, or without the focus, still shows.
-fn stop_out_of_sight(frame: ElementRef, clips: Clips, row: RowKey, expansion: Expansion) {
-    cleanup(move || clips.stop(row));
+fn stop_out_of_sight(frame: ElementRef, own: Own, expansion: Expansion) {
+    cleanup(move || own.stop());
     let window = current_window();
     effect(move || {
         if window.state().is_some_and(|state| !state.visible) {
-            clips.stop(row);
+            own.stop();
         }
     });
     let Some(screen) = use_context::<Screen>() else {
@@ -622,10 +658,7 @@ fn stop_out_of_sight(frame: ElementRef, clips: Clips, row: RowKey, expansion: Ex
     let spot = Spot::new(frame, screen);
     let (owner, looking) = (Owner::current(), stored(false));
     let look = move || {
-        let plays = clips
-            .player()
-            .with_untracked(|player| player.at(row).is_some());
-        if !plays || looking.replace(true) {
+        if untracked(|| own.state()).is_none() || looking.replace(true) {
             return;
         }
         owner.run(|| {
@@ -634,7 +667,7 @@ fn stop_out_of_sight(frame: ElementRef, clips: Clips, row: RowKey, expansion: Ex
                 // A scroll from here on is looked at anew.
                 looking.replace(false);
                 if spot.away().await >= 0.0 {
-                    clips.stop(row);
+                    own.stop();
                 }
             }));
         });

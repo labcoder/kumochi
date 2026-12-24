@@ -929,11 +929,19 @@ tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise, in 
 names (Control + Command on a Mac; see the composer below). It shows the live
 chord, a saved custom one or the default (`Binding::named`), and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
-is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
-model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
+is the glance row: the voice word, with a `primary` dot while voice is on, then the default model by
+the name Chat's button gives it (`Settings::default_model_name`), each its own reader stop; a long
+model name truncates. Until a catalog lists the model the row leaves it out, since a local model's slug
+is a tag of ours and not a name. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
+
+A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
+lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
+at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
+**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. A screen
+reader gets the whole of it either way.
 
 The root owns three values:
 
@@ -2075,6 +2083,8 @@ off). The first two open Settings › Connections through the header's navigatio
 box's own picker, as the plan card's does, in Kumo's chat and in a task. What's wrong with the model
 on this computer is said in its error's own words with no move, such as "The model server on this
 computer isn't answering. Start it, then try again.", since Try again is on the line above.
+A provider that couldn't be reached is named with no move either ("I couldn't reach ChatGPT."), under
+Not sent and Try again.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
 add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
@@ -4571,6 +4581,9 @@ flowchart LR
   file or an event that comes late for an ended play is dropped. The view mounts the video only while
   its play lasts, so ending the play closes the file. Until then
   Windows won't let the file be deleted, renamed or saved over.
+- **In one host.** The panel and the window share the player, and the one that is left keeps its rows
+  and hides late. So a card mounts and ends only the play it started (`clip::Own`). Otherwise the sound
+  came twice, and a window's late hiding could stop the video just started in the other.
 - **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
   scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
   isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
