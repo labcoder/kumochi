@@ -688,8 +688,8 @@ is unknown, an explicit install can still try and report the brain's actual fail
 host can use OS reachability; it never probes a remote endpoint for this section.
 
 **Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
-present, so nowhere while [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) is switched
-off. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+present, which is where [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) can run: on
+Windows x64. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
 language.
 

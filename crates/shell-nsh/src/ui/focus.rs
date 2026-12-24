@@ -68,9 +68,13 @@ pub(crate) fn keep_focus(
 
 /// Hands the keyboard focus to `heir` in the very update that takes what held it out of `part`, and
 /// never from a control that took it first. `changes` reads what remakes or removes that content.
-/// `heir` must be a control that is already mounted; one mounted in the same update needs
+/// `heir` focuses a control that is already mounted; one mounted in the same update needs
 /// [`keep_focus`].
-pub(crate) fn hand_on_focus(part: ElementRef, changes: impl Fn() + 'static, heir: ElementRef) {
+pub(crate) fn hand_on_focus(
+    part: ElementRef,
+    changes: impl Fn() + 'static,
+    heir: impl Fn() + Copy + 'static,
+) {
     let inside = stored(false);
     part.on_focus_in(move || {
         inside.replace(true);
@@ -81,7 +85,7 @@ pub(crate) fn hand_on_focus(part: ElementRef, changes: impl Fn() + 'static, heir
     effect(move || {
         changes();
         if inside.get() {
-            if_focus_unclaimed(move || heir.focus());
+            if_focus_unclaimed(heir);
         }
     });
 }

@@ -13,6 +13,7 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::coordinator::{Effect, speaking};
+use crate::platform::speech_wire::SpeechRequest;
 use crate::platform::voice_wire::{SpeakFailure, VoiceReply, VoiceRequest};
 use crate::runtime::tts_input;
 use crate::supervise::fixture;
@@ -22,6 +23,7 @@ use crate::voice::Reports;
 use crate::voice::pump::Pump;
 pub(crate) use crate::voice::resident::Command;
 use crate::voice::resident::{retire, track_loss};
+use crate::voice::supertonic::tests as supertonic;
 use crate::voice::tts::{Engine, OPENING, TtsError, TtsEvent, TtsHandle};
 use crate::voice_gpu::{End, supervisor::GpuVoice};
 
@@ -791,6 +793,65 @@ async fn a_gpu_failure_before_any_sound_moves_the_whole_reply_to_the_cpu() {
             events.try_recv(),
             Ok(Command::Stop(11, LoadEvent::Lost))
         ));
+        rig.actor.abort();
+    }
+}
+
+/// Phonon is loaded throughout, and would read the words in English.
+#[tokio::test]
+async fn a_gpu_failure_before_any_sound_leaves_other_languages_to_supertonic_never_phonon() {
+    const RATE: u32 = 44_100;
+    for installed in [true, false] {
+        let mut rig = fixture::start::<GpuVoice>();
+        let (commands, _events) = mpsc::unbounded_channel();
+        let ready = resident(&rig, &commands);
+        let (cpu, mut asked, _owner, _stops) = supertonic::resident();
+        let mut pump = pump().await;
+        pump.set_supertonic(installed.then_some(&cpu));
+        let run = RunId(1);
+        for segment in [0, 1] {
+            let gpu = Some(Arc::clone(&ready));
+            pump.speak(
+                run,
+                SegmentId(segment),
+                RATE,
+                "Son 42.".into(),
+                Spanish,
+                gpu,
+            );
+            pump.credit(run, 1);
+            if segment == 0 {
+                let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
+                rig.reply(id, &VoiceReply::Refused(SpeakFailure::Native))
+                    .await;
+            }
+            if !installed {
+                let error = TtsError::Language;
+                assert_eq!(
+                    timeout(WAIT, pump.next()).await.expect("segment end"),
+                    (run, TtsEvent::Failed { segment, error })
+                );
+                continue;
+            }
+            let heard = async {
+                let (request, answer) = asked.recv().await.expect("a Supertonic Speak");
+                answer
+                    .send(Ok((supertonic::spoken(RATE, 1), Generation(0))))
+                    .ok();
+                request
+            };
+            let (request, event) = timeout(WAIT, async { tokio::join!(heard, pump.next()) })
+                .await
+                .expect("Supertonic speaks");
+            assert!(
+                matches!(request, SpeechRequest::Speak { text, language: Spanish } if text == "Son cuarenta y dos.")
+            );
+            assert_eq!(event, (run, audio(segment, 2_048)));
+            assert_eq!(
+                timeout(WAIT, pump.next()).await.expect("segment end"),
+                (run, TtsEvent::Done { segment, total: 1 })
+            );
+        }
         rig.actor.abort();
     }
 }
