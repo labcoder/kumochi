@@ -4766,6 +4766,12 @@ an older answer's Copy code stopped with the button out of view (OSC-1967). With
 scroll remembers what it shows and looks for it again on each frame (`scroll::reveal_again`), so it
 ends with the whole control in view. Any other scroll of that view ends this one and is left alone.
 
+A control more than a screen away in a scroll view may not be built, and a command such as a focus
+builds it. Upstream, the command goes out before the new view's events and settings, and both
+backends refuse to focus a view that isn't a Tab stop yet: the question on a task card scrolled out
+of sight opened without the keyboard (OSC-1972). With the patch, the view's events and settings go
+out first.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
