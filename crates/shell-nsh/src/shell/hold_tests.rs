@@ -82,6 +82,7 @@ pub(in crate::platform::shell) fn ready_on(
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
             multilingual: None,
+            gpu: None,
         },
     });
     shell.apply(settings);
@@ -445,6 +446,7 @@ pub(in crate::platform::shell) fn admitted(
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
             multilingual: None,
+            gpu: None,
         },
     });
     warm(shell, gesture, now);

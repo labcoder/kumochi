@@ -16,6 +16,7 @@ use tokio::time::timeout;
 
 use super::{LocalEngine, deliver};
 use crate::connections::chat::reader::Piece;
+use crate::connections::chat::request::Thinking;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::{Failure, Sink};
 use crate::connections::model::budget::Budget;
@@ -150,6 +151,7 @@ fn engine(endpoint: LoopbackEndpoint) -> LocalEngine {
         ModelSlug::new(SLUG).expect("slug"),
         LocalModelId::new(MODEL).expect("id"),
         4_096,
+        Thinking::Unsaid,
         Budget::default(),
         Fence::default(),
     )
@@ -349,6 +351,7 @@ async fn a_full_path_id_is_the_requests_model_exactly() {
         ModelSlug::new(SLUG).expect("slug"),
         LocalModelId::new(r"C:\Users\Zoë Q\models\m 1.gguf").expect("id"),
         4_096,
+        Thinking::Unsaid,
         Budget::default(),
         Fence::default(),
     );
@@ -852,6 +855,7 @@ fn fenced(endpoint: LoopbackEndpoint, fence: &Fence) -> LocalEngine {
         ModelSlug::new(SLUG).expect("slug"),
         LocalModelId::new(MODEL).expect("id"),
         4_096,
+        Thinking::Unsaid,
         Budget::default(),
         fence.clone(),
     )

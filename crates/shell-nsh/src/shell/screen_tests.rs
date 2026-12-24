@@ -477,6 +477,7 @@ fn ready_on(generation: u64) -> [LinkEvent; 3] {
         speech_input: PartState::Ready,
         spoken_replies: PartState::Ready,
         multilingual: None,
+        gpu: None,
     };
     let [settings, models] = defaulted(generation, &luna());
     [

@@ -191,11 +191,11 @@ The default 10-second startup and 2-second final-PCM drain bounds can be shorten
 connection's tuning. Expiry is terminal but never releases an unconfirmed device owner.
 
 `EventsChanged { thread }` (data tag 24) says a thread's stored events changed with no run frame,
-such as a held turn's picture marked sent, a stored turn that tied a task to its local model, an
-issue draft whose run is already over, or Kumo's note that a task was stopped or deleted. The
-brain sends a picture's only on the hold's own connection, after queuing the write, so any page read
-that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends a
-tied task's, a draft's and a note's once it is stored. A draft whose run goes on is read when that run
+such as a held turn's picture marked sent, a stored turn that set a task to the local default it
+followed, an issue draft whose run is already over, or Kumo's note that a task was stopped or deleted.
+The brain sends a picture's only on the hold's own connection, after queuing the write, so any page
+read that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends
+such a task's, a draft's and a note's once it is stored. A draft whose run goes on is read when that run
 ends, so its card never shows above live text that came before it. The shell gives it to both the panel
 and the chat; each rereads
 its newest page only if that thread is open, replacing
@@ -903,8 +903,10 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   one with what the server at its address lists, or why that wasn't read.
   `SettingsOp::SetSpokenLanguage` appends tag 27, and `SettingsView.spoken_language` follows the help
   instructions. `VoiceView.multilingual` follows the two parts it had, and is empty where the brain
-  can't offer that voice. Recordings keep `VoiceView`'s payload, so their format is now `KTAP`
-  version 4, and `pipe-dump` refuses an older file at its header.
+  can't offer that voice. `VoiceView.gpu` follows it, with that voice's state, whether this computer can run it
+  and whether it has files to remove; it is empty where neither holds. Recordings
+  keep `VoiceView`'s payload, so their format is now `KTAP` version 5, and `pipe-dump` refuses an
+  older file at its header.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -1190,11 +1192,11 @@ database row or a pending shell turn.
   the op or taking an older in-flight page. Kumo's name waits for `SettingsView` instead.
 - **A chat's model choice is read and written by id.** `ChoiceRead` is `Found { choice, revision }`
   with `SavedChoice` `Inherit`, `Chosen`, `Unavailable` (an unknown effort or a malformed record,
-  which runs refuse) or `Kept`, `Missing` for no live thread, or `Failed`. `Kept`, appended last, is
-  a task that holds a turn of its local model: the brain refuses every write to it. Kumo's main chat
-  is never `Kept`, and takes the same
-  read and write as a task. A write answers what the store committed, never the request echoed,
-  only after the store finishes; a read runs on the page reader after every write accepted before it.
+  which runs refuse) or `Kept`, `Missing` for no live thread, or `Failed`. `Kept`, appended last, said a
+  task's model could never change again. No build sends it now; the shell still reads it as a choice it
+  can't write. Kumo's main chat takes the same read and write as a task, and any chat's may change.
+  A write answers what the store committed, never the request echoed, only after the store finishes;
+  a read runs on the page reader after every write accepted before it.
   The brain stamps both with the pair's session and drops an answer for an earlier session, so a
   restarted shell reusing request numbers can't receive one. At most `MAX_PENDING_MODEL_READS`
   reads hold slots, cancelled ones included until the reader answers; one more answers `Failed` at
@@ -1222,9 +1224,9 @@ database row or a pending shell turn.
   New chat's promotion, Kumo's id arriving, a confirmed delete and a reconnect each forget the answer
   and make a read due on the next `Runs::model_read` call, whether or not a panel is open.
   `EventsChanged` for that chat makes one due too, after any read in flight; the last answer shows
-  until then. The brain sends one when a stored turn has just made a task's choice `Kept`. It keeps
-  one read and one write outstanding, matches answers by request, kind and thread, and takes a found
-  choice only at a revision at least the newest it saw. It writes only over
+  until then. The brain sends one when a stored turn has just set a task to the local default it
+  followed. The shell keeps one read and one write outstanding, matches answers by request, kind and
+  thread, and takes a found choice only at a revision at least the newest it saw. It writes only over
   a current found answer; a write that fails, isn't sent or goes unanswered for `MODEL_WRITE_TIME` leaves
   the choice unknown until a read sent after it answers. A failed read is asked again after
   `MODEL_READ_RETRY`, and a read unanswered for `MODEL_READ_TIME` is asked again, its late answer

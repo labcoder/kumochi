@@ -43,9 +43,9 @@ fn kumo_never_recalls_a_local_task() {
                 task: Some(2),
             }
         ),
-        Err(Error::NotHere)
+        Err(Error::NoTask)
     );
-    assert_eq!(select(&store, Origin::Kumo, &read), Err(Error::NotHere));
+    assert_eq!(select(&store, Origin::Kumo, &read), Err(Error::NoTask));
     let events = Snapshot::begin(&store.conn)
         .unwrap()
         .recall_events(2, 10, 10, Origin::Kumo, 1);
@@ -108,7 +108,7 @@ fn kumo_never_recalls_a_task_with_a_message_of_no_run() {
             assert_eq!(text.to_string().contains("secret"), recalled, "{kind}");
         }
         let again = select(&store, Origin::Kumo, &read);
-        assert_eq!(again == Err(Error::NotHere), !recalled, "{kind}");
+        assert_eq!(again == Err(Error::NoTask), !recalled, "{kind}");
         let (replayed, _) = render(&store, Origin::Kumo, &saved);
         assert_eq!(replayed.to_string().contains("secret"), recalled, "{kind}");
     }
@@ -155,7 +155,7 @@ fn kumo_recalls_a_task_only_once_its_turn_sent_on_reached_the_model() {
             to: 99,
         };
         let read = select(&store, Origin::Kumo, &read);
-        assert_eq!(read == Err(Error::NotHere), !reached);
+        assert_eq!(read == Err(Error::NoTask), !reached);
     }
 }
 
@@ -240,6 +240,75 @@ fn a_local_turn_changes_nothing_kumo_recalls_of_a_cloud_task() {
     }
 }
 
+/// The store's own writes tell a task's last use as its last cloud event, before and after a local
+/// turn, so the first such turn never moves it. Mutations: mark a thread used at a run's end; or tell
+/// the time of a local turn.
+#[test]
+fn the_last_use_told_of_a_task_is_its_last_cloud_event() {
+    let (_scratch, mut store) = world("recall-last-use");
+    let deck = ThreadId(2);
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+    let run = kumochi_protocol::message::RunId;
+    let answer = [crate::store::NewEvent {
+        kind: crate::store::EventKind::AssistantText,
+        text: Some("answer"),
+        body: None,
+    }];
+    let told = |store: &Store| {
+        let tasks = select(store, Origin::Kumo, &Query::Tasks).unwrap();
+        let (listed, _) = render(store, Origin::Kumo, &tasks);
+        listed["quoted_history"][0]["last_use"].as_i64().unwrap()
+    };
+    let last_cloud = |store: &Store| -> i64 {
+        store
+            .conn
+            .query_row(
+                "SELECT max(e.created_ms) FROM events e JOIN runs r ON r.id = e.run
+                 WHERE e.thread = 2 AND r.cloud = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    store.begin_turn(deck, Some("deck"), run(1), "ask").unwrap();
+    pause();
+    store.end_run(deck, run(1), &answer, RunEnd::Done).unwrap();
+    pause();
+    store.begin_turn(deck, None, run(2), "again").unwrap();
+    pause();
+    store.end_run(deck, run(2), &[], RunEnd::Done).unwrap();
+    let before = told(&store);
+    assert_eq!(before, last_cloud(&store));
+    pause();
+    let model = kumochi_protocol::message::LocalModelId::new("m").unwrap();
+    let slug = kumochi_protocol::message::ModelSlug::new("local-m").unwrap();
+    let on = |connection| kumochi_protocol::message::ModelChoice {
+        model: slug.clone(),
+        effort: kumochi_protocol::message::Effort::Low,
+        connection,
+    };
+    let local = on(kumochi_protocol::message::ConnectionKind::LocalChat);
+    let claim = crate::store::LocalClaim {
+        tag: crate::context::ConnectionTag(7),
+        endpoint: "127.0.0.1:1",
+        model: &model,
+        slug: &slug,
+        default: None,
+    };
+    store.set_model(deck, Some(&local)).unwrap();
+    let bound = store.begin_local_turn(deck, claim, run(3), "secret", None);
+    assert_eq!(bound.unwrap(), crate::store::LocalBind::Bound);
+    pause();
+    store.end_run(deck, run(3), &answer, RunEnd::Done).unwrap();
+    let cloud = on(kumochi_protocol::message::ConnectionKind::ChatGpt);
+    store.set_model(deck, Some(&cloud)).unwrap();
+    assert_eq!(told(&store), before);
+    pause();
+    store.begin_turn(deck, None, run(4), "later").unwrap();
+    assert!(told(&store) > before);
+    assert_eq!(told(&store), last_cloud(&store));
+}
+
 /// Kumo is told nothing of a task that began with a turn that isn't the cloud's, whatever came
 /// after, since its title may be those words, nor of one whose model is on this computer now.
 /// Mutations: look at the choice alone; look at the first run alone.
@@ -267,7 +336,19 @@ fn kumo_never_recalls_a_task_that_began_or_goes_on_locally() {
                 )
                 .unwrap();
         }
-        assert_eq!(select(&store, Origin::Kumo, &read), Err(Error::NotHere));
+        let missing = Query::Read {
+            task: 99,
+            from: 1,
+            to: 99,
+        };
+        for (hidden, missing) in [
+            (&read, &missing),
+            (&search("marker", Some(2)), &search("marker", Some(99))),
+        ] {
+            let told = select(&store, Origin::Kumo, hidden);
+            assert_eq!(told, Err(Error::NoTask));
+            assert_eq!(told, select(&store, Origin::Kumo, missing));
+        }
         for query in [search("marker", None), Query::Tasks] {
             let found = select(&store, Origin::Kumo, &query).unwrap();
             let (text, sources) = render(&store, Origin::Kumo, &found);

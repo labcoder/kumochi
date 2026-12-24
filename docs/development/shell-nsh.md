@@ -2421,12 +2421,20 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
-- **Larger** shows beside Show code under a picture a larger box would draw larger, going by the size
-  the SVG gives itself. It draws that one diagram in a box twice as wide and tall, still never over
-  the SVG's own size, and becomes Smaller. A picture wider than the card then scrolls sideways in its
-  plate, and Tab stops at it so the Left and Right keys can move it. Until the larger one lands the
-  usual one stays. If it can't be drawn the diagram goes back to its usual size and stays a picture,
-  and nothing else is given up on. The choice lasts as long as the conversation.
+- **Expand** shows beside Show code under every picture, and a press on the picture does the same. It
+  opens the picture over the dimmed chat (`chat_view/lightbox.rs`), in the panel or window it was
+  pressed in: a dialog, so Tab stays in it and the focus goes back to where it was. The picture is drawn
+  once more, in a box twice as wide and tall as the message's and still never over the SVG's own size.
+  Where it is larger than the room it scrolls both ways, and Tab stops at each way it scrolls. Until
+  that one lands, or if it can't be drawn, the view shows the message's picture, and nothing else is
+  given up on. The message keeps its own picture, so the chat doesn't move.
+- **It closes** on Close, Esc or a press beside the picture, and with the visit it was opened in, which
+  ends as the panel hides or a message is sent. `Chat::expanded` tells the pump one is open:
+  Esc's press closes it before it stops Kumo or clears a drawing, though after a pending hold.
+  Once its visit has ended or a message was sent, Esc passes it by, though the view may still show it.
+- **The focus goes back** to what had it: Expand, or the message box after a press on the picture. The
+  system then scrolls Expand 16 points clear of the list's edge, so the chat can move that far when
+  the mouse pressed it nearer.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title
@@ -2466,8 +2474,8 @@ flowchart LR
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
-- **A pressed button stays in view.** Show code, Larger and their opposites change the card's height,
-  Larger only once its picture lands. The list then scrolls just far enough to show the button and
+- **A pressed button stays in view.** Show code and Show picture change the card's height.
+  The list then scrolls just far enough to show the button and
   its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
   when they already show, after another press, when the reader or the rows have moved since, or while
   it follows its end. Show picture on code lists taller than its picture takes the card off
@@ -2857,8 +2865,8 @@ answer), or with `TYPED_SCREEN` off.
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
     default, and with no default, which may mean the brain couldn't read its settings, a chat's chip
-    shows its choice but can't be pressed. Neither can one the brain answered `Kept`, a task that
-    holds a turn of its local model; a task only set to one may still change. A chat's picker never
+    shows its choice but can't be pressed. Neither can one answered `Kept`, which no brain sends
+    now: a task set to a local model may change, whatever turns it holds. A chat's picker never
     lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once

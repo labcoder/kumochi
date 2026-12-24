@@ -120,6 +120,7 @@ pub(crate) struct VoiceDisplay {
     speak_restart_needed: bool,
     talking_back: Model,
     pub(crate) languages: Option<Languages>,
+    graphics_card: Option<Model>,
     sample: SampleView,
     can_play: bool,
     idle: Preference<SttUnload>,
@@ -161,6 +162,7 @@ impl VoiceDisplay {
                 voice_missing: languages.voice_missing,
                 model: languages.model.into(),
             }),
+            graphics_card: value.graphics_card.map(Into::into),
             sample,
             can_play: value.can_play,
             idle: Preference {
@@ -203,6 +205,20 @@ impl VoiceDisplay {
             },
             voice_missing: true,
             model,
+        });
+        shown
+    }
+
+    /// [`with_languages`](Self::with_languages), with the graphics card's voice waiting for room.
+    pub(crate) fn with_every_voice() -> Self {
+        let part = VoicePart::SpokenRepliesGpu;
+        let mut shown = Self::with_languages();
+        shown.graphics_card = Some(Model {
+            bytes: 1_478_865_696,
+            state: Some(PartState::Unloaded),
+            status: Text::VoiceGraphicsCardWaiting,
+            remove: Some(VoiceIntent::for_tests(part, VoiceAction::Remove)),
+            ..shown.talking_back.clone()
         });
         shown
     }
@@ -286,6 +302,7 @@ impl VoiceDisplay {
             speak_restart_needed: false,
             talking_back: model(bytes[1], VoicePart::SpokenReplies),
             languages: None,
+            graphics_card: None,
             sample: SampleView::default(),
             can_play: true,
             idle: Preference {
@@ -310,7 +327,7 @@ pub(super) fn content(
     let mic = press.clone();
     let check = press.clone();
     let sample = press.clone();
-    let (choosing, others) = (press.clone(), press.clone());
+    let (choosing, others, on_card) = (press.clone(), press.clone(), press.clone());
     let offered = computed(move || {
         mode == Mode::Settings
             && screen.with(|s| s.voice.as_ref().is_some_and(|v| v.languages.is_some()))
@@ -387,6 +404,7 @@ pub(super) fn content(
             move || offered.get(),
             move || other_languages(screen, others.clone()),
         ))
+        .children((mode == Mode::Settings).then(|| graphics_card(screen, on_card)))
         .child(preview(screen, sample))
         .child(idle(screen, press))
         .children((mode == Mode::Settings).then(|| {
@@ -441,6 +459,10 @@ fn preview(
         });
     });
     let named = computed(move || {
+        let on_card = |v: &VoiceDisplay| v.graphics_card.as_ref()?.state;
+        if screen.with(|s| on_card(s.voice.as_ref()?)) == Some(PartState::Ready) {
+            return Text::VoiceLfm3Audio;
+        }
         let language = screen.with(|s| s.voice.as_ref()?.languages.as_ref()?.choice.choice);
         match VoicePart::speaking(language.unwrap_or_default()) {
             VoicePart::SpokenRepliesMultilingual => Text::VoiceSupertonic,
@@ -815,6 +837,30 @@ fn other_languages(
     )
 }
 
+/// The model row for the voice that speaks from the graphics card while it has room, where offered.
+fn graphics_card(
+    screen: Signal<Screen>,
+    press: impl Fn(VoicePress) + Clone + 'static,
+) -> impl IntoElement {
+    let offered = computed(move || {
+        screen.with(|s| s.voice.as_ref().is_some_and(|v| v.graphics_card.is_some()))
+    });
+    when(
+        move || offered.get(),
+        move || {
+            model(
+                Text::VoiceGraphicsCard,
+                Text::VoiceGraphicsCardDoes,
+                Text::VoiceGraphicsCardName,
+                screen,
+                |v| v.graphics_card.as_ref(),
+                press.clone(),
+                Mode::Settings,
+            )
+        },
+    )
+}
+
 fn language(
     screen: Signal<Screen>,
     press: impl Fn(VoicePress) + Clone + 'static,
@@ -956,6 +1002,7 @@ mod tests {
                 speak_restart_needed: false,
                 talking_back: model(),
                 languages: None,
+                graphics_card: None,
                 sample: SampleView::default(),
                 can_play: false,
                 idle: Preference::default(),

@@ -239,6 +239,38 @@ fn deleting_a_thread_removes_its_calls() {
     assert_eq!(rows(&store.conn), []);
 }
 
+/// Kumo's focus on a task kept from cloud models answers as an id with no task does, while a task can
+/// still show Kumo's own chat, whatever model that is on. Mutations: drop either half of the check.
+#[test]
+fn a_focus_never_tells_that_a_hidden_task_exists() {
+    let scratch = Scratch::new("calls-focus-hidden");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let (thread, run) = task(&mut store);
+    let (hidden, _) = task(&mut store);
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET model = 'm', effort = 'low', connection = 'local_chat'
+             WHERE id IN (?1, ?2)",
+            [hidden.0.cast_signed(), main.0.cast_signed()],
+        )
+        .expect("on a local model");
+    for (call, target, told) in [
+        ("hidden", hidden, Committed::Refused(ToolError::NoTask)),
+        (
+            "missing",
+            ThreadId(hidden.0 + 1),
+            Committed::Refused(ToolError::NoTask),
+        ),
+        ("main", main, Committed::Done),
+    ] {
+        let mut focus = renaming(thread, run, call);
+        focus.write = LocalWrite::Focus(target);
+        assert_eq!(store.commit_call(&focus).expect("answered"), told, "{call}");
+    }
+}
+
 #[test]
 fn a_focus_commits_only_while_its_target_is_live() {
     let scratch = Scratch::new("calls-focus");

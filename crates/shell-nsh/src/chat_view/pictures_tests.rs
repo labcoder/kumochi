@@ -20,14 +20,14 @@ use nsh_core::element::{
     Component, Element, ElementRef, IntoElement, JsEvent, NoEvent, ParentElement, Root, Scope,
     Styled, computed, effect, element_ref, view,
 };
-use nsh_core::geometry::{Points, Size, point};
+use nsh_core::geometry::{Point, Points, Size, point};
 use nsh_core::platform::Appearance;
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
-    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, KeyEvent,
-    MountItem, NativeProps, NodeId, PressEvent, VideoProps, ViewProps, WheelDelta, WheelEvent,
-    keymap::Modifiers,
+    AccessibilityRole, ApproxTextEngine, Command, Core, EdgeInsets, EventKind, EventPayload,
+    KeyEvent, MountItem, NativeProps, NodeId, PressEvent, VideoProps, ViewKind, ViewProps,
+    WheelDelta, WheelEvent, keymap::Modifiers,
 };
 
 use super::super::clip::Open;
@@ -268,6 +268,7 @@ impl Mounted {
         }
         for item in batch.into_iter().flat_map(|batch| batch.items) {
             match item {
+                MountItem::Create { id, kind } => self.fill(id, kind),
                 MountItem::ViewProps { id, props } => {
                     self.focusable.extend(props.focusable.map(|can| (id, can)));
                     self.props.insert(id, props);
@@ -351,6 +352,14 @@ impl Mounted {
             self.core.run_frame(nsh_core::time::now());
         }
         false
+    }
+
+    /// Makes a dialog as large as its window, as the system does.
+    fn fill(&mut self, id: NodeId, kind: ViewKind) {
+        if kind == ViewKind::Modal {
+            let window = Size::new(Points(480.0), Points(300.0));
+            self.core.set_root_size(id, window, EdgeInsets::default());
+        }
     }
 
     /// Lets every card look at where it is.
@@ -492,11 +501,16 @@ impl Mounted {
     fn click(&mut self, node: NodeId) {
         let on = self.core.measure(node).expect("it is laid out");
         let half = |length: Points| Points(length.0 / 2.0);
+        self.press_at(point(
+            on.page.x + half(on.frame.size.width),
+            on.page.y + half(on.frame.size.height),
+        ));
+    }
+
+    /// A click at `at` in the window.
+    fn press_at(&mut self, at: Point<Points>) {
         let press = PressEvent {
-            page_position: point(
-                on.page.x + half(on.frame.size.width),
-                on.page.y + half(on.frame.size.height),
-            ),
+            page_position: at,
             ..PressEvent::default()
         };
         self.tell(move |_, _| {
@@ -507,7 +521,7 @@ impl Mounted {
         });
     }
 
-    /// The scroll view of the one picture made larger, which is that picture to a screen reader.
+    /// What scrolls the expanded picture across, which is that picture to a screen reader.
     fn larger(&self) -> NodeId {
         let mut named = self.props.iter().filter_map(|(&id, props)| {
             let seen = &props.accessibility;
@@ -595,16 +609,6 @@ fn picture(size: [u32; 2], title: Option<&str>) -> Drawn {
 }
 
 fn inked(size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
-    of(size, size, title, ink)
-}
-
-/// A picture its box kept to a quarter of its size.
-fn limited(size: [u32; 2]) -> Drawn {
-    of(size.map(|side| side * 4), size, None, Ink::Own)
-}
-
-/// A drawing of `natural` units, in `size` pixels.
-fn of(natural: [u32; 2], size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
     let [width, height] = size;
     let rgba = vec![255; bytes_of(size).try_into().unwrap()];
     Drawn::Picture(Shown {
@@ -612,7 +616,6 @@ fn of(natural: [u32; 2], size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn
         size,
         title: title.map(str::to_owned),
         ink,
-        natural: natural.map(|side| u16::try_from(side).map_or(f32::MAX, f32::from)),
     })
 }
 
@@ -1123,56 +1126,115 @@ fn a_resized_card_keeps_its_old_picture_until_the_new_one_lands() {
     assert_eq!(m.images.values().collect::<Vec<_>>(), [&[30, 15]]);
 }
 
+/// Mutations: draw it in the message's box; leave the chat's own picture out; scroll one way only.
 #[test]
-fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
+fn expand_shows_one_picture_over_the_chat_in_twice_its_box_and_scrolls_both_ways() {
     let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
     let mut m = Mounted::new(&[&twice]);
     let asked = m.next();
     let usual = asked.form.fit;
     assert!(usual.admits([400, 560]) && !usual.admits([480, 1]) && !usual.admits([1, 561]));
-    m.answer(asked, limited([440, 100]));
+    m.answer(asked, picture([440, 500], None));
     assert_eq!(m.images.len(), 2);
 
-    m.press("Larger");
-    assert!(m.button("Smaller").is_some() && m.button("Larger").is_some());
+    m.press("Expand");
     let asked = m.next();
     let large = asked.form.fit;
     assert!(large.admits([800, 1_120]) && !large.admits([960, 1]) && !large.admits([1, 1_121]));
-    assert!(
-        m.images.values().all(|size| *size == [440, 100]),
-        "it waits"
-    );
-    m.answer(asked, limited([880, 200]));
+    assert!(m.images.values().eq(&[[440, 500]; 3]), "it waits");
+    m.answer(asked, picture([880, 1_000], None));
     let mut sizes: Vec<_> = m.images.values().copied().collect();
     sizes.sort_unstable();
-    assert_eq!(sizes, [[440, 100], [880, 200]], "the other stays");
+    assert_eq!(
+        sizes,
+        [[440, 500], [440, 500], [880, 1_000]],
+        "the chat's stay"
+    );
 
     let (&image, _) = m.images.iter().find(|(_, size)| size[0] == 880).unwrap();
-    let wide = |id| m.core.measure(id).expect("it is laid out").frame.size.width;
-    assert_eq!(wide(image), Points(880.0), "at its own size");
-    assert_eq!(
-        wide(m.parents[&image]),
-        Points(904.0),
-        "with room each side"
-    );
-    let around = std::iter::successors(Some(image), |id| m.parents.get(id).copied());
-    let within = around.skip(1).map(wide).find(|width| width.0 < 880.0);
-    assert!(within.is_some_and(|width| width.0 <= 480.0), "{within:?}");
-    let named = m.props.values().filter(|props| {
-        let name = props.accessibility.label.as_deref();
-        name == Some("Diagram")
-    });
-    assert_eq!(named.count(), 2, "each picture is named once");
-    assert!(
-        m.moves_by_keys(),
-        "Tab stops at a picture wider than its card"
-    );
+    let size = |id| m.core.measure(id).expect("it is laid out").frame.size;
+    assert_eq!(size(image), Size::new(Points(880.0), Points(1_000.0)));
+    let across = m.larger();
+    let around = std::iter::successors(Some(across), |id| m.parents.get(id).copied());
+    let down = around
+        .skip(1)
+        .find(|id| m.props.get(id).is_some_and(|p| p.focus_stop(false)))
+        .expect("Tab stops at what scrolls down");
+    assert!(m.moves_by_keys(), "and at what scrolls across");
+    assert!(size(across).width.0 <= 480.0 - 32.0, "{:?}", size(across));
+    let close = m
+        .core
+        .measure(m.button("Close").expect("it closes"))
+        .unwrap();
+    let under = close.page.y.0 + close.frame.size.height.0;
+    let at = m.core.measure(down).expect("it is laid out");
+    let end = at.page.y.0 + at.frame.size.height.0;
+    assert!(at.page.y.0 >= under && end <= 300.0 - 16.0, "{at:?}");
 
-    m.press("Smaller");
-    assert!(m.images.values().all(|size| *size == [440, 100]));
-    m.press("Larger");
-    assert!(m.images.values().any(|size| *size == [880, 200]));
+    m.press("Close");
+    assert!(m.images.values().eq(&[[440, 500]; 2]));
+    m.press("Expand");
+    assert!(m.images.values().any(|size| *size == [880, 1_000]));
     m.asks_nothing();
+}
+
+/// The view over the chat.
+fn over(m: &Mounted) -> Option<NodeId> {
+    m.named(AccessibilityRole::Dialog, "Diagram")
+}
+
+/// Mutations: keep it as its host hides; close it on no press beside it; leave the pump told.
+#[test]
+fn an_expanded_picture_closes_every_way_and_leaves_the_chat_where_it_was() {
+    type Close = fn(&mut Mounted);
+    let closes: [(&str, Close); 5] = [
+        ("Close", |m| m.press("Close")),
+        ("Esc", |m| {
+            let over = over(m).expect("it is open");
+            let none = EventPayload::None;
+            assert!(m.core.component_event(over, EventKind::RequestClose, &none));
+            m.settle();
+        }),
+        ("a press beside it", |m| {
+            m.press_at(point(Points(4.0), Points(150.0)));
+        }),
+        ("the pump's Esc", |m| {
+            m.shell.chat.close_expanded();
+            m.tell(|conversation, _| conversation.changed());
+        }),
+        ("the host hides", |m| {
+            m.tell(|_, active| active.set(false));
+            m.tell(|_, active| active.set(true));
+        }),
+    ];
+    for (way, close) in closes {
+        let (mut m, _) = drawn_low("Expand");
+        let before = m.offsets.clone();
+        m.press("Expand");
+        let asked = m.next();
+        m.answer(asked, picture([880, 200], None));
+        assert!(
+            over(&m).is_some() && m.shell.chat.expanded().is_some(),
+            "{way}"
+        );
+        close(&mut m);
+        assert!(over(&m).is_none(), "{way}");
+        assert_eq!(m.shell.chat.expanded(), None, "{way}");
+        if way != "the host hides" {
+            assert_eq!(m.offsets, before, "{way}");
+        }
+        assert!(m.button("Expand").is_some(), "{way}");
+    }
+}
+
+#[test]
+fn a_click_on_the_picture_expands_it() {
+    let (mut m, _) = drawn_low("Expand");
+    let image = m.named(AccessibilityRole::Image, "Diagram");
+    let image = image.expect("the picture");
+    assert!(!m.props[&image].focus_stop(true), "Expand is Tab's");
+    m.click(image);
+    assert!(over(&m).is_some());
 }
 
 /// Draws whatever is asked for at each of `stops`, and returns the sources in order.
@@ -1183,7 +1245,7 @@ fn drawn_along(m: &mut Mounted, stops: impl Iterator<Item = u16>) -> Vec<String>
         m.look();
         while let Ok(asked) = m.asked.recv_timeout(Duration::from_millis(50)) {
             sources.push(asked.source.clone());
-            m.answer(asked, limited([440, 30]));
+            m.answer(asked, picture([440, 30], None));
             m.look();
         }
     }
@@ -1212,17 +1274,17 @@ fn a_diagram_on_screen_is_drawn_however_many_the_list_keeps_mounted() {
 }
 
 #[test]
-fn larger_draws_however_many_pictures_the_list_keeps_mounted() {
+fn an_expanded_picture_is_drawn_however_many_the_list_keeps_mounted() {
     let words = "Some words in a paragraph that goes on for a while. ".repeat(8);
     let (mut m, _) = twelve(&words);
     let down = (0..7_000).step_by(100);
     drawn_along(&mut m, down.clone().rev());
     drawn_along(&mut m, down.clone());
     drawn_along(&mut m, down.rev());
-    m.press("Larger");
+    m.press("Expand");
     let asked = m.next();
     assert!(asked.form.fit.admits([800, 1]), "twice the box");
-    m.answer(asked, limited([880, 60]));
+    m.answer(asked, picture([880, 60], None));
     assert!(m.images.values().any(|size| *size == [880, 60]));
 }
 
@@ -1251,7 +1313,7 @@ fn a_picture_that_gives_up_its_room_moves_nothing_being_read() {
     let mut m = Mounted::new(&[&answer]);
     m.scroll_to(0.0);
     let asked = m.next();
-    m.answer(asked, limited(WIDE));
+    m.answer(asked, picture(WIDE, None));
     let button = m.button("Show code").expect("the picture has its button");
     m.core.set_states(button, FOCUSED);
 
@@ -1265,13 +1327,13 @@ fn a_picture_that_gives_up_its_room_moves_nothing_being_read() {
     assert!(m.images.values().eq(&[empty]), "the first's plate is empty");
     assert_eq!(m.top("Line 28 "), before);
     assert!(m.props.contains_key(&button), "the focus has its button");
-    m.answer(asked, limited([440, 30]));
+    m.answer(asked, picture([440, 30], None));
     assert_eq!(m.top("Line 28 "), before);
 
     m.scroll_to(0.0);
     let asked = m.next();
     assert!(!asked.source.contains("50"), "it is drawn again once seen");
-    m.answer(asked, limited(WIDE));
+    m.answer(asked, picture(WIDE, None));
     assert!(m.images.values().any(|size| *size == WIDE));
 }
 
@@ -1282,7 +1344,7 @@ fn an_empty_plate_that_cannot_be_drawn_is_code_in_its_own_card() {
     let mut m = Mounted::new(&[&twice, &fenced(&SVG.replace("40", "50"))]);
     m.scroll_to(0.0);
     let asked = m.next();
-    m.answer(asked, limited(WIDE));
+    m.answer(asked, picture(WIDE, None));
     let at = bring(&mut m, 0.0, "Line 59 ", 150.0);
     let asked = m.next();
     assert!(asked.source.contains("50"));
@@ -1290,7 +1352,7 @@ fn an_empty_plate_that_cannot_be_drawn_is_code_in_its_own_card() {
         m.images.values().eq(&[[1, 1], [1, 1]]),
         "both gave up theirs"
     );
-    m.answer(asked, limited([440, 30]));
+    m.answer(asked, picture([440, 30], None));
 
     bring(&mut m, at, "Line 30 ", 150.0);
     let asked = m.next();
@@ -1339,7 +1401,7 @@ fn drawn_low(label: &str) -> (Mounted, HashMap<NodeId, f32>) {
     m.scroll_to(0.0);
     bring(&mut m, 0.0, "Line 9 ", 0.0);
     let asked = m.next();
-    m.answer(asked, limited([440, 100]));
+    m.answer(asked, picture([440, 100], None));
     low(&mut m, label);
     let at = m.offsets.clone();
     (m, at)
@@ -1352,17 +1414,17 @@ fn a_pressed_button_stays_in_view_when_its_card_changes_height() {
     assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
 
     m.press("Show picture");
-    low(&mut m, "Larger");
-    m.press("Larger");
-    assert!((below(&m, "Smaller") + 10.0).abs() < 0.5, "not drawn yet");
-    let asked = m.next();
-    m.answer(asked, limited([880, 200]));
-    assert!((below(&m, "Smaller") + RING_REACH).abs() < 0.5);
 
-    m.press("Smaller");
+    let answer = [lines(0, 10), fenced(SVG), lines(10, 30)].join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, picture([440, 100], None));
+    low(&mut m, "Show code");
     let still = m.offsets.clone();
-    m.press("Larger");
-    assert!(below(&m, "Smaller") <= -RING_REACH);
+    m.press("Show code");
+    assert!(below(&m, "Show picture") <= -RING_REACH);
     assert_eq!(m.offsets, still, "nothing moves for a button in view");
 }
 
@@ -1388,23 +1450,6 @@ fn a_diagrams_button_behind_latest_takes_no_press_until_it_is_scrolled_clear() {
     m.click(m.button("Show code").expect("it is in view"));
     assert!(m.button("Show code").is_none(), "clear of the strip");
     assert!((below(&m, "Show picture") + strip + RING_REACH).abs() < 0.5);
-}
-
-#[test]
-fn a_reader_who_moves_on_is_left_there_when_the_larger_picture_lands() {
-    let answer = [lines(0, 10), fenced(SVG), lines(10, 30)].join("\n\n");
-    let mut m = Mounted::new(&[&answer]);
-    m.scroll_to(0.0);
-    bring(&mut m, 0.0, "Line 9 ", 0.0);
-    let asked = m.next();
-    m.answer(asked, limited([440, 100]));
-    low(&mut m, "Larger");
-    m.press("Larger");
-    let asked = m.next();
-    m.key("PageUp");
-    let left = m.offsets.clone();
-    m.answer(asked, limited([880, 200]));
-    assert_eq!(m.offsets, left);
 }
 
 #[test]
@@ -1436,7 +1481,7 @@ fn a_press_on_another_diagram_shows_that_ones_button() {
     bring(&mut m, 0.0, "Line 9 ", 0.0);
     for _ in 0..2 {
         let asked = m.next();
-        m.answer(asked, limited([440, 100]));
+        m.answer(asked, picture([440, 100], None));
     }
     m.tap("Show code");
     m.turn();
@@ -1465,15 +1510,6 @@ fn a_reader_who_moves_as_the_code_is_measured_is_left_there() {
     }
 }
 
-#[test]
-fn the_code_shows_its_button_while_a_larger_picture_is_still_to_come() {
-    let (mut m, _) = drawn_low("Larger");
-    m.press("Larger");
-    let _asked = m.next();
-    m.press("Show code");
-    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
-}
-
 /// The code of a diagram far down its answer and lists taller than its picture, with its button
 /// near the lower edge.
 fn tall_code() -> Mounted {
@@ -1483,7 +1519,7 @@ fn tall_code() -> Mounted {
     m.scroll_to(0.0);
     bring(&mut m, 0.0, "Line 59 ", 0.0);
     let asked = m.next();
-    m.answer(asked, limited([440, 100]));
+    m.answer(asked, picture([440, 100], None));
     m.press("Show code");
     assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
     m
@@ -1544,7 +1580,7 @@ fn drawn_at(m: &mut Mounted, key: &'static str) {
     }
     m.key(key);
     let asked = m.next();
-    m.answer(asked, limited([440, 100]));
+    m.answer(asked, picture([440, 100], None));
 }
 
 /// The shell hears the list, and how many pages it then reads, each answered with `events`.
@@ -1591,7 +1627,7 @@ fn a_press_leaves_a_wheel_notch_its_page() {
     drawn_at(&mut m, "PageDown");
     m.sent.take();
     m.notch(1.0);
-    m.tap("Larger");
+    m.tap("Expand");
     m.settle();
     assert_eq!(pages_read(&mut m, &page_of(201, 0, "")), 1);
 }
@@ -1677,16 +1713,15 @@ fn a_list_that_follows_its_end_goes_on_following_it() {
     let mut m = Mounted::new(&[&[fenced(SVG), fenced(&long)].join("\n\n")]);
     for _ in 0..2 {
         let asked = m.next();
-        m.answer(asked, limited([440, 40]));
+        m.answer(asked, picture([440, 40], None));
     }
-    m.press("Larger");
-    let asked = m.next();
-    m.tell(|c, _| c.pictures.turn((RowKey::Event(EventId(1)), 1)));
     let list = m.list();
-    let end = |m: &Mounted| m.core.measure(m.list()).unwrap().page.y.0;
-    assert!(m.top("Smaller") < end(&m), "the pressed button is above");
+    m.tap("Show code");
     let before = m.offsets[&list];
-    m.answer(asked, limited([880, 80]));
+    m.tell(|c, _| c.pictures.turn((RowKey::Event(EventId(1)), 1)));
+    let top = |id| m.core.measure(id).unwrap().page.y.0;
+    let pressed = m.buttons("Show picture")[0];
+    assert!(top(pressed) < top(list), "the pressed button is above");
     assert!(m.offsets[&list] >= before, "it doesn't go back up");
     assert_eq!(m.ask(|c| c.reading.get_untracked()), Reading::Following);
 }
@@ -1699,7 +1734,7 @@ fn an_empty_plate_with_no_room_is_code() {
     let mut m = Mounted::new(&[&answer]);
     m.scroll_to(0.0);
     let asked = m.next();
-    m.answer(asked, limited(WIDE));
+    m.answer(asked, picture(WIDE, None));
     let at = bring(&mut m, 0.0, "Line 9 ", 0.0);
     let asked = m.next();
     assert!(asked.source.contains("50"));
@@ -1707,7 +1742,7 @@ fn an_empty_plate_with_no_room_is_code() {
         m.images.values().eq(&[[1, 1]]),
         "the first gave up its room"
     );
-    m.answer(asked, limited(WIDE));
+    m.answer(asked, picture(WIDE, None));
 
     bring(&mut m, at, "Line 0 ", 60.0);
     m.asks_nothing();
@@ -1724,7 +1759,7 @@ fn a_diagram_with_no_room_stays_code_and_nothing_looks_again_at_rest() {
     let mut m = Mounted::new(&[&[fenced(SVG), fenced(&SVG.replace("40", "50"))].join("\n\n")]);
     m.scroll_to(0.0);
     let asked = m.next();
-    m.answer(asked, limited(WIDE));
+    m.answer(asked, picture(WIDE, None));
     m.asks_nothing();
     assert!(m.images.values().eq(&[WIDE]), "only one has the room");
     let changes = |m: &mut Mounted| m.ask(|c| c.pictures.changed().get_untracked());
@@ -1745,10 +1780,10 @@ fn a_picture_given_up_in_vain_leaves_its_card_too() {
     let mut m = Mounted::new(&[&answers[0], &answers[1]]);
     m.scroll_to(0.0);
     let asked = m.next();
-    m.answer(asked, limited([60, 30]));
+    m.answer(asked, picture([60, 30], None));
     let at = bring(&mut m, 0.0, "Line 9 ", 0.0);
     let asked = m.next();
-    m.answer(asked, limited(WIDE));
+    m.answer(asked, picture(WIDE, None));
     bring(&mut m, at, "Line 10 ", 100.0);
     m.asks_nothing();
     let mut shown: Vec<_> = m.images.values().copied().collect();
@@ -1796,7 +1831,7 @@ fn only_a_card_a_viewport_away_gives_up_its_picture() {
 fn a_picture_scrolled_away_with_the_focus_in_its_card_is_kept() {
     let (mut m, _) = twelve("");
     let asked = m.next();
-    m.answer(asked, limited([440, 30]));
+    m.answer(asked, picture([440, 30], None));
     let button = m.button("Show code").unwrap();
     m.core.set_states(button, FOCUSED);
     m.settle();
@@ -1805,63 +1840,58 @@ fn a_picture_scrolled_away_with_the_focus_in_its_card_is_kept() {
 }
 
 #[test]
-fn a_picture_drawn_larger_stands_in_for_the_usual_one_only_at_the_usual_size() {
-    let tall = |size| of([300, 1_050], size, None, Ink::Own);
-    let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
-    let mut m = Mounted::new(&[&twice]);
+fn a_picture_drawn_over_the_chat_stands_in_for_the_usual_one_only_at_the_usual_size() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
     let asked = m.next();
-    m.answer(asked, tall([160, 560]));
-    m.scroll_to(0.0);
-    m.press("Larger");
+    m.answer(asked, picture([160, 560], None));
+    m.press("Expand");
     let asked = m.next();
-    m.answer(asked, tall([300, 1_050]));
-    let heights = |m: &Mounted| {
-        let height = |id: &NodeId| {
-            m.core
-                .measure(*id)
-                .expect("it is laid out")
-                .frame
-                .size
-                .height
-        };
-        let mut heights: Vec<_> = m.images.keys().map(|id| height(id).0).collect();
-        heights.sort_unstable_by(f32::total_cmp);
-        heights
-    };
-    assert_eq!(heights(&m), [560.0, 1_050.0]);
-    assert!(!m.moves_by_keys(), "Tab passes one that fits its card");
+    m.answer(asked, picture([300, 1_050], None));
+    assert!(!m.moves_by_keys(), "nothing to move across");
+    m.press("Close");
 
     m.core.set_viewport(Size::new(Points(470.0), Points(300.0)));
     m.settle();
-    assert!(m.images.values().all(|size| *size == [300, 1_050]));
-    assert_eq!(heights(&m), [560.0, 1_050.0], "until each is drawn again");
-    m.press("Smaller");
-    assert_eq!(heights(&m), [560.0, 560.0]);
+    let height = |m: &Mounted| {
+        assert!(m.images.values().eq(&[[300, 1_050]]));
+        let image = m.images.keys().next().unwrap();
+        m.core.measure(*image).unwrap().frame.size.height
+    };
+    assert_eq!(height(&m), Points(560.0), "until it is drawn again");
     let asked = m.next();
     assert!(!asked.form.fit.admits([1, 561]));
     m.answer(asked, Drawn::Refused);
-    assert_eq!(heights(&m), [560.0, 560.0], "and when it can't be");
-    assert!(m.button("Larger").is_none() && m.button("Smaller").is_none());
+    assert_eq!(height(&m), Points(560.0), "and when it can't be");
 }
 
 /// A Mac takes the focus off a view told it can't have it, even when it can again at once.
 #[test]
-fn a_wide_picture_drawn_again_never_stops_taking_the_focus() {
-    let mut m = Mounted::new(&[&fenced(SVG)]);
+fn an_expanded_picture_drawn_again_never_stops_taking_the_focus() {
+    let mut m = Mounted::new(&[&charted(CHART)]);
+    m.core.set_appearance(Appearance::Light);
+    m.settle();
     let asked = m.next();
-    m.answer(asked, limited([440, 100]));
-    m.press("Larger");
+    m.answer(asked, inked([440, 100], None, Ink::Day));
+    m.press("Expand");
     let asked = m.next();
-    m.answer(asked, limited([880, 200]));
+    m.answer(asked, inked([880, 200], None, Ink::Day));
     let area = m.larger();
     assert!(m.moves_by_keys());
 
     m.focusable.clear();
-    m.core.set_viewport(Size::new(Points(440.0), Points(300.0)));
+    m.core.set_appearance(Appearance::Dark);
     m.settle();
-    let asked = m.next();
-    m.answer(asked, limited([760, 172]));
-    assert!(m.images.values().any(|size| *size == [760, 172]));
+    for _ in 0..2 {
+        let asked = m.next();
+        assert_eq!(asked.form.ink, Ink::Dusk);
+        let size = if asked.form.expanded {
+            [860, 200]
+        } else {
+            [430, 100]
+        };
+        m.answer(asked, inked(size, None, Ink::Dusk));
+    }
+    assert!(m.images.values().any(|size| *size == [860, 200]));
     assert_eq!(m.larger(), area, "the same view");
     let told = m.focusable.iter().filter(|(id, _)| *id == area);
     assert!(told.clone().all(|(_, can)| *can), "{told:?}");
@@ -1869,79 +1899,93 @@ fn a_wide_picture_drawn_again_never_stops_taking_the_focus() {
 }
 
 #[test]
-fn only_a_shown_picture_its_box_limits_can_be_larger() {
+fn only_a_shown_picture_can_be_expanded() {
     let mut m = Mounted::new(&[&fenced(SVG)]);
     let asked = m.next();
-    assert_eq!(m.button("Larger"), None, "code has no size");
+    assert_eq!(m.button("Expand"), None, "code has nothing to expand");
     m.answer(asked, picture([40, 20], None));
-    assert_eq!(m.button("Larger"), None, "it is at its own size");
-
-    let mut m = Mounted::new(&[&fenced(SVG)]);
-    let asked = m.next();
-    m.answer(asked, picture([280, 560], None));
-    assert_eq!(m.button("Larger"), None, "it only happens to fill its box");
-
-    let mut m = Mounted::new(&[&fenced(SVG)]);
-    let asked = m.next();
-    m.answer(asked, limited([440, 100]));
-    assert!(m.button("Larger").is_some());
+    assert!(m.button("Expand").is_some());
     m.press("Show code");
-    assert_eq!(m.button("Larger"), None);
+    assert_eq!(m.button("Expand"), None);
 }
 
+/// Mutations: take the failure for the message's picture; ask again while it is open.
 #[test]
-fn a_picture_that_cannot_grow_goes_back_to_its_usual_size() {
+fn a_picture_that_cannot_be_drawn_for_the_view_shows_there_as_in_its_message() {
     for failed in [|| Drawn::Refused, || Drawn::Unknown] {
         let mut m = Mounted::new(&[&fenced(SVG)]);
         let asked = m.next();
-        m.answer(asked, limited([440, 100]));
+        m.answer(asked, picture([440, 100], None));
         for _ in 0..3 {
-            m.press("Larger");
+            m.press("Expand");
             let asked = m.next();
             m.answer(asked, failed());
-            assert!(m.images.values().eq(&[[440, 100]]));
-            assert!(m.button("Larger").is_some() && m.button("Smaller").is_none());
+            assert!(m.images.values().eq(&[[440, 100]; 2]));
             m.asks_nothing();
+            m.press("Close");
         }
 
         m.core.set_viewport(Size::new(Points(400.0), Points(300.0)));
         m.settle();
         let asked = m.next();
         assert!(!asked.form.fit.admits([400, 1]), "it is still drawn");
-        m.answer(asked, limited([340, 80]));
+        m.answer(asked, picture([340, 80], None));
         assert!(m.images.values().eq(&[[340, 80]]));
     }
 }
 
+/// Mutations: let a failure mark whatever is open; count no openings.
 #[test]
-fn nothing_grows_once_the_worker_is_given_up_on() {
+fn a_drawing_that_fails_for_a_closed_view_leaves_the_next_to_draw_its_own() {
+    for failed in [|| Drawn::Refused, || Drawn::Unknown] {
+        let mut m = Mounted::new(&[&fenced(SVG)]);
+        let asked = m.next();
+        m.answer(asked, picture([440, 100], None));
+        m.press("Expand");
+        let first = m.next();
+        let form = first.form;
+        m.press("Close");
+        m.press("Expand");
+        m.answer(first, failed());
+        let asked = m.next();
+        assert_eq!(asked.form, form);
+        m.answer(asked, picture([880, 200], None));
+        assert!(m.images.values().any(|size| *size == [880, 200]));
+    }
+}
+
+#[test]
+fn a_picture_expands_as_it_is_once_the_worker_is_given_up_on() {
     let other = SVG.replace("40", "50");
     let mut m = Mounted::new(&[&fenced(SVG), &fenced(&other)]);
     let asked = m.next();
-    m.answer(asked, limited([440, 100]));
+    m.answer(asked, picture([440, 100], None));
     for _ in 0..3 {
         let asked = m.next();
         m.answer(asked, Drawn::Unknown);
     }
     m.asks_nothing();
     assert_eq!(m.images.len(), 1);
-    assert!(m.button("Show code").is_some() && m.button("Larger").is_none());
+    m.press("Expand");
+    m.asks_nothing();
+    assert!(m.images.values().eq(&[[440, 100]; 2]));
 }
 
 #[test]
-fn a_larger_picture_is_its_usual_size_after_leaving_and_coming_back() {
+fn leaving_the_conversation_closes_an_expanded_picture_for_good() {
     let mut m = Mounted::new(&[&fenced(SVG)]);
     let asked = m.next();
     let usual = asked.form;
-    m.answer(asked, limited([440, 100]));
-    m.press("Larger");
+    m.answer(asked, picture([440, 100], None));
+    m.press("Expand");
     let out = m.next();
     m.tell(|conversation, _| {
         let here = conversation.chat.with(|chat| chat.stretch());
         assert!(conversation.pictures.follow((here.0, Some(ThreadId(9)))));
         assert!(conversation.pictures.follow(here));
     });
-    m.answer(out, limited([880, 200]));
+    assert!(over(&m).is_none());
+    m.answer(out, picture([880, 200], None));
     assert!(m.images.is_empty());
     assert_eq!(m.next().form, usual);
 }
@@ -1950,6 +1994,7 @@ fn boxed(side: u32) -> Form {
     Form {
         fit: Fit::new([side, side], 1.0).unwrap(),
         ink: Ink::Own,
+        expanded: false,
     }
 }
 
@@ -2036,14 +2081,18 @@ fn a_source_the_check_refuses_starts_no_worker() {
     let fit = Fit::new([10, 10], 1.0).unwrap();
     let cancelled = Cancel::new();
     cancelled.cancel();
-    let form = Form { fit, ink: Ink::Day };
-    let drawn = draw(CHART, form, &cancelled);
+    let form = |ink| Form {
+        fit,
+        ink,
+        expanded: false,
+    };
+    let drawn = draw(CHART, form(Ink::Day), &cancelled);
     assert!(matches!(drawn, Drawn::Unknown), "a cancel refuses nothing");
     for (source, ink) in [
         ("<svg><script/></svg>", Ink::Own),
         ("sequenceDiagram\nA->>B: hello", Ink::Day),
     ] {
-        let drawn = draw(source, Form { fit, ink }, &Cancel::new());
+        let drawn = draw(source, form(ink), &Cancel::new());
         assert!(matches!(drawn, Drawn::Refused), "{source}");
     }
 }

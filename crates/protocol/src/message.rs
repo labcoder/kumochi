@@ -88,12 +88,12 @@ pub use threads::{
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
 pub use voice::{
-    Cursor, HoldFailure, HoldStatus, MAX_AHEAD_SEGMENTS, MAX_HOLD_CHUNKS, MAX_MIC_SAMPLES,
-    MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN, MAX_SPEECH_SAMPLES,
-    MAX_TRANSCRIPT_BYTES, MAX_UNPLAYED_SECONDS, MIN_RATE, MicPcm, Narration, OutputGeneration,
-    PROGRESS_INTERVAL_MS, PartState, SegmentId, SegmentStart, SpeechDecision, SpeechDispatch,
-    SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef, Transcript, VoiceBound,
-    VoiceView, check_rate,
+    CardVoice, Cursor, HoldFailure, HoldStatus, MAX_AHEAD_SEGMENTS, MAX_HOLD_CHUNKS,
+    MAX_MIC_SAMPLES, MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN,
+    MAX_SPEECH_SAMPLES, MAX_TRANSCRIPT_BYTES, MAX_UNPLAYED_SECONDS, MIN_RATE, MicPcm, Narration,
+    OutputGeneration, PROGRESS_INTERVAL_MS, PartState, SegmentId, SegmentStart, SpeechDecision,
+    SpeechDispatch, SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef,
+    Transcript, VoiceBound, VoiceView, check_rate,
 };
 pub use work::{CallOutcome, Tool, Work};
 

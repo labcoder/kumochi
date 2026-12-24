@@ -312,6 +312,7 @@ impl Brain {
                 server.name().slug,
                 said.name.clone(),
                 said.window.answer(),
+                said.thinking,
                 Budget::default(),
                 server.fence.clone(),
             )),
@@ -567,9 +568,10 @@ impl Brain {
                 Ok(Err(reason)) => Err(reason),
                 Err(_) => Err(ErrorKey::LocalMoved.into()),
             };
-            let served = said.map(|(name, size)| Served {
+            let served = said.map(|(name, size, thinking)| Served {
                 name,
                 window: Window::of(size),
+                thinking,
             });
             inputs.send(Input::LocalSized { key, served }).ok();
         });
@@ -649,6 +651,7 @@ impl Brain {
             served: Some(Served {
                 name: server.model.clone(),
                 window: Window::of(server.context),
+                thinking: crate::connections::chat::request::Thinking::Unsaid,
             }),
             ..server.arrival()
         });

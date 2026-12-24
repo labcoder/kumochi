@@ -526,8 +526,9 @@ the reload replaced, is dropped. `installed` in every `Failed` comes from one pl
 durably installed.
 
 `NoRoom` is the GPU voice's alone: the graphics card was too full to load it, or filled up while it
-was quiet. The part is `Unloaded`, not failed, and a fresh install is still recorded. The first Speak
-of each reply asks for it again. An automatic reload refused this way is given back.
+was quiet. The part is `Unloaded`, not failed, and Settings says it's waiting for graphics memory. A
+fresh install is still recorded. The first Speak of each reply asks for it again. An automatic reload
+refused this way is given back.
 
 ### Install and cancel
 
@@ -623,9 +624,13 @@ stateDiagram-v2
 
 The brain sends `ControlToShell::Voice` with the CPU parts' `PartState` once per connection, after
 `Account` and before `Scenes`, and again on each change. Reports that came while no shell was
-connected are applied first, so the view is current. Settings → Voice shows both CPU parts' states
+connected are applied first, so the view is current. Settings → Voice shows each part's state
 and routes explicit Install or Retry requests to this installer. The GPU part stays behind the
-disabled `GPU_VOICE_ENABLED` switch. The view leaves it out and Settings has no row for it.
+disabled `GPU_VOICE_ENABLED` switch, so the view leaves it out and Settings has no row for it. With
+the switch on, `VoiceView.gpu` carries the part's state and two separate conditions: `setup`, Windows
+x64 with a card of at least 2 GiB plus 256 MiB, and `files`, whether anything of it is on disk. So a
+card since taken out, or a cancelled first install, leaves files to remove but no download the computer
+can't use. It is empty when neither holds.
 
 ### Model files on macOS
 
@@ -824,7 +829,9 @@ voice's audio is held until 0.4 s of it is made, or the sentence ends. If that t
 took 2.6 s or more and then made speech 5 to 7 times slower than it plays (openings worked out from
 first PCM, total time and an even pace). Only the opening is judged, so a card that fills up
 mid-reply can still leave gaps. In a reply already heard, a voice that sends no PCM within 3 seconds
-of a request (a guess) counts as failed. So does any Speak with words that ends without a sound.
+of a request counts as failed. So does any Speak with words that ends without a sound. The 3 seconds are
+a guess, below the pump's own five. A voice that still loses speech it would have made in time means
+raising it; silences that long before a reply stops mean lowering it.
 
 Once any audio was forwarded, a failure, including speech cut at
 its length limit, ends the reply's speech rather than changing voices. Either failure retires the
@@ -839,9 +846,13 @@ matched by the card's LUID. It reads at two moments only, never while speaking a
 - **Before a load.** With less than 2 GiB + 256 MiB free no worker starts, and the CPU speaks. The next
   reply is also spoken by the CPU and asks again, so the voice is back for a reply after that once there's
   room.
-- **10 seconds after a Speak ended or was stopped, if no other has started** (a guess). With less than 256 MiB free (a guess) the voice unloads,
-  and the next reply asks for it the same way. The wait lets a reply finish; a longer pause inside one
-  ends its speech.
+- **10 seconds after a Speak ended or was stopped, if no other has started.** With less than 256 MiB
+  free the voice unloads, and the next reply asks for it the same way. The wait lets a reply finish; a
+  longer pause inside one ends its speech.
+
+The 10 seconds and the 256 MiB are guesses. On the RTX 3090 the voice stayed at 459 MiB free and gave way
+below the floor. A longer wait is right if replies with pauses keep losing the voice, a shorter one if
+another program runs short in that time, and a higher floor if one runs short while the voice stays.
 
 The read runs on a blocking thread and counts as failed after 5 seconds (a guess). Loads and quiet voices
 share one read: while one hasn't returned, another counts as failed at once. A failed read logs one
@@ -887,7 +898,7 @@ flowchart LR
   follows it. That is a second guard: on Windows 11 `DeleteAppContainerProfile` didn't follow a
   junction the worker left there either. A folder that can't be emptied, or a profile still in
   use, keeps the profile, and the removal stays owed in the brain, so another Remove or the next
-  start tries again. Settings doesn't show the GPU part yet. While a removal is owed, the start-up
+  start tries again. While a removal is owed, the start-up
   sweep for a missing part leaves the profile to it. A folder Windows can't look up is left to the
   profile delete. With no capabilities
   Windows refuses the worker every connection: outbound, loopback and name lookups. Its token has no capability SIDs, and it

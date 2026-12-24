@@ -124,9 +124,10 @@ fn a_committed_choice_or_default_tells_the_shell_its_chat_changed() {
 }
 
 /// A turn for a stored task can wait behind an ending run, and a read of the task's choice goes
-/// ahead of it. The shell hears once the turn's write has tied the task, and its next read follows.
+/// ahead of it. The shell hears once the turn's write has set the task to a local default, and its next
+/// read follows.
 #[test]
-fn a_task_tied_by_a_turn_that_waited_tells_the_shell_to_read_again() {
+fn a_task_set_by_a_turn_that_waited_tells_the_shell_to_read_again() {
     let mut core = started();
     draw_step(&mut core, R, "one").expect("current");
     let turn = core.handle(Input::Turn {
@@ -143,7 +144,7 @@ fn a_task_tied_by_a_turn_that_waited_tells_the_shell_to_read_again() {
     assert_eq!((sent(&early).len(), begins(&early)), (1, 0));
     assert_eq!(begins(&core.handle(ack(0, "one")).expect("ending")), 1);
     assert_eq!(
-        core.handle(Input::TaskTied { thread: T }),
+        core.handle(Input::TaskSet { thread: T }),
         Ok(vec![Effect::Data(DataToShell::EventsChanged { thread: T })])
     );
 }

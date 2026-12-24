@@ -1103,7 +1103,7 @@ fn serve_op(
                     Ok(local) => {
                         let title = title.as_deref();
                         let claim = claim(local.as_ref(), &audience);
-                        let ties = local.is_some() && store.untied(thread)?;
+                        let sets = local.is_some() && store.follows_default(thread)?;
                         match store.begin_linked_turn(
                             (thread, title, app.as_ref()),
                             run,
@@ -1113,8 +1113,8 @@ fn serve_op(
                             claim,
                         )? {
                             LocalBind::Bound => {
-                                if ties {
-                                    answer(acks, Input::TaskTied { thread });
+                                if sets {
+                                    answer(acks, Input::TaskSet { thread });
                                 }
                                 Input::TurnStored { run }
                             }
@@ -1148,11 +1148,11 @@ fn serve_op(
                 Err(reason) => reason,
                 Ok(local) => {
                     let claim = claim(local.as_ref(), &audience);
-                    let ties = local.is_some() && store.untied(thread)?;
+                    let sets = local.is_some() && store.follows_default(thread)?;
                     match store.begin_repeat(thread, run, event, how, claim, replaced)? {
                         Begun::Stored => {
-                            if ties {
-                                answer(acks, Input::TaskTied { thread });
+                            if sets {
+                                answer(acks, Input::TaskSet { thread });
                             }
                             return Ok(Input::TurnStored { run });
                         }

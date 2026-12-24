@@ -114,6 +114,7 @@ pub(super) fn ready(
                     speech_input: PartState::Ready,
                     spoken_replies: PartState::Ready,
                     multilingual: None,
+                    gpu: None,
                 },
             );
         });
@@ -262,6 +263,7 @@ fn not_loaded_distinguishes_missing_and_unloaded_without_opening_microphone(
                         speech_input: state,
                         spoken_replies: PartState::Ready,
                         multilingual: None,
+                        gpu: None,
                     }
                 ));
             });

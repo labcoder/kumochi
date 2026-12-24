@@ -218,6 +218,35 @@ impl fmt::Debug for TasksInput {
 #[derive(Clone)]
 pub(crate) struct Chat(Rc<RefCell<Model>>);
 
+impl Chat {
+    /// The visit that shows something expanded over the conversation, or none.
+    pub(crate) fn expand(&self, visit: Option<u64>) {
+        let mut m = self.0.borrow_mut();
+        m.expanded = visit.map(|visit| (visit, m.visit.clone(), m.sent));
+    }
+
+    pub(crate) fn expanded(&self) -> Option<u64> {
+        self.0.borrow().expanded.as_ref().map(|(visit, ..)| *visit)
+    }
+
+    /// Whether Esc is for what is expanded: the host's visit goes on and nothing was sent since. The
+    /// view can still have to hear of either.
+    pub(crate) fn expanded_takes_escape(&self) -> bool {
+        let m = self.0.borrow();
+        let now =
+            |(_, visit, sent): &(u64, Option<Visit>, u64)| *visit == m.visit && *sent == m.sent;
+        m.expanded.as_ref().is_some_and(now)
+    }
+
+    /// Esc closes what is expanded, which the view hears as a new version.
+    pub(crate) fn close_expanded(&self) {
+        let mut m = self.0.borrow_mut();
+        m.expanded = None;
+        m.version = m.version.wrapping_add(1);
+        m.changed = true;
+    }
+}
+
 impl fmt::Debug for Chat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Chat")
@@ -272,6 +301,9 @@ struct Model {
     lent: Option<ThreadId>,
     /// The conversation visit whose history asked for a stored drawing, which alone may show it.
     drawing: Option<Visit>,
+    /// The view's visit that shows something expanded over the conversation, which Esc closes first,
+    /// with the host's visit and the sends it was expanded in.
+    expanded: Option<(u64, Option<Visit>, u64)>,
     /// The link previews asked for, and what each shows.
     previews: preview::Previews,
     /// Preview requests to cancel: their cards were retired.
@@ -516,6 +548,7 @@ impl Chat {
             browse,
             tasks: None,
             drawing: None,
+            expanded: None,
             runs: Runs::for_chat_history(),
             phase: None,
             slow: None,
