@@ -50,7 +50,7 @@ pub use kumochi_process::{Helper, Job};
 pub(super) use library::{
     Library, RawExport, missing_dependency, modules, open_locked, system_dir,
 };
-pub(crate) use memory::installed_memory;
+pub(crate) use memory::{free_card_memory, installed_memory};
 #[cfg(test)]
 pub(crate) use pipe::test_pair;
 pub(crate) use pipe::{
