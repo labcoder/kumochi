@@ -457,6 +457,26 @@ impl Settings {
         })
     }
 
+    /// What was asked of `part` and isn't answered yet. A cancel goes to every setup, so it counts for
+    /// each part that has one.
+    pub(super) fn voice_request(&self, part: VoicePart) -> Option<Text> {
+        self.pending.iter().find_map(|pending| match pending.slot {
+            Slot::Voice(_, VoiceAction::Cancel) => matches!(
+                self.voice_part_state(part),
+                Some(PartState::Verifying | PartState::Downloading { .. } | PartState::Loading)
+            )
+            .then_some(Text::VoiceCancelling),
+            Slot::Voice(queued, action) if queued == part => Some(match action {
+                VoiceAction::Remove => Text::VoiceRemoving,
+                VoiceAction::Reload => Text::VoiceReloading,
+                VoiceAction::Install | VoiceAction::Retry | VoiceAction::Cancel => {
+                    Text::VoiceStarting
+                }
+            }),
+            _ => None,
+        })
+    }
+
     pub fn voice_setup_error(&self, part: VoicePart) -> Option<&UserError> {
         self.voice_feedback[part_index(part)].error.as_ref()
     }
@@ -517,7 +537,11 @@ impl Settings {
     }
 
     pub fn voice_status(&self, part: VoicePart) -> Text {
-        if part == SpokenRepliesGpu && self.card_voice().is_some_and(|card| !card.setup) {
+        if part == SpokenRepliesGpu
+            && self
+                .card_voice()
+                .is_some_and(|card| !card.setup && card.state != PartState::Unavailable)
+        {
             return Text::VoiceGraphicsCardUnfit;
         }
         match (part, self.voice_part_state(part)) {

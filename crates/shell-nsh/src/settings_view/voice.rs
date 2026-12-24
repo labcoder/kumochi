@@ -79,7 +79,6 @@ struct Model {
     status: Text,
     setup: Option<VoiceIntent>,
     remove: Option<VoiceIntent>,
-    pending: bool,
     request_error: Option<UserError>,
     failure: Option<UserError>,
     notice: Option<Text>,
@@ -94,7 +93,6 @@ impl From<VoiceModel<'_>> for Model {
             status: value.line_status,
             setup: value.setup,
             remove: value.remove,
-            pending: value.pending,
             request_error: value.request_error.cloned(),
             failure: value.failure,
             notice: value.notice,
@@ -754,11 +752,6 @@ fn model(
             },
         ))
         .child(line(move || {
-            read_model()?
-                .pending
-                .then(|| local(Text::VoiceRequestPending))
-        }))
-        .child(line(move || {
             read_model().and_then(|m| {
                 m.request_error
                     .as_ref()
@@ -970,7 +963,6 @@ mod tests {
             status: Text::VoiceNotInstalled,
             setup: None,
             remove: None,
-            pending: false,
             request_error: None,
             failure: None,
             notice: None,
