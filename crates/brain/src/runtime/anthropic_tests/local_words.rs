@@ -496,7 +496,7 @@ struct Waiting {
 /// follows, and the chat's own model or the default moves to a cloud one meanwhile. It's still
 /// answered here, and no cloud request ever holds its words or the title made from them. Only the
 /// person's change to the task's own model outlives it. Mutation: write that change before the
-/// turn's first request is built.
+/// turn's first build has read its model.
 #[tokio::test]
 async fn a_switch_never_overtakes_a_turn_already_sent_to_a_local_model() {
     use Switch::{Default, Nothing, Task};

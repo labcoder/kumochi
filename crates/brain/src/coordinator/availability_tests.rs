@@ -1452,7 +1452,7 @@ fn a_hold_begun_behind_a_waiting_model_change_never_goes_to_the_old_model() {
 }
 
 /// A repeat sent on by name behind a running turn goes to the store with that name, and its thread's
-/// model changes only once its own first build is routed, as with a local server ready. Mutations:
+/// model changes only once its own first build has read it, as with a local server ready. Mutations:
 /// drop the name of a repeat that waits; let the change through while the store has the repeat; or
 /// wait for the named one alone.
 #[test]
