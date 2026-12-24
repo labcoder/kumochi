@@ -237,7 +237,9 @@ pub(crate) fn compact_icon(
 ) -> ButtonElement {
     let off = disabled.clone();
     frame(kind, Size::Compact.metrics(), disabled)
-        .size(px(COMPACT_ICON))
+        .w(px(COMPACT_ICON))
+        // Bound, since a plain height yields to the frame's.
+        .h(|| px(COMPACT_ICON))
         .px(px(0.0))
         .accessibility_label(name.clone())
         .tooltip(tooltip(name))
