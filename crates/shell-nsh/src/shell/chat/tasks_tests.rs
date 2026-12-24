@@ -3546,6 +3546,23 @@ fn a_hidden_rename_is_not_escs_layer() {
     assert_eq!(renames_closed(&mut shell), [], "the draft stays");
 }
 
+/// Settings text that never saved is out of view on Tasks, so Esc in a rename closes that rename and
+/// the text stays. Mutation: put any unsaved Settings text ahead of the rename.
+#[test]
+fn esc_in_a_rename_leaves_an_unsaved_settings_draft() {
+    let (mut shell, visit, _sent, _heard) = openable();
+    shell.prefs.change_help("Answer in Spanish.");
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    rename_started(&mut shell, &visit, ThreadId(4));
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()));
+    assert_eq!(renames_closed(&mut shell), [ThreadId(4)]);
+    assert_eq!(shell.prefs.help_value(), "Answer in Spanish.");
+}
+
 /// A recovering drawing is still a drawing for Esc while a rename is open: the press clears it
 /// and keeps the editor, as the typing panel's own order has it. Mutation: decide the press as
 /// the rename layer alone, as passing Rename to the decision did.

@@ -800,6 +800,9 @@ impl Shell {
             SettingsPress::General { generation, press } => {
                 return self.general_pressed(host, generation, press, now);
             }
+            SettingsPress::LeftGeneral => {
+                self.editing.take_if(|(at, _)| *at == host);
+            }
             SettingsPress::Privacy { generation, press } => {
                 self.privacy_pressed(host, generation, press);
             }

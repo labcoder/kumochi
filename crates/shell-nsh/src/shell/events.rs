@@ -430,6 +430,8 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::GeneralPress,
     },
+    /// General went from view on this host, for another section or tab.
+    LeftGeneral,
     Privacy {
         generation: u64,
         press: crate::platform::settings_view::PrivacyPress,

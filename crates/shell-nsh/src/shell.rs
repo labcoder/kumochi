@@ -240,6 +240,12 @@ pub(crate) struct Shell {
     ended: bool,
     /// The brain's settings as the shell last heard them, and the position saves it sent.
     prefs: Settings,
+    /// The Settings field the person is in, on the host that shows it, until General goes from view
+    /// there: the one edit Esc cancels.
+    editing: Option<(
+        voice_settings::SettingsHost,
+        crate::platform::settings_view::TextField,
+    )>,
     taskbar: general::Taskbar,
     shortcut: ShortcutSection,
     /// `VoiceOver` is running, as the Mac last said.
@@ -378,6 +384,7 @@ impl Shell {
             decided: None,
             ended: false,
             prefs,
+            editing: None,
             shortcut,
             voice_over: false,
             attention: Attention::default(),

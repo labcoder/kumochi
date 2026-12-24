@@ -920,6 +920,18 @@ impl Mount {
                 )
             })
             .unzip();
+        // Esc cancels only an edit on screen, so the pump hears when General's fields go from it.
+        let general = computed(move || {
+            let at = navigation.get();
+            at.tab() == Tab::Settings && at.section() == Section::General
+        });
+        let (left, shown) = (press.clone(), std::cell::Cell::new(false));
+        effect(move || {
+            let shows = general.get();
+            if shown.replace(shows) && !shows {
+                left(ViewPress::Settings(SettingsPress::LeftGeneral));
+            }
+        });
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);

@@ -220,8 +220,17 @@ impl fmt::Debug for GeneralDisplay {
     }
 }
 
+/// A text General keeps as a draft until it's saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextField {
+    Name(Field),
+    Help,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum GeneralPress {
+    /// The person is in this field, whose edit is now the one Esc cancels.
+    Focused(TextField),
     Name(Field, NameInput),
     Help(HelpInput),
     Position(DockPosition),
@@ -264,6 +273,7 @@ pub(crate) enum NameInput {
 impl fmt::Debug for GeneralPress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Focused(field) => write!(f, "Focused({field:?})"),
             Self::Name(field, NameInput::Change(text)) => {
                 write!(f, "Name({field:?}, Change(len {}))", text.len())
             }
@@ -372,8 +382,7 @@ fn name(
         .child(saved_line(shown, visible));
     let kept = [strings.get(Text::RenameNameTooLong)];
     let notes = saving_notes(notes, move || shown.get().status, kept);
-    let change = press.clone();
-    let submit = press.clone();
+    let (focus, change, submit) = (press.clone(), press.clone(), press.clone());
     row(label.clone(), notes, move |notes| {
         text_input()
             .label(label)
@@ -386,6 +395,7 @@ fn name(
                 ));
             })
             .on_submit(move |_: &str| submit(GeneralPress::Name(field, NameInput::Save)))
+            .on_focus(move || focus(GeneralPress::Focused(TextField::Name(field))))
             .on_blur(move || press(GeneralPress::Name(field, NameInput::Save)))
             .accessibility_described_by(move || Some(notes))
             .w(px(150.0))
@@ -462,8 +472,7 @@ fn help(
     let kept = [HelpError::Empty, HelpError::TooLong, HelpError::Control];
     let kept = kept.map(|error| catalog().help_error(error));
     let notes = saving_notes(notes, move || shown.get().status, kept);
-    let change = press.clone();
-    let submit = press;
+    let (focus, change, submit) = (press.clone(), press.clone(), press);
     row_with_placement(label, notes, Placement::Filling, move |notes| {
         text_input()
             .label(label)
@@ -474,6 +483,7 @@ fn help(
             .on_change(move |text: &str| {
                 change(GeneralPress::Help(HelpInput::Change(text.to_owned())));
             })
+            .on_focus(move || focus(GeneralPress::Focused(TextField::Help)))
             .on_blur(move || submit(GeneralPress::Help(HelpInput::Save)))
             .accessibility_described_by(move || Some(notes))
             .flex_1()
