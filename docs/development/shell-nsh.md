@@ -1089,10 +1089,10 @@ that relaunched it counts no crash and clears no drawing for 71
 ([runs](runs.md#shell-crash-containment)). A link that can't start logs on a thread of its own
 too (`note_failure`), dropping the line if the OS refuses one.
 
-The pump (`shell.rs`) is one task that takes the link's events in order, in batches
-(`link::batch`), and hands each to a plain reducer, `Shell`, which holds the open `Session` and a
-`presenter::Refuser` ([scene.md](scene.md)). It knows no NativeShell type, so it's tested without
-the framework. What it does with each event:
+The pump (`shell/pump.rs`) is one task that takes the link's events in order, in batches
+(`link::batch`), and hands each to a plain reducer, `Shell` (`shell.rs`), which holds the open
+`Session` and a `presenter::Refuser` ([scene.md](scene.md)). It knows no NativeShell type, so it's
+tested without the framework. What it does with each event:
 
 - **`Connected`** keeps the session and tells the refuser. An open one disarms the start limit.
 - **Any other state** drops the session and tells the refuser, and nothing is credited until the
