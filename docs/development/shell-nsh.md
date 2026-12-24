@@ -5422,6 +5422,11 @@ space. While the page loads, the loading line can be shorter than
 the Older messages button it stands in for. The list can't scroll above its start, so the message
 sits higher by the difference until the page arrives.
 
+The list takes a scroll to a row by the row's number, and reads it after the same commit's row
+changes. A newer page can land in the frame that would put the reader back at their message, and
+evict rows above it: the number would then name a later message. So that scroll waits while the
+chat has rows the list hasn't been given, and the frame after they arrive puts the reader back.
+
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.
 This keeps focus on an older answer's controls when a later answer finishes, while a
