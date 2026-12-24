@@ -4755,6 +4755,12 @@ an older answer's Copy code stopped with the button out of view (OSC-1967). With
 scroll remembers what it shows and looks for it again on each frame (`scroll::reveal_again`), so it
 ends with the whole control in view. Any other scroll of that view ends this one and is left alone.
 
+A control more than a screen away in a scroll view may not be built, and a command such as a focus
+builds it. Upstream, the command goes out before the new view's events and settings, and both
+backends refuse to focus a view that isn't a Tab stop yet: the question on a task card scrolled out
+of sight opened without the keyboard (OSC-1972). With the patch, the view's events and settings go
+out first.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -5452,6 +5458,13 @@ the row before it, so `Conversation::publish` corrects a held place when an olde
 space. While the page loads, the loading line can be shorter than
 the Older messages button it stands in for. The list can't scroll above its start, so the message
 sits higher by the difference until the page arrives.
+
+Chat may not know the reader's place when a page lands: the engine refuses a wheel's sample that was
+taken before the list's last change, and at the very start no other sample follows it. The list's
+own offset is still right then, so the list holds its first visible row by itself, at its very
+start too because Chat listens for `on_load_more_at_start`. The `nsh-core` patch makes it hold the
+next row when the page replaces that one, as it does a loading line. The key Chat gives the list for
+a day's line includes the row under it, so older messages of the same day replace that line too.
 
 The list takes a scroll to a row by the row's number, and reads it after the same commit's row
 changes. A newer page can land in the frame that would put the reader back at their message, and

@@ -54,6 +54,8 @@ pub(super) struct Repeat {
     pub(super) sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
     /// The local server the begin was written with, which the built run keeps.
     pub(super) local: Option<super::store_op::LocalArrival>,
+    /// The tag that server was ready under then; none while it was only saved.
+    pub(super) local_ready: Option<crate::context::ConnectionTag>,
     /// The store has the begin.
     pub(super) stored: bool,
     /// Its thread was deleted, so the stored begin is answered and never built.

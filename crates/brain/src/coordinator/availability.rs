@@ -235,24 +235,36 @@ impl Arrived {
         })
     }
 
-    /// Takes what the server it arrived under said of its model.
+    /// Takes what the server it arrived under said of its model, which makes it ready for this turn.
     pub(super) fn serve(&mut self, served: super::Served) {
         if let Some(local) = &mut self.2 {
+            self.0[ConnectionKind::LocalChat] = Some(ConnectionTag(local.tag));
             local.served = Some(served);
         }
     }
 
     /// The tag `choice`'s kind had at arrival, which the run's stored rounds carry; `ChatGPT`'s
-    /// for no choice, and `ConnectionTag(0)` when that kind had none (`RunSnapshot::connection`).
+    /// for no choice, the saved local server's whether or not it was ready, and `ConnectionTag(0)` when
+    /// that kind had none (`RunSnapshot::connection`).
     pub(crate) fn replay(&self, choice: Option<&ModelChoice>) -> ConnectionTag {
-        self.get(choice.map_or(ConnectionKind::ChatGpt, |choice| choice.connection))
+        let kind = choice.map_or(ConnectionKind::ChatGpt, |choice| choice.connection);
+        let saved = self
+            .2
+            .as_ref()
+            .filter(|_| kind == ConnectionKind::LocalChat);
+        self.get(kind)
+            .or_else(|| saved.map(|local| ConnectionTag(local.tag)))
             .unwrap_or(ConnectionTag(0))
     }
 
-    /// Replaces the local arrival, so a run built later reads the tag and identity its stored
-    /// turn was written with.
-    pub(crate) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
-        self.0[ConnectionKind::LocalChat] = local.as_ref().map(|local| ConnectionTag(local.tag));
+    /// Replaces the local arrival, so a run built later reads the identity its stored turn was written
+    /// with, and the tag that server was `ready` under then, if it was.
+    pub(crate) fn set_local(
+        &mut self,
+        local: Option<super::store_op::LocalArrival>,
+        ready: Option<ConnectionTag>,
+    ) {
+        self.0[ConnectionKind::LocalChat] = ready;
         self.2 = local.map(Box::new);
     }
 
@@ -460,10 +472,15 @@ impl Coordinator {
         arrived
     }
 
-    /// The local server ready now, or `None` once it's gone: what an arriving turn records,
-    /// with the identity it has at that moment.
+    /// The local server saved now, ready or not: what an arriving turn records, with the identity it
+    /// has at that moment.
     pub(crate) fn set_local_arrival(&mut self, local: Option<super::store_op::LocalArrival>) {
         self.local_arrival = local;
+    }
+
+    /// Whether `local` is still the saved server.
+    pub(super) fn local_saved(&self, local: &super::store_op::LocalArrival) -> bool {
+        (self.local_arrival.as_ref()).is_some_and(|now| now.same_server(local))
     }
 
     #[cfg(test)]
@@ -535,7 +552,8 @@ impl Coordinator {
                 if kind == ConnectionKind::LocalChat {
                     current.arrived.2 = None;
                 }
-                current.arrived.is_empty().then_some(reason)
+                // A saved local server may still answer it, once it's checked.
+                (current.arrived.is_empty() && current.arrived.2.is_none()).then_some(reason)
             }
         };
         if let Some(reason) = reason {
@@ -831,8 +849,7 @@ impl Coordinator {
         }
     }
 
-    /// The local server a turn arrived under, or why none was ready. One still being checked hasn't
-    /// answered yet.
+    /// The local server a turn arrived under, or why there was none.
     pub(super) fn local_for(
         &self,
         arrived: &Arrived,
