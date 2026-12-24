@@ -311,8 +311,9 @@ fn a_cloud_job_reads_a_mixed_tasks_cloud_turns_alone() {
 
 /// A run under way keeps the model its turn had when the task's choice changes: a cloud run still
 /// builds and compacts on its cloud model, with nothing of a local turn, and a local one still builds
-/// for its server. Mutations: refuse a cloud read of a task set to a local model; or a local one of a
-/// task set to a cloud model.
+/// for its server. Nothing written after the switch goes into the cloud run's later rounds: the line that
+/// says so, a local turn and its answer, or a new title. Mutations: refuse a cloud read of a task set to
+/// a local model; or a local one of a task set to a cloud model; or let a cloud model read every run.
 #[test]
 fn a_run_under_way_keeps_its_model_when_the_task_changes_its_own() {
     use ConnectionKind::{AnthropicKey, LocalChat};
@@ -328,6 +329,26 @@ fn a_run_under_way_keeps_its_model_when_the_task_changes_its_own() {
             .expect("another server's first turn");
         let set = store.set_model(TASK, Some(&on(now))).expect("set");
         assert!(matches!(set, ChoiceRead::Found { .. }), "{now:?}: {set:?}");
+        if now == LocalChat {
+            store
+                .begin_turn(TASK, None, RunId(3), "later ask")
+                .expect("a local turn");
+            let answer = NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some("later answer"),
+                body: None,
+            };
+            store
+                .end_run(TASK, RunId(3), &[answer], RunEnd::Done)
+                .expect("ended");
+            store
+                .conn_for_tests()
+                .execute_batch(
+                    "UPDATE runs SET cloud = 0, local_tag = x'0000000000000007' WHERE id = 3;
+                     UPDATE threads SET title = 'later title' WHERE id = 2;",
+                )
+                .expect("written after the switch");
+        }
         let side = store.side();
         let later = BuildContext {
             first: false,
@@ -345,6 +366,11 @@ fn a_run_under_way_keeps_its_model_when_the_task_changes_its_own() {
             panic!("{ran_on:?}: its own turn alone: {}", input.len());
         };
         assert!(text.contains("second ask"), "{ran_on:?}: {text}");
+        for sent in [text, request.instructions.as_str()] {
+            for after in ["later", "local-model"] {
+                assert!(!sent.contains(after), "{ran_on:?}: {sent}");
+            }
+        }
         let compact = CompactContext {
             control: control(),
             key: build(control(), ran_on).key,
