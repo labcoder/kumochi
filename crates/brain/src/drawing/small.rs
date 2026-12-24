@@ -421,7 +421,13 @@ pub(super) fn expand(
     new_name: &WireId,
     current: Option<&SceneState>,
 ) -> Result<Expansion, SmallError> {
-    expand_inner(raw, new_name, |_| Ok(current), Offer::Redraw, false)
+    expand_inner(
+        raw,
+        new_name,
+        |_| Ok(current),
+        Offer::Redraw,
+        SameSpot::Drawn,
+    )
 }
 
 pub(super) struct Diagram<'a> {
@@ -429,19 +435,25 @@ pub(super) struct Diagram<'a> {
     pub(super) started_here: bool,
 }
 
-/// Expands a compact call; `apart` refuses marks that share a spot and a size.
+/// What becomes of marks that share a spot and a size.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SameSpot {
+    Refused,
+    Drawn,
+}
+
 pub(super) fn create_or_add(
     raw: &[u8],
     new_name: &WireId,
     current: Result<Vec<Diagram<'_>>, SmallError>,
-    apart: bool,
+    same_spot: SameSpot,
 ) -> Result<Expansion, SmallError> {
     expand_inner(
         raw,
         new_name,
         |links| diagram_for(&current?, links),
         Offer::CreateAdd,
-        apart,
+        same_spot,
     )
 }
 
@@ -478,7 +490,7 @@ fn expand_inner<'a>(
     new_name: &WireId,
     target: impl FnOnce(&[Link]) -> Result<Option<&'a SceneState>, SmallError>,
     offer: Offer,
-    apart: bool,
+    same_spot: SameSpot,
 ) -> Result<Expansion, SmallError> {
     let Args {
         alt,
@@ -521,7 +533,7 @@ fn expand_inner<'a>(
             (link_stages(graph, &links, first, &mut ids)?, begin, replace)
         }
         (None, Some(shapes)) if !redraw => {
-            if apart && share_a_spot(&shapes) {
+            if same_spot == SameSpot::Refused && share_a_spot(&shapes) {
                 return Err(SmallError::SameSpot);
             }
             let mut begin = begin(new_name, &alt, Others::Keep);

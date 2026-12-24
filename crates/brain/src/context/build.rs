@@ -26,8 +26,8 @@ const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
 const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
 const KUMO_LOCAL_ROLE: &str = include_str!("../../prompts/kumo-local.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
-const NO_DRAWING: &str = include_str!("../../prompts/no-drawing.md");
-const DRAWING_REFUSED: &str = include_str!("../../prompts/drawing-refused.md");
+pub(super) const NO_DRAWING: &str = include_str!("../../prompts/no-drawing.md");
+pub(super) const DRAWING_REFUSED: &str = include_str!("../../prompts/drawing-refused.md");
 const LINKED_APP: &str = include_str!("../../prompts/linked-app.md");
 const HELP: &str = include_str!("../../prompts/help.md");
 
@@ -722,13 +722,12 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
     instructions
 }
 
-/// [`instructions`] for a local `run`, which says so when it isn't offered a tool to `draw` with.
-/// `spent` is a run that may no longer draw because its drawings were refused.
-pub(super) fn local_instructions(run: &RunSnapshot, draws: bool, spent: bool) -> String {
+/// [`instructions`] for a local `run`, then `undrawn`, why it isn't offered a tool to draw with.
+pub(super) fn local_instructions(run: &RunSnapshot, undrawn: Option<&str>) -> String {
     let mut instructions = instructions(run);
-    if !draws {
+    if let Some(why) = undrawn {
         instructions.push_str("\n\n");
-        instructions.push_str(if spent { DRAWING_REFUSED } else { NO_DRAWING }.trim_end());
+        instructions.push_str(why.trim_end());
     }
     instructions
 }

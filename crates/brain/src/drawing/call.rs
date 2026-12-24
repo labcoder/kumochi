@@ -598,7 +598,12 @@ impl Drawing {
             .find(|ledger| ledger.run == run)
             .and_then(|ledger| ledger.same_spot);
         // A round's calls were written together, so only a later one has read the refusal.
-        match small::create_or_add(args, &name, current, told.is_none() || told == build) {
+        let same_spot = if told.is_none() || told == build {
+            small::SameSpot::Refused
+        } else {
+            small::SameSpot::Drawn
+        };
+        match small::create_or_add(args, &name, current, same_spot) {
             Ok(small::Expansion { plan, notes }) => {
                 self.calls[at].small = Some(notes);
                 match plan {

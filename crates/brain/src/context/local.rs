@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use kumochi_protocol::message::{ConnectionKind, RunId, ThreadId, ThreadKind};
 
 use super::bound::{fixed_bytes, item_bytes};
-use super::build::{append_app, append_drawings, local_instructions, render, runs};
+use super::build::{
+    DRAWING_REFUSED, NO_DRAWING, append_app, append_drawings, local_instructions, render, runs,
+};
 use super::{
     Body, BuildError, Built, ConnectionTag, InputItem, ModelRequest, Origin, PictureRecipient,
     Role, RunSnapshot,
@@ -77,8 +79,11 @@ fn assemble(
         refused_draws,
     }: Limits,
 ) -> Result<Built, BuildError> {
-    let spent = refused_draws >= REFUSED_DRAWS;
-    let draw = draw.filter(|_| !spent);
+    let (draw, undrawn) = match draw {
+        _ if refused_draws >= REFUSED_DRAWS => (None, Some(DRAWING_REFUSED)),
+        None => (None, Some(NO_DRAWING)),
+        draw => (draw, None),
+    };
     let source = snapshot
         .source(thread)?
         .filter(|source| source.live)
@@ -109,7 +114,7 @@ fn assemble(
     if !items.iter().all(|item| holds(&item.body, run.connection)) {
         return Err(BuildError::LocalContent);
     }
-    let instructions = local_instructions(run, draw.is_some(), spent);
+    let instructions = local_instructions(run, undrawn);
     let tools = Vec::from_iter(draw);
     let mut total = fixed_bytes(&instructions, &tools);
     let mut kept: Vec<Vec<InputItem>> = Vec::new();
