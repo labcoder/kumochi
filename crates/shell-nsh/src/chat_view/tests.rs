@@ -6510,3 +6510,316 @@ fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its
     );
     assert!(words.contains(&"The guide"), "the title shows: {words:?}");
 }
+
+/// A page of the conversation: six messages, a run's ten notes and answer, then more messages, all
+/// from one day.
+fn one_day() -> Vec<PageEvent> {
+    use kumochi_protocol::message::{CallOutcome, Tool};
+    let words = "A message with a few words that wraps at a narrow width, as a person writes it.";
+    let note = "The shape was rejected, so the background goes first and then the label over it.";
+    let call = |call, outcome| PageEventKind::ToolCall {
+        call,
+        tool: Tool::Draw,
+        outcome,
+    };
+    let mut events = vec![(PageEventKind::User, words); 6];
+    events.push((call(0, CallOutcome::Error), ""));
+    events.extend(vec![(PageEventKind::Note, note); 10]);
+    events.push((call(1, CallOutcome::Done), ""));
+    events.push((PageEventKind::AssistantText, "Done."));
+    events.extend(vec![(PageEventKind::User, words); 14]);
+    let mut page: Vec<_> = (1..)
+        .zip(events)
+        .map(|(id, (kind, text))| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: (!matches!(kind, PageEventKind::User)).then_some(RunId(7)),
+            text: match kind {
+                PageEventKind::Note => format!("Note {id}. {text}"),
+                _ => text.into(),
+            },
+            kind,
+            cut: false,
+            written: false,
+        })
+        .collect();
+    page.reverse();
+    page
+}
+
+/// Hands the shell `events` as the page before `before`, with older ones before `next`.
+fn receive_day(m: &mut Mounted, before: Option<u64>, events: Vec<PageEvent>, next: Option<u64>) {
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(before));
+        let page = DataToShell::Page {
+            request,
+            thread: MAIN,
+            events,
+            next: next.map(EventId),
+        };
+        threads.receive(page, 1);
+    });
+    m.change(Change::Publish);
+}
+
+/// Scrolls as the reader does until `inset` points of row `index` are above the list's top.
+fn read_into(m: &mut Mounted, index: u32, inset: f32) {
+    let mut y = 0.0;
+    loop {
+        m.move_to(y);
+        m.settle();
+        let at = m.position();
+        if at.index > index || at.index == index && at.offset.0 >= inset {
+            break;
+        }
+        y += 2.0;
+        assert!(y < 2000.0, "row {index} is in the list");
+    }
+    m.scroll(y + 2.0);
+    m.settle();
+    m.scroll(y);
+    apply_reader_inputs(m);
+    m.settle();
+    let at = m.position();
+    assert!(
+        at.index == index && (at.offset.0 - inset).abs() < 2.5,
+        "{at:?}"
+    );
+}
+
+/// Opens the activity row at `index`, and lets it take its height.
+fn open_work(m: &mut Mounted, index: u32) {
+    read_into(m, index, 0.0);
+    press_work(m);
+}
+
+fn press_work(m: &mut Mounted) {
+    let words = m.words();
+    let row = words.into_iter().find(|w| w.contains("tool call"));
+    let row = row.expect("the activity row").to_owned();
+    m.press(&row);
+    m.settle();
+}
+
+/// Mutations: keep an activity row's place by the message under it; restore a list that has no
+/// height.
+#[test]
+fn a_place_in_an_activity_row_or_on_a_day_heading_stays_when_the_list_changes_around_it() {
+    let day = |m: &mut Mounted, more: usize| {
+        let mut events = one_day();
+        for _ in 0..more {
+            let mut newest = events[0].clone();
+            newest.id = EventId(newest.id.0 + 1);
+            events.insert(0, newest);
+        }
+        receive_day(m, None, events, None);
+    };
+    for (index, inset, opened) in [
+        (0, -20.0, false),
+        (0, 4.0, false),
+        (7, 8.0, false),
+        (7, 60.0, true),
+    ] {
+        for step in [
+            "taller",
+            "shorter",
+            "hidden",
+            "tab",
+            "a new message",
+            "opened, tab",
+        ] {
+            let mut m = Mounted::new(0);
+            day(&mut m, 0);
+            if opened {
+                open_work(&mut m, 7);
+            }
+            read_into(&mut m, index, inset);
+            let before = m.position();
+            let size = |m: &mut Mounted, height| {
+                m.core
+                    .set_viewport(Size::new(Points(480.0), Points(height)));
+                m.settle();
+            };
+            match step {
+                "taller" => size(&mut m, 280.0),
+                "shorter" => size(&mut m, 200.0),
+                "hidden" => {
+                    size(&mut m, 0.0);
+                    size(&mut m, 240.0);
+                }
+                "tab" | "opened, tab" => {
+                    if step != "tab" && index == 7 && !opened {
+                        press_work(&mut m);
+                    }
+                    m.change(Change::Active(false));
+                    m.change(Change::Active(true));
+                }
+                _ => {
+                    m.chat
+                        .fixture_update(|threads, _| threads.events_changed(MAIN));
+                    day(&mut m, 1);
+                }
+            }
+            for _ in 0..3 {
+                m.settle();
+            }
+            let after = m.position();
+            assert!(
+                after.index == before.index && (after.offset.0 - before.offset.0).abs() < 0.5,
+                "row {index}, opened {opened}, {step}: {before:?}, then {after:?}"
+            );
+        }
+    }
+}
+
+/// The conversation from the middle of its run, and the older page with the start of it.
+fn mid_run() -> (Vec<PageEvent>, Vec<PageEvent>) {
+    one_day().into_iter().partition(|e| e.id >= EventId(12))
+}
+
+/// A day's line is kept by the row under it, whose height is its own business. Mutation: keep the
+/// line by the first message under it.
+#[test]
+fn a_place_on_a_day_heading_stays_when_the_activity_row_under_it_changes_height() {
+    let on_the_day = |opened| {
+        let mut m = Mounted::new(0);
+        receive_day(&mut m, None, mid_run().0, None);
+        if opened {
+            open_work(&mut m, 1);
+        }
+        read_into(&mut m, 0, 4.0);
+        let at = m.position();
+        (m, at)
+    };
+    let kept = |m: &mut Mounted, before: ListScrollPosition| {
+        for _ in 0..3 {
+            m.settle();
+        }
+        let after = m.position();
+        assert!(
+            after.index == before.index && (after.offset.0 - before.offset.0).abs() < 0.5,
+            "{before:?}, then {after:?}"
+        );
+    };
+
+    let (mut m, before) = on_the_day(false);
+    press_work(&mut m);
+    m.change(Change::Active(false));
+    m.change(Change::Active(true));
+    kept(&mut m, before);
+
+    let (mut m, before) = on_the_day(true);
+    m.core.set_viewport(Size::new(Points(380.0), Points(240.0)));
+    kept(&mut m, before);
+}
+
+/// An older page can bring the start of an activity row's run, which goes into the top of that row.
+/// Mutation: keep the place by the row.
+#[test]
+fn older_work_going_into_an_activity_row_leaves_what_is_under_it_in_place() {
+    // Under the loading line: on the day's line, then in the activity row. The page also comes
+    // while another tab hides Chat.
+    for (index, inset, opened, hidden) in [
+        (1, 4.0, true, false),
+        (2, 8.0, false, false),
+        (2, 120.0, true, false),
+        (2, 120.0, true, true),
+    ] {
+        let mut m = Mounted::new(0);
+        m.core.set_viewport(Size::new(Points(480.0), Points(480.0)));
+        let (newer, before) = mid_run();
+        receive_day(&mut m, None, newer, Some(12));
+        if opened {
+            open_work(&mut m, 1);
+        }
+        m.scroll(0.0);
+        m.settle();
+        m.press("Older messages");
+        apply_reader_inputs(&mut m);
+        m.change(Change::Publish);
+        read_into(&mut m, index, inset);
+        let at = seen_at(&m, "Done.");
+        if hidden {
+            m.change(Change::Active(false));
+        }
+        receive_day(&mut m, Some(12), before, None);
+        if hidden {
+            m.change(Change::Active(true));
+        }
+        for _ in 0..3 {
+            m.settle();
+        }
+        assert_kept(&m, "Done.", at);
+    }
+}
+
+/// The conversation from the middle of its run, read `inset` into the opened activity row, with the
+/// start of the run asked for.
+fn asked_in_open_work(newer: Vec<PageEvent>, inset: f32) -> Mounted {
+    let mut m = Mounted::new(0);
+    receive_day(&mut m, None, newer, Some(12));
+    open_work(&mut m, 1);
+    m.scroll(0.0);
+    m.settle();
+    m.press("Older messages");
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    read_into(&mut m, 2, inset);
+    m
+}
+
+/// A narrower panel leaves what is far under a tall activity row unmeasured at its width, be it a
+/// message or the next day's line. Mutation: ask for the size of the row a place is held by.
+#[test]
+fn older_work_going_into_a_tall_activity_row_keeps_a_reader_in_a_narrower_panel() {
+    for midnight in [false, true] {
+        let (mut newer, before) = mid_run();
+        if midnight {
+            for event in newer.iter_mut().filter(|e| e.id >= EventId(19)) {
+                event.created_ms = 86_400_000;
+            }
+        }
+        let mut m = asked_in_open_work(newer, 8.0);
+        m.core.set_viewport(Size::new(Points(240.0), Points(120.0)));
+        for _ in 0..3 {
+            m.settle();
+        }
+        let y = m.physical_sample().offset.y.0;
+        m.scroll(y + 6.0);
+        apply_reader_inputs(&mut m);
+        m.settle();
+        let under = m.core.measure(m.word("Done.")).expect("the answer");
+        assert!(
+            under.frame.size.width > m.physical_sample().size.width,
+            "what is under the row still has its size from the wider panel"
+        );
+        let at = seen_at(&m, "Note 12.");
+        receive_day(&mut m, Some(12), before, None);
+        for _ in 0..3 {
+            m.settle();
+        }
+        assert_kept(&m, "Note 12.", at);
+    }
+}
+
+/// A list made again has measured nothing yet, so the row keeps its own place. Mutation: drop the
+/// place when the row isn't measured.
+#[test]
+fn older_work_arriving_while_chat_is_closed_keeps_the_reader_in_the_activity_row() {
+    let (newer, before) = mid_run();
+    let mut m = asked_in_open_work(newer, 120.0);
+    let at = m.position();
+    m.change(Change::Active(false));
+    m.change(Change::Open(false));
+    receive_day(&mut m, Some(12), before, None);
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    for _ in 0..3 {
+        m.settle();
+    }
+    let after = m.position();
+    assert!(
+        after.index == 7 && (after.offset.0 - at.offset.0).abs() < 0.5,
+        "{at:?}, then {after:?}"
+    );
+}

@@ -2238,7 +2238,11 @@ A native reader movement names the committed visit, viewport and row mapping. Ch
 wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
 off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
-the last measured message or end across host changes until it can be measured. While following,
+the last measured message or end across host changes until it can be measured. A place in a
+row that isn't a message is kept in `known_end`, also while the list has no height. A day's or
+loading line is kept by the first other row under it. Any other row, such as an opened activity row,
+is kept by itself, since its height changes when it opens or rewraps. When an older page adds work
+to the top of that activity row, either place moves to the row under it. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps. Latest has a slot of its own below the list that keeps its height while Latest
@@ -5409,9 +5413,10 @@ clamp under the pointer that notch loads one page, and the reader's place is kep
 
 A page of older messages goes in above the reader without moving what they see. A message cut by
 the top of the list holds its own place, by its anchor. When a day's line or the loading line is
-there instead, `List::keep_row` holds the first message under it, as far from the top as it was,
-and only if every row down to it has been measured at this width. That place goes to the list in
-the same commit as the new rows: a list at its very start holds no row by itself. It goes as
+there instead, `List::keep_row` holds the first other row under it, as far from the top as it was,
+and only if every row above that one has been measured at this width. If the page adds work to the
+top of the activity row held, the row under that one is held instead. That place goes to the
+list in the same commit as the new rows: a list at its very start holds no row by itself. It goes as
 `ElementRef::keep_index`, which the `nsh-core` patch adds. Upstream's scrolls to a row are absolute,
 and the backends end a wheel's glide on one, so a notch turned just before the page landed was
 lost. `keep_index` sends the list's own relative scroll, which the glide moves along with. The wheel
