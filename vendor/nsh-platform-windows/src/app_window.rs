@@ -3051,10 +3051,30 @@ mod tests {
         seen.push(("another focused", OTHER, keyboard(), reported()));
         expected.push(("another focused", OTHER, hwnd, vec![]));
 
+        // The app focuses another control of a window whose opener waits:
+        // the window hears that it has the keyboard as the control takes it.
+        focus(FIELD);
+        open();
+        keyboard_to(main);
+        focus(MAIN_BUTTON);
+        close();
+        reported();
+        focus(OTHER);
+        seen.push(("another focused behind", OTHER, keyboard(), reported()));
+        expected.push((
+            "another focused behind",
+            OTHER,
+            hwnd,
+            vec![(OTHER, EventKind::Focus)],
+        ));
+        let held = crate::keyboard::focused_in(surface, WINDOW).map(|v| v.id());
+        let field = crate::text_input::focused(surface).map(|v| v.id());
+
         close_all(surface);
         // SAFETY: the test app host window.
         let _ = unsafe { DestroyWindow(main) };
         assert_eq!(seen, expected);
+        assert_eq!((held, field), (Some(OTHER), None));
     }
 
     /// The keys scroll the scroll view under the pointer in a window of the

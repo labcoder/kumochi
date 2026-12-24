@@ -849,7 +849,7 @@ index af2d434..98c5153 100644
      /// as a browser does, and showing it again brings them back.
      #[test]
 diff --git a/src/app_window.rs b/src/app_window.rs
-index dd30890..66178cf 100644
+index dd30890..9390f82 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
 @@ -1,3 +1,4 @@
@@ -1140,7 +1140,7 @@ index dd30890..66178cf 100644
          }
          assert!(
              close_posted(first),
-@@ -2756,6 +2873,190 @@ mod tests {
+@@ -2756,6 +2873,210 @@ mod tests {
          assert_eq!(parent, window, "the dialog is in the window's tree");
      }
  
@@ -1322,16 +1322,36 @@ index dd30890..66178cf 100644
 +        seen.push(("another focused", OTHER, keyboard(), reported()));
 +        expected.push(("another focused", OTHER, hwnd, vec![]));
 +
++        // The app focuses another control of a window whose opener waits:
++        // the window hears that it has the keyboard as the control takes it.
++        focus(FIELD);
++        open();
++        keyboard_to(main);
++        focus(MAIN_BUTTON);
++        close();
++        reported();
++        focus(OTHER);
++        seen.push(("another focused behind", OTHER, keyboard(), reported()));
++        expected.push((
++            "another focused behind",
++            OTHER,
++            hwnd,
++            vec![(OTHER, EventKind::Focus)],
++        ));
++        let held = crate::keyboard::focused_in(surface, WINDOW).map(|v| v.id());
++        let field = crate::text_input::focused(surface).map(|v| v.id());
++
 +        close_all(surface);
 +        // SAFETY: the test app host window.
 +        let _ = unsafe { DestroyWindow(main) };
 +        assert_eq!(seen, expected);
++        assert_eq!((held, field), (Some(OTHER), None));
 +    }
 +
      /// The keys scroll the scroll view under the pointer in a window of the
      /// app's own, whose tree a pick from the surface's root does not reach.
      #[test]
-@@ -3090,4 +3391,270 @@ mod tests {
+@@ -3090,4 +3411,270 @@ mod tests {
          // SAFETY: destroying the test app host window.
          let _ = unsafe { DestroyWindow(app.hwnd()) };
      }
@@ -3773,11 +3793,11 @@ index e57039c..6b12a5a 100644
          return false;
      }
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index ae0306f..0b4b465 100644
+index ae0306f..34de1ea 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: sensitive inputs; a new focus is known before its window gets the keyboard (docs/development/shell-nsh.md).
  //! Keyboard focus for custom views, and the hardware key events they hear.
  //!
  //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -3938,7 +3958,22 @@ index ae0306f..0b4b465 100644
      {
          return;
      }
-@@ -375,6 +435,55 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+@@ -358,13 +418,7 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+     {
+         crate::text_input::blur(&field);
+     }
+-    clear(surface, window);
+-    take_keyboard(surface, view);
+-    surface
+-        .keyboard
+-        .focus
+-        .borrow_mut()
+-        .insert(window, view.clone());
++    hold(surface, window, view, None);
+     crate::input::set_state(surface, view, nsh_core::tailwind::state::FOCUSED, true);
+     surface.event(view.id(), EventKind::Focus, EventPayload::None);
+     // Focused stops report it to assistive technologies, as fields do.
+@@ -375,6 +429,62 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
      view.changed();
  }
  
@@ -3969,14 +4004,7 @@ index ae0306f..0b4b465 100644
 +    {
 +        crate::text_input::blur(&field);
 +    }
-+    clear(surface, window);
-+    take_keyboard(surface, view);
-+    surface
-+        .keyboard
-+        .focus
-+        .borrow_mut()
-+        .insert(window, view.clone());
-+    surface.keyboard.link.borrow_mut().insert(window, node);
++    hold(surface, window, view, Some(node));
 +    surface.control(|c| c.set_states(node, nsh_core::tailwind::state::FOCUSED));
 +    surface.event(node, EventKind::Focus, EventPayload::None);
 +    crate::access::link_focus_changed(surface, view, node);
@@ -3991,10 +4019,24 @@ index ae0306f..0b4b465 100644
 +    true
 +}
 +
++/// Makes `view`, or link `link` of its text, the focus of `window`, then
++/// gives that window the keyboard. In this order: the window hears that it
++/// has the keyboard at once, and would give the focus back to a closed
++/// modal's opener if it held none ([`crate::navigation::window_activated`]).
++fn hold(surface: &Surface, window: NodeId, view: &NshView, link: Option<NodeId>) {
++    clear(surface, window);
++    let keyboard = &surface.keyboard;
++    keyboard.focus.borrow_mut().insert(window, view.clone());
++    if let Some(node) = link {
++        keyboard.link.borrow_mut().insert(window, node);
++    }
++    take_keyboard(surface, view);
++}
++
  /// Gives the window showing `view` the keyboard focus, so the next
  /// `WM_KEY*` message comes to it rather than to a child a page took it
  /// from.
-@@ -401,8 +510,7 @@ pub(crate) fn blur(surface: &Surface, view: &NshView) {
+@@ -401,8 +511,7 @@ pub(crate) fn blur(surface: &Surface, view: &NshView) {
          .get(&window)
          .is_some_and(|held| held == view);
      if holds {
@@ -4004,7 +4046,7 @@ index ae0306f..0b4b465 100644
      }
  }
  
-@@ -422,9 +530,8 @@ pub(crate) fn blur_within(surface: &Surface, ancestor: &NshView) {
+@@ -422,9 +531,8 @@ pub(crate) fn blur_within(surface: &Surface, ancestor: &NshView) {
              .map(|(window, view)| (*window, view.clone()))
              .collect()
      };
@@ -4016,7 +4058,7 @@ index ae0306f..0b4b465 100644
      }
  }
  
-@@ -436,11 +543,18 @@ pub(crate) fn forget(surface: &Surface, view: &NshView) {
+@@ -436,11 +544,18 @@ pub(crate) fn forget(surface: &Surface, view: &NshView) {
          .focus
          .borrow_mut()
          .retain(|_, focused| &*focused != view && !within(focused, view));
@@ -4035,7 +4077,7 @@ index ae0306f..0b4b465 100644
  }
  
  /// Whether `view` is `ancestor` or inside it.
-@@ -458,16 +572,26 @@ fn within(view: &NshView, ancestor: &NshView) -> bool {
+@@ -458,16 +573,26 @@ fn within(view: &NshView, ancestor: &NshView) -> bool {
  /// Reports the blur of `view`: its `focus:` state goes off and a `Blur`
  /// event follows.
  fn blur_view(surface: &Surface, view: &NshView) {
@@ -4065,7 +4107,7 @@ index ae0306f..0b4b465 100644
      }
  }
  
-@@ -485,7 +609,28 @@ fn key_name(event: &KeyEvent) -> SharedString {
+@@ -485,7 +610,28 @@ fn key_name(event: &KeyEvent) -> SharedString {
      {
          return SharedString::new_static(name);
      }
@@ -4095,7 +4137,7 @@ index ae0306f..0b4b465 100644
          0x03 => Some("Cancel"),
          0x08 => Some("Backspace"),
          0x09 => Some("Tab"),
-@@ -544,17 +689,6 @@ fn key_name(event: &KeyEvent) -> SharedString {
+@@ -544,17 +690,6 @@ fn key_name(event: &KeyEvent) -> SharedString {
          0xB7 => Some("LaunchApplication2"),
          0xFA => Some("MediaPlay"),
          _ => None,
@@ -4113,7 +4155,7 @@ index ae0306f..0b4b465 100644
      }
  }
  
-@@ -607,26 +741,45 @@ fn alt_graph(event: &KeyEvent) -> bool {
+@@ -607,26 +742,45 @@ fn alt_graph(event: &KeyEvent) -> bool {
  /// read without being stored: the layout's pending dead key, ligatures and
  /// Alt+numpad entry are left as `TranslateMessage` left them.
  fn translated(event: &KeyEvent, state: &[u8; 256]) -> Option<char> {
@@ -4173,7 +4215,7 @@ index ae0306f..0b4b465 100644
  /// The keyboard state as the message found it: what the character is with
  /// every modifier and lock the user holds (AltGr's `@`, Shift's `A`).
  fn actual_state() -> [u8; 256] {
-@@ -925,15 +1078,29 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -925,15 +1079,29 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
      captured
  }
  
@@ -4208,7 +4250,7 @@ index ae0306f..0b4b465 100644
  }
  
  /// Return or Space press the focused control
-@@ -942,6 +1109,8 @@ pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
+@@ -942,6 +1110,8 @@ pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
  /// passed on them. True when handled.
  pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
      use nsh_core::keymap::{Key, Modifiers};
@@ -4217,7 +4259,7 @@ index ae0306f..0b4b465 100644
      let key = match event.vk {
          0x0D => Key::Enter,
          0x20 => Key::Char(' '),
-@@ -958,13 +1127,19 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
+@@ -958,13 +1128,19 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
      if !event.down || !nsh_core::input::presses_focused_control(key, held) {
          return false;
      }
@@ -4241,7 +4283,7 @@ index ae0306f..0b4b465 100644
      }
      true
  }
-@@ -983,7 +1158,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
+@@ -983,7 +1159,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
      if let Some(view) = focused_in(surface, surface.input_root().id()) {
          return crate::input::show_context_menu(surface, &view);
      }
@@ -4250,7 +4292,7 @@ index ae0306f..0b4b465 100644
          return false;
      };
      if !crate::input::show_context_menu(surface, &field) {
-@@ -1070,19 +1245,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
+@@ -1070,19 +1246,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
      surface.event(view.id(), EventKind::KeyUp, EventPayload::Key(key));
  }
  
@@ -4284,7 +4326,7 @@ index ae0306f..0b4b465 100644
      let sys = msg.message == WM_SYSKEYDOWN;
      if !sys && msg.message != WM_KEYDOWN {
          return false;
-@@ -1885,4 +2065,200 @@ mod tests {
+@@ -1885,4 +2066,200 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
