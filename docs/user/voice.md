@@ -87,7 +87,8 @@ or can't start speaking quickly enough. The row says why:
 | **Can't run on this graphics card** | Its files are still here, but this card can't run it. **Remove** deletes them |
 
 **Remove** stops the voice, even in the middle of an answer, and deletes its files. A cancelled first
-download also leaves files that **Remove** deletes. Juniper stays installed.
+download also leaves files that **Remove** deletes. Juniper stays installed. Removing **Talking back**
+also stops this voice, because Kumo speaks English only while Talking back is installed.
 
 LFM3-Audio's license limits commercial use by larger companies. Read it under **Settings → About →
 Licenses and notices**.
