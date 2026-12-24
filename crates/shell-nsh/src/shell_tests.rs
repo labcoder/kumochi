@@ -4364,6 +4364,121 @@ fn a_stopped_link_arms_only_retry_and_quit() {
     assert_eq!(owed(&mut shell), ["retry", "reconnecting", "withdraw"]);
 }
 
+/// The user's own shortcut stays armed through a loss. While the link tries again it starts
+/// nothing; once it failed, a double tap and a hold each show its line and send nothing, then or
+/// after the brain is back. A quit lets go of it. Mutations: drop the shortcut with the pair; arm
+/// the default; drop the unheard hold; answer it before the link failed; keep it through a quit.
+#[test]
+fn a_saved_shortcut_shows_a_failed_links_line_and_sends_nothing() {
+    let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+    let now = Instant::now();
+    let (link, heard) = recording();
+    let (mut shell, _) = placed(link, now);
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    let saved = |generation| {
+        let mut settings = settings_at(generation, DockPosition::TopCenter);
+        let LinkEvent::Settings { view, .. } = &mut settings else {
+            unreachable!()
+        };
+        view.shortcut = ShortcutView::Custom(chord);
+        settings
+    };
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(saved(1));
+    let mut at = now;
+    let mut presses = |shell: &mut Shell, line: Option<Text>| {
+        let route = shell.shortcut.route;
+        assert_eq!(route.target, ShortcutTarget::Custom(chord));
+        let checked = ShortcutEvent::Checked(route.serial, Listener::Ready);
+        shell.native(NativeEvent::Shortcut(checked), at);
+        let lease = ShortcutLease {
+            serial: route.serial,
+            epoch: 9,
+        };
+        for effect in [KeyEffect::CheckedOpen(lease), KeyEffect::HoldUnheard] {
+            at += Duration::from_secs(60);
+            shell.native(NativeEvent::Tick, at);
+            owed(shell);
+            shell.native(NativeEvent::Keys { stamp: 1, effect }, at);
+            let opened = owed(shell).contains(&"peek Some(Open)".to_owned());
+            assert_eq!(opened, line.is_some(), "{effect:?}");
+            if let Some(line) = line {
+                assert_eq!(shell.copy.status_word(), line, "{effect:?}");
+            }
+            assert!(shell.panel().is_none(), "{effect:?} opened nothing");
+        }
+    };
+    controls(&heard);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    presses(&mut shell, None);
+    shell.apply(failed());
+    presses(&mut shell, Some(Text::Failed));
+
+    shell.apply(LinkEvent::Connected(session(2)));
+    shell.apply(saved(2));
+    assert_eq!(shell.shortcut.route.target, ShortcutTarget::Custom(chord));
+    assert_eq!(controls(&heard), [], "nothing was kept to send");
+
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(failed());
+    assert!(shell.ask_quit().is_some());
+    assert_eq!(shell.shortcut.route.target, ShortcutTarget::Off);
+}
+
+/// A stopped shell under the user's own shortcut, its lease from before the brain comes back.
+fn stopped_under_a_shortcut(now: Instant) -> (Shell, ShortcutLease) {
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(failed());
+    let serial = shell.shortcut.route.serial;
+    let checked = ShortcutEvent::Checked(serial, Listener::Ready);
+    shell.native(NativeEvent::Shortcut(checked), now);
+    (shell, ShortcutLease { serial, epoch: 9 })
+}
+
+/// A press from before the brain came back opens nothing on the new pair, before its settings name
+/// the shortcut or after. Mutation: let the lost pair's shortcut start something.
+#[test]
+fn a_press_from_a_lost_pair_opens_nothing_on_the_next() {
+    let now = Instant::now();
+    let (mut shell, lease) = stopped_under_a_shortcut(now);
+    let _ratchet = crate::platform::shortcut::tests::Ratchet::at(lease.serial, lease.epoch);
+    crate::platform::shortcut::CLOSED_THROUGH.store(0, std::sync::atomic::Ordering::SeqCst);
+    assert!(lease.current(), "the keys still hold it");
+    shell.apply(LinkEvent::Connected(session(2)));
+    let open = KeyEffect::CheckedOpen(lease);
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_none(), "before the pair's settings");
+    shell.apply(settings_at(2, DockPosition::TopCenter));
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_none(), "after them");
+}
+
+/// The system's quit lets go of a stopped shell's shortcut as it begins, and a press already queued
+/// then shows nothing. Mutations: close it only for the tray's quit; show the line while quitting.
+#[test]
+fn a_begun_quit_closes_a_stopped_shells_shortcut() {
+    let now = Instant::now();
+    let (mut shell, lease) = stopped_under_a_shortcut(now);
+    let later = now + Duration::from_secs(60);
+    shell.native(NativeEvent::Tick, later);
+    owed(&mut shell);
+    assert!(shell.link.begin_quit(), "as `Quit::begin` does first");
+    let (proved, _proof) = async_channel::bounded(1);
+    shell.native(NativeEvent::QuitBegun(proved), later);
+    assert_eq!(shell.shortcut.route.target, ShortcutTarget::Off);
+    owed(&mut shell);
+    for effect in [KeyEffect::CheckedOpen(lease), KeyEffect::HoldUnheard] {
+        shell.native(NativeEvent::Keys { stamp: 1, effect }, later);
+        assert!(owed(&mut shell).is_empty(), "{effect:?}");
+    }
+    press(&mut shell, Press::Hold(GestureId(3)), later);
+    assert_eq!(owed(&mut shell), ["talk escape GestureId(3)"]);
+}
+
 /// A stop after the dock's placement already failed can't place it for Retry, so the shell
 /// quits as before. Mutation: place it for Retry anyway, which waits on nothing.
 #[test]
