@@ -1683,7 +1683,8 @@ The adapter delivers in pump order and defers an alert during a nested native pl
 On Windows, before raising it, the UI thread checks the opening read back as shown, the pump's live
 witness, and whether the link is quitting or restarting after an erase. Closing, replacing the
 peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued status.
-This does not cancel speech Windows already accepted.
+This does not cancel speech Windows already accepted, but an alert UI Automation still holds names
+nothing from then on.
 An announcement is polite where the platform has a polite level for a window without focus.
 There is no live region on the status sentence, where it would speak the title unasked. Chat
 takes focus as it opens, so Narrator reads its composer, whose accessible name is its placeholder.
