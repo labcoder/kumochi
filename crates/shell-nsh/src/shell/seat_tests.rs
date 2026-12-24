@@ -406,6 +406,56 @@ fn a_pull_off_his_seat_gives_it_back_or_ends_it_before_the_pull_is_told() {
     assert_eq!(rig.windows.watches.get(), 0);
 }
 
+/// The pose that has him at rest waits for its frame. Mutations: serve it with whatever is asked
+/// meanwhile; let a press take him before a dock that opened meanwhile has ended the seat; hold back
+/// a dock with no pose waiting, or a moving pose.
+#[test]
+fn what_is_asked_while_his_still_pose_waits_for_its_frame_waits_behind_it() {
+    let landed = || {
+        let mut rig = Rig::new();
+        let (watch, perched) = rig.seated();
+        (rig.windows, Seat::new(rig.desk), watch, perched)
+    };
+    let pose = |seat: &Seat<Fake>, still, body, revision| {
+        let framed = Cell::new(0);
+        let pose = Pose {
+            sheet: sheet(),
+            scale: 1.0,
+            body,
+            seat: Some(revision),
+            still,
+            told: async_channel::unbounded().0,
+        };
+        seat.pose(pose, || framed.set(framed.get() + 1));
+        framed.get()
+    };
+
+    let (windows, seat, watch, perched) = landed();
+    let revision = perched.revision;
+    assert_eq!(pose(&seat, false, body(480.0), revision), 0);
+    assert_eq!(windows.own.take().len(), 1, "moved at once");
+    assert_eq!(pose(&seat, true, perched.body, revision), 1);
+    seat.ask(Ask::Shown(watch));
+    windows.notices.tell(watch, HostChange::Moved);
+    seat.settle();
+    assert_eq!((windows.own.take(), windows.grip.get()), (vec![], None));
+    seat.framed();
+    assert_eq!(windows.grip.get(), Some((HOST, perched)));
+    assert!(seat.lift(7, revision));
+
+    let (windows, seat, _, perched) = landed();
+    pose(&seat, true, perched.body, perched.revision);
+    seat.ask(Ask::Dock([true, false]));
+    assert!(!seat.lift(7, perched.revision), "the dock opened first");
+    seat.framed();
+    assert_eq!((windows.watches.get(), windows.grip.get()), (0, None));
+
+    let (windows, seat, _, perched) = landed();
+    seat.ask(Ask::Dock([true, false]));
+    assert_eq!(windows.watches.get(), 0, "at once");
+    assert!(!seat.lift(7, perched.revision));
+}
+
 /// Mutations: let a press take him as he settles; leave the grip on him in the hand, hidden, on the
 /// way home, or once a pull ended before the view moved him; count him raised, or the grip gone, when that failed; grip him as he sat before; keep a seat whose window the grip has under its host's.
 #[test]

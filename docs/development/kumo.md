@@ -303,8 +303,9 @@ sequenceDiagram
   whole drag to the panel that was pressed, so while he is pulled off his seat it stays, clear, and
   goes as the pull ends. NativeShell runs the view's poses inside a transaction of its own, and the
   system hears of no order made there until it ends. So the pose that has him at rest on his seat,
-  which brings the handle up, is served in the main queue's next turn (`Dock::after_frame`), and the
-  dock's word with it, to keep their order. While Kumochi is hidden there is no handle and nothing is ordered, and he
+  which brings the handle up, is served in the main queue's next turn (`Dock::after_frame`).
+  Whatever is asked of the seat meanwhile waits behind it, and no press takes him. While Kumochi is
+  hidden there is no handle and nothing is ordered, and he
   keeps his seat; the host's watch tells as it is shown again, and he is put there. shortcut: macOS
   tests a press by whole points (seen on 26.5), so on a display of two pixels to a point up to one
   pixel along his outline can go to him or to the app.

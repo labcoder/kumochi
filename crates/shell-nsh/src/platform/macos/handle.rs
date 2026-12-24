@@ -264,7 +264,7 @@ mod tests {
     /// The view's poses come inside the frame that shows them, where no order can be confirmed. The
     /// one that has him at rest on his seat brings the handle up, and he couldn't be picked up when
     /// that one was served there. Mutations: serve it at once; hold the moving ones back too; serve
-    /// it with the dock's word in the same frame.
+    /// it with what is asked in the same frame.
     #[test]
     fn the_pose_that_has_him_at_rest_on_his_seat_is_served_after_its_frame() {
         let body = sat(300.0).body;
@@ -285,6 +285,7 @@ mod tests {
         assert_eq!(WAITING.take().len(), 0);
         let served = posed(true);
         seat::dock(None);
+        seat::still();
         assert_eq!(served.try_recv(), Err(TryRecvError::Empty));
         for serve in WAITING.take() {
             serve();
