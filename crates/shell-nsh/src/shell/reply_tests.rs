@@ -305,7 +305,7 @@ fn a_reply_leaves_for_good_once_chat_opens() {
 
 /// A hold that began in Chat, or went there while Kumo was thinking, keeps its reply off the peek
 /// once Chat closes; the next hold on the bare peek shows its own. Mutations: watch for Chat only
-/// from the first word; never forget it.
+/// from the first word; never forget it; start a hold over with Chat open.
 #[test]
 fn a_reply_stays_off_the_peek_when_chat_showed_during_its_hold() {
     for began in [true, false] {
@@ -326,6 +326,9 @@ fn a_reply_stays_off_the_peek_when_chat_showed_during_its_hold() {
         shell.apply_hold([Step::TurnBegan], now);
         let _ = at(&mut shell, now);
         assert!(!shell.hold.covered, "a new hold starts over");
+        let _ = open_chat(&mut shell, now);
+        shell.apply_hold([Step::TurnBegan], now);
+        assert!(shell.hold.covered, "from its start, before the next event");
     }
 }
 

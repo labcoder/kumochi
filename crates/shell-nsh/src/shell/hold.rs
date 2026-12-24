@@ -1371,7 +1371,7 @@ impl Shell {
                 Step::TurnBegan => {
                     self.hold.failed = None;
                     self.hold.answered = None;
-                    self.hold.covered = false;
+                    self.hold.covered = self.peek.as_ref().is_some_and(|peek| peek.shows().0);
                     self.wake_stage();
                 }
                 Step::TurnEnded(answered) => {
