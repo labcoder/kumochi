@@ -5794,3 +5794,52 @@ fn a_refused_read_wakes_the_pump_at_its_retry() {
         "at the retry deadline, not now: {at:?}"
     );
 }
+
+/// A live hold says on the peek's second line, over two lines, why its screen isn't in it: from its
+/// start for a model that can't see, and once the brain says so for the rest. It goes when the
+/// answer starts. Mutations: drop the brain's word; keep a reason to one line.
+#[test]
+fn a_live_hold_says_on_the_peek_why_its_screen_was_left_out() {
+    let second = |shell: &mut Shell| {
+        (shell.owed.drain(..))
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::PeekCopy(copy)) => Some((copy.second, copy.notice)),
+                _ => None,
+            })
+            .next_back()
+    };
+    let now = Instant::now();
+    let (mut shell, _stage, _heard) = screen_ready(now);
+    batch(
+        &mut shell,
+        [LinkEvent::ScreenHolds {
+            generation: 1,
+            state: ScreenHolds::Off(ScreenOff::ModelCantSee),
+        }],
+    );
+    esc_held(&mut shell);
+    warm(&mut shell, G1, now);
+    recognize(&mut shell, G1, Some(ReleasePointer(ORIGIN)), now);
+    shell.native(NativeEvent::Tick, now);
+    let model = "Screen not included: screen sharing isn't available with this model";
+    assert_eq!(second(&mut shell), Some((model.into(), true)));
+
+    for (class, why) in [
+        (ScreenClass::Changed, "the display changed"),
+        (ScreenClass::TooLarge, "the screenshot was too large"),
+    ] {
+        let (mut shell, _heard, _, _) = marks_released(now);
+        esc_held(&mut shell);
+        shell.apply(LinkEvent::HoldScreen {
+            generation: 1,
+            gesture: G1,
+            outcome: HeldScreen::NotIncluded(class),
+        });
+        let line = format!("Screen not included: {why}");
+        assert_eq!(second(&mut shell), Some((line, true)), "{class:?}");
+        run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+        let (after, notice) = second(&mut shell).expect("the line goes");
+        assert!(!after.starts_with("Screen not included"), "{after}");
+        assert!(!notice);
+    }
+}

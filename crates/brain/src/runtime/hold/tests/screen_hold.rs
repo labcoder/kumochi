@@ -2252,3 +2252,70 @@ async fn a_new_connections_first_offer_is_the_defaults() {
     );
     brain.close().await;
 }
+
+/// A hold the shell sends as voice, since its model can't see, is stored with that reason while the
+/// setting is on, on this computer or in the cloud, and as a plain turn once it's off, even if it
+/// went off during the hold. Mutations: keep the reason to a hold that began with the screen; store
+/// it with the setting off; leave it on a hold whose setting went off.
+#[tokio::test]
+async fn a_hold_whose_model_cant_see_is_stored_with_why_while_the_setting_is_on() {
+    use crate::connections::local::{endpoint::LoopbackEndpoint, named};
+    use kumochi_protocol::message::{Effort, HeldScreen, LocalModelId, PageEventKind};
+
+    let local = (
+        LoopbackEndpoint::for_tests("127.0.0.1:1"),
+        LocalModelId::new("m").unwrap(),
+    );
+    let on_this_computer = ModelChoice {
+        model: named(local.0, &local.1).slug,
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let cant_see = PageEventKind::HeldTurn {
+        screen: HeldScreen::NotIncluded(ScreenClass::ModelCantSee),
+    };
+    for (index, (choice, [starts, ends], kind)) in [
+        (on_this_computer.clone(), [true, true], cant_see.clone()),
+        (chatgpt("gpt-6-luna"), [true, true], cant_see),
+        (
+            on_this_computer.clone(),
+            [false, false],
+            PageEventKind::User,
+        ),
+        (on_this_computer, [true, false], PageEventKind::User),
+        (chatgpt("gpt-6-sol"), [true, true], PageEventKind::User),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let scratch = Scratch::new("hold-model-cant-see");
+        let (mut brain, _rig, _keep) = desk(&scratch).await;
+        brain.set_local_server(Some(local.clone())).unwrap();
+        set(&mut brain, SettingsOp::SetShowScreen(starts));
+        let (out, _output) = mpsc::channel(64);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready_notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+        recording(&mut brain);
+        brain.holds.debt = None;
+        let hold = brain.holds.pending.as_mut().unwrap();
+        let mut snapshot = hold.snapshot.take().unwrap();
+        snapshot.defaults.choice = Some(choice);
+        (hold.audio, hold.ask) = (None, None);
+        brain.hold_prepared(KEY, Ok(snapshot), &mut link).unwrap();
+        if starts && !ends {
+            set(&mut brain, SettingsOp::SetShowScreen(false));
+            brain.show_screen_off(Some(&mut link)).unwrap();
+        }
+        let words = Event::Decoded(KEY, SttResult::Text("words".into()));
+        brain.hold_event(words, &mut link).unwrap();
+        assert!(brain.holds.pending.is_none(), "case {index}");
+        brain.close().await;
+        let store = crate::store::Store::open(&scratch.db()).unwrap();
+        let (rows, _) = store.pages().events_page(ThreadId(2), None, 10).unwrap();
+        let kinds: Vec<_> = rows.into_iter().map(|row| row.kind).collect();
+        assert_eq!(kinds, [kind], "case {index}");
+    }
+}

@@ -30,7 +30,8 @@ pub(crate) struct PeekCopy {
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
     pub second: String,
-    pub drawing_notice: bool,
+    /// The second line is a sentence that takes two lines.
+    pub notice: bool,
     /// The glance row's word says voice is on, so it gets its dot.
     pub dot: bool,
     pub model: String,
@@ -384,13 +385,14 @@ impl<'a> Key<'a> {
         }
     }
 
-    pub(super) fn glance_line(self, drawing: Option<Text>, marks: Option<Text>) -> Self {
-        let line = drawing.or(marks);
+    /// Puts `notice` on the second line, over two lines and without the hint, or else `line`.
+    pub(super) fn glance_line(self, notice: Option<Text>, line: Option<Text>) -> Self {
+        let line = notice.or(line);
         if line.is_none() || self.destructive || self.second == Some(Text::PeekTaskRunning) {
             return self;
         }
         Self {
-            hint: if drawing.is_some() { None } else { self.hint },
+            hint: if notice.is_some() { None } else { self.hint },
             second: line,
             model: Cow::Borrowed(""),
             ..self
@@ -499,12 +501,20 @@ impl<'a> Key<'a> {
                     None if local => words.with_model(Text::PeekLocalAnswering, &self.model),
                     None => self.second.map_or_else(String::new, |word| words.get(word)),
                 },
-                drawing_notice: matches!(
+                notice: matches!(
                     self.second,
                     Some(
                         Text::DrawingReplacementFailed
                             | Text::DrawingNotReturned
                             | Text::SavedDrawingRejected
+                            | Text::ScreenNotIncludedModel
+                            | Text::ScreenNotIncludedNotReady
+                            | Text::ScreenNotIncludedNothingThere
+                            | Text::ScreenNotIncludedCantShare
+                            | Text::ScreenNotIncludedUnreadable
+                            | Text::ScreenNotIncludedPictureTooLarge
+                            | Text::ScreenNotIncludedTurnedOff
+                            | Text::ShowScreenChanged
                     )
                 ),
                 dot: self.second == Some(Text::PeekVoiceConfigured),

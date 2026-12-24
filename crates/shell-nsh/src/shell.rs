@@ -525,6 +525,7 @@ impl Shell {
             self.owed.push(Owed::Next(Next::Heard(level)));
         }
         let stops = self.chat.hold_stops();
+        let held = self.chat.runs().hold_screen_text();
         let local = self.chat.runs().answering_locally().map(str::to_owned);
         let key = copy::Key::project(
             view.facts.mood(now),
@@ -540,7 +541,7 @@ impl Shell {
         )
         .answered_by(local.as_deref())
         .answer(self.hold.answered.as_ref())
-        .glance_line(self.peek_drawing_notice(), self.answer_line())
+        .glance_line(held.or(self.peek_drawing_notice()), self.answer_line())
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref())
         .on(self.peek.as_ref());

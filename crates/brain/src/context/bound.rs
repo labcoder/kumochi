@@ -8,6 +8,9 @@ const ITEM_OVERHEAD: usize = 64;
 /// The body's own fields: model, effort, flags and the item list's brackets.
 const BODY_OVERHEAD: usize = 512;
 
+/// Room for the line saying why a turn's screen isn't there, which is added once the request is built.
+pub(super) const SCREEN_LINE: usize = 192;
+
 /// `text` as a JSON string.
 pub(super) fn escaped(text: &str) -> usize {
     serde_json::to_string(text).map_or(text.len().saturating_mul(6), |json| json.len())

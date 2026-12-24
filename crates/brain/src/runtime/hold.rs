@@ -933,25 +933,22 @@ impl Brain {
         // Armed for the offer's model; release and hand-over refuse any other too (defence in depth).
         let other_model = matches!(hold.screen, ScreenPart::Armed)
             && !hold.matches_screen_recipient(choice.as_ref());
-        if !matches!(hold.screen, ScreenPart::None) {
-            let gate = self.display_gate(
-                choice
-                    .as_ref()
-                    .map(|choice| (choice.connection, &choice.model)),
-            );
-            match gate.for_hold() {
-                Ok(_) if other_model => {
-                    self.holds.close_screen_as(Some(ScreenClass::NotReady));
-                }
-                Ok(_) => {}
-                // Switched off by the user, so the hold goes on as voice with no line.
-                Err(ScreenOff::TurnedOff) => self.holds.close_screen_as(None),
-                Err(ScreenOff::ModelCantSee) => {
-                    self.holds.close_screen_as(Some(ScreenClass::ModelCantSee));
-                }
-                Err(ScreenOff::NotReady | ScreenOff::Unsupported) => {
-                    self.holds.close_screen_as(Some(ScreenClass::NotReady));
-                }
+        let gate = self.display_gate(
+            choice
+                .as_ref()
+                .map(|choice| (choice.connection, &choice.model)),
+        );
+        // A hold that began as voice has no part to close, so only a model that can't see leaves it one.
+        match gate.for_hold() {
+            Ok(_) if other_model => {
+                self.holds.close_screen_as(Some(ScreenClass::NotReady));
+            }
+            Ok(_) => {}
+            // Switched off by the user, so the hold goes on as voice with no line.
+            Err(ScreenOff::TurnedOff) => self.holds.close_screen_as(None),
+            Err(ScreenOff::ModelCantSee) => self.holds.model_cant_see(),
+            Err(ScreenOff::NotReady | ScreenOff::Unsupported) => {
+                self.holds.close_screen_as(Some(ScreenClass::NotReady));
             }
         }
         self.hold_voice_changed(link)

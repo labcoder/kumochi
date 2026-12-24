@@ -892,15 +892,23 @@ fn actions(
             glyph::picture(theme().muted_foreground)
         }),
         Some(HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent) | None => {
-            return copy;
+            return match screen.and_then(Text::held_screen) {
+                Some(why) => beside(copy).child(sentence(strings.get(why))),
+                None => copy,
+            };
         }
     };
+    beside(copy).child(picture_mark(strings.with_app(note), glyph, current))
+}
+
+/// Copy's row, for what became of the message's picture.
+fn beside(copy: View) -> View {
     view()
+        .max_w(relative(1.0))
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .child(copy)
-        .child(picture_mark(strings.with_app(note), glyph, current))
 }
 
 /// A screenshot's mark: a monitor on its stand.

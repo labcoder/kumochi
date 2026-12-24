@@ -13,7 +13,7 @@ use kumochi_protocol::message::{
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::NoScreen;
+use super::{Kind, NoScreen};
 use crate::context::{Screen, ScreenClass};
 use crate::coordinator::{CaptureKey, HoldKey};
 use crate::runtime::screen_gate::{Consent, picture_gate};
@@ -32,8 +32,9 @@ const EXCLUSION_LEASE: Duration = Duration::from_secs(3);
 /// earlier than the recognition.
 pub(super) const LATEST_START: Duration = EXCLUSION_LEASE.saturating_sub(MAX_TTL);
 
-/// `None` is a voice hold. A screen hold starts at `Armed` and then `Capturing` from its release;
-/// its run takes what it ends with, and every other closer leaves `Closed` or `Discarded`.
+/// `None` is a voice hold, until its own model turns out not to see. A screen hold starts at `Armed`
+/// and then `Capturing` from its release; its run takes what it ends with, and every other closer
+/// leaves `Closed` or `Discarded`.
 pub(super) enum ScreenPart {
     None,
     /// A screen hold before its release: nothing captured, no lease and no ticket.
@@ -391,6 +392,16 @@ impl super::Holds {
                 tracing::info!(closed = ?class, "hold screen part closed");
             }
             hold.screen = class.map_or(ScreenPart::Discarded, ScreenPart::Closed);
+        }
+    }
+
+    /// The pending hold's own model can't be sent images: its turn says so, even when the shell knew
+    /// and sent a voice hold. From here it follows the show-screen setting as a screen hold does.
+    pub(super) fn model_cant_see(&mut self) {
+        self.close_screen_as(Some(ScreenClass::ModelCantSee));
+        if let Some(hold) = &mut self.pending {
+            hold.kind = Kind::Screen;
+            hold.screen = ScreenPart::Closed(ScreenClass::ModelCantSee);
         }
     }
 

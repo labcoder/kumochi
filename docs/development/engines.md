@@ -1013,6 +1013,8 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
   turn came before such a change stores none after it. The read of the history stops at a run
   boundary past the request's size and says when it did, since what it counted can be more than what
   the request would carry.
+- A turn that had a screen, or a reason for none, keeps 192 bytes free (`SCREEN_LINE`) for the line
+  that says why no picture is there, which is added once the request is filled.
 - A message that doesn't fit alone fails the run as `LocalTooLong` with nothing sent. A later round
   that no longer fits, because of the run's own calls, ends as `LocalIncomplete`.
 

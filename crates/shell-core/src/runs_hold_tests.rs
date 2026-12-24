@@ -1708,3 +1708,37 @@ fn a_gesture_s_cancel_leaves_another_hold_and_its_debt() {
     assert_eq!(runs.take_hold_cancel_of(GestureId(2)), cancel(2));
     assert_eq!(runs.take_hold_cancel(), None);
 }
+
+/// A hold on a model that can't be sent images says so from its start, though it's voice only,
+/// while the user's setting is on; every other voice hold has no line. Mutations: leave the line
+/// empty; show one for every refusal.
+#[test]
+fn a_hold_on_a_model_that_cant_see_says_so_from_its_start() {
+    use kumochi_protocol::message::{ModelName, ScreenHolds, ScreenOff};
+    let luna = ModelName::new("GPT-6 Luna").expect("valid");
+    for (stored, text) in [
+        (
+            ScreenHolds::Off(ScreenOff::ModelCantSee),
+            Some(Text::ScreenNotIncludedModel),
+        ),
+        (ScreenHolds::TypedOff(ScreenOff::ModelCantSee), None),
+        (ScreenHolds::Off(ScreenOff::TurnedOff), None),
+        (ScreenHolds::Off(ScreenOff::NotReady), None),
+        (ScreenHolds::Off(ScreenOff::Unsupported), None),
+    ] {
+        let mut runs = ready();
+        runs.set_screen_holds(stored.clone());
+        assert_eq!(
+            runs.begin_screen_hold(GestureId(1), 1, on_luna(&luna), seen(&runs)),
+            Ok(ControlToBrain::VoiceHoldRecognized {
+                gesture: GestureId(1),
+                thread: Some(ThreadId(1)),
+                selection: 1,
+            }),
+            "{stored:?}"
+        );
+        assert_eq!(runs.hold_screen_text(), text, "{stored:?}");
+        assert!(state(&mut runs, 1, 1, 1, Phase::Answering).visible);
+        assert_eq!(runs.hold_screen_text(), None, "it goes with the hold");
+    }
+}

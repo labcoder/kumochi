@@ -1045,6 +1045,23 @@ fn a_hold_whose_model_is_out_is_answered_by_the_local_one() {
     }
 }
 
+/// A hold whose turn already says why its screen isn't there moves with a line that doesn't say so
+/// again. Mutation: tell the line of any screen the hold had.
+#[test]
+fn a_moved_hold_says_once_that_its_screen_was_left_out() {
+    use kumochi_protocol::message::ScreenClass;
+
+    for class in [ScreenClass::ModelCantSee, ScreenClass::NotReady] {
+        let mut core = core();
+        let reason = ErrorKey::AnthropicKeyRejected;
+        core.handle(out(KEY, reason)).expect("never stale");
+        spoken(&mut core, Some(Screen::PictureNotIncluded(class)));
+        let effects = core.handle(spoken_build(&core)).expect("current");
+        let moved = moves(FallbackReason::KeyRefused);
+        assert!(effects.ends_with(&moved[1..]), "{class:?}: {effects:?}");
+    }
+}
+
 /// A task's message moves as one in Kumo's chat does, typed or spoken, in a new task or one there
 /// already, and what changed is told of that task, even once its run has ended. A hold in a task starts
 /// with its model out too. Mutations: keep any of the three to Kumo's chat; tell of Kumo's chat.

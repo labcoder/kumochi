@@ -2089,9 +2089,10 @@ pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips foll
 pointer) and is hidden from screen readers, since the name already says it; like Copy it's a Tab stop only under the message cursor. A message with an image the user attached
 (`Image`) has a picture mark there instead, built the same way, whose note is "An image you attached may
 have been sent with this message. Kumochi does not save the image in chat history." The shell never
-decodes that image, so the row doesn't show it. A turn whose picture wasn't
-included, was withdrawn, never went (`Unsent`) or wasn't sent yet when history was read has none;
-a later read adds it only if a send may have written the picture.
+decodes that image, so the row doesn't show it. A turn whose picture wasn't included or was withdrawn
+has the reason there instead, in `Text::held_screen`'s words as plain text, on every such message. One
+whose picture never went (`Unsent`) or wasn't sent yet when history was read has neither; a later
+read adds the mark only if a send may have written the picture.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
@@ -3785,7 +3786,10 @@ gesture or a typed send's turn, whose release the watch was told of. The pump te
 
 While the answer on screen lost its marks to a changed screen (`Presenter::marks_skipped`), the
 peek's second line says "Marks skipped: your screen changed" in the glance's place, though never
-over a failure's line, Esc's Stop or Clear, or a hold's warning.
+over a failure's line, Esc's Stop or Clear, or a hold's warning. A live hold whose screen was left out
+says why there first (`Runs::hold_screen_text`), over two lines as a drawing notice does, until its
+answer starts: from the hold's start for a model that can't be sent images, else once the release is
+refused or the brain's `HoldScreen` says so.
 
 A lost session forgets the watched hold. A drop or a run's name redraws nothing, and the pump's
 settle only schedules the watchdog already armed. Each step's marks appear as it commits; they

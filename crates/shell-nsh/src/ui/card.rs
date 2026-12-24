@@ -261,7 +261,7 @@ fn model(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
 
 /// The glance row, or the button in its place: the recovery link or Esc's control.
 fn glance_height(copy: Memo<PeekCopy>) -> f32 {
-    if copy.with(|c| c.drawing_notice) {
+    if copy.with(|c| c.notice) {
         2.0 * length(Size::LeadingCaption, 16.0)
     } else {
         ACTION_HEIGHT
@@ -288,7 +288,7 @@ fn glance_row(
         .text_size(|| px(theme().number(Size::TextCaption.token()).unwrap_or(12.0)))
         .line_height(|| px(theme().number(Size::LeadingCaption.token()).unwrap_or(16.0)))
         .style_with(move |s| {
-            if copy.with(|c| c.drawing_notice) {
+            if copy.with(|c| c.notice) {
                 s.whitespace_normal().text_color(theme().muted_foreground)
             } else if copy.with(|c| c.action.is_some()) {
                 s.truncate().text_color(theme().primary).underline()
@@ -314,7 +314,7 @@ fn glance_row(
         .children([
             voice(copy, second)
                 .style_with(move |s| {
-                    if copy.with(|c| c.drawing_notice) {
+                    if copy.with(|c| c.notice) {
                         s.w_full()
                     } else {
                         s
