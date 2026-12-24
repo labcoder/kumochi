@@ -8,7 +8,6 @@ use crate::{BrainError, config::Config, runtime::Brain};
 use crate::engines::claude_code::lane::{Host, Lane};
 use crate::{runtime::claude, speech, voice};
 
-const GPU_VOICE_ENABLED: bool = false;
 /// Whether the voice for Spanish, French and Brazilian Portuguese can be installed and used.
 const SUPERTONIC_ENABLED: bool = false;
 
@@ -146,8 +145,7 @@ fn start_voice(
     }
     let fetcher = Arc::new(voice::download::Online(models.clone()));
     let (gpu_reports, gpu_heard) = Reports::new();
-    let gpu_voice = GPU_VOICE_ENABLED && windows_x64;
-    let fits = gpu_voice && voice::gpu::fits(crate::platform::installed_memory());
+    let fits = windows_x64 && voice::gpu::fits(crate::platform::installed_memory());
     let gpu = fits.then(|| {
         voice::gpu::Gpu::start(
             exe.to_path_buf(),
@@ -163,7 +161,7 @@ fn start_voice(
         [stt_heard, tts_heard, gpu_heard, supertonic_heard],
         fetcher,
     );
-    if gpu_voice {
+    if windows_x64 {
         brain.find_card_voice();
     }
 }

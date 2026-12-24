@@ -6,7 +6,7 @@ Voice is optional. A user installs each part separately, and each runs locally i
 |---|---|---|---|
 | Speech input | Parakeet TDT 0.6B v3, int8, run through sherpa-onnx | 670 MB | CC-BY-4.0 |
 | Spoken replies | Phonon 31M (Q8) with the Juniper voice, run through `ptts` | 65 MB | Apache-2.0 |
-| Spoken replies on the GPU (dormant) | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
+| Spoken replies on the GPU | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
 | Spoken replies in Spanish, French and Brazilian Portuguese (dormant) | Supertonic 3, int8, run through sherpa-onnx | 145 MB | BigScience Open RAIL-M |
 
 Sizes are decimal megabytes of the exact bytes installed.
@@ -625,10 +625,8 @@ stateDiagram-v2
 The brain sends `ControlToShell::Voice` with the CPU parts' `PartState` once per connection, after
 `Account` and before `Scenes`, and again on each change. Reports that came while no shell was
 connected are applied first, so the view is current. Settings → Voice shows each part's state
-and routes explicit Install or Retry requests to this installer. The GPU part stays behind the
-disabled `GPU_VOICE_ENABLED` switch, so the view leaves it out and Settings has no row for it. With
-the switch on, `VoiceView.gpu` carries the part's state and two separate conditions: `setup`, Windows
-x64 with a card of at least 2 GiB plus 256 MiB, and `files`, whether anything of it is on disk. So a
+and routes explicit Install or Retry requests to this installer. `VoiceView.gpu` carries
+the GPU part's state and two separate conditions: `setup`, Windows x64 with a card of at least 2 GiB plus 256 MiB, and `files`, whether anything of it is on disk. So a
 card since taken out, or a cancelled first install, leaves files to remove but no download the computer
 can't use. It is empty when neither holds.
 
@@ -814,10 +812,9 @@ graph. Keep test artifacts in a separate target directory.
 ## The GPU voice worker
 
 LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared supervisor (see
-[processes.md](processes.md)). Spoken replies still use Phonon by default. With the dormant
-switch enabled on Windows x64, the installer can load the separately installed GPU part while
-replies continue on the CPU. The speech pump chooses at a reply's first Speak: GPU only if its
-install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
+[processes.md](processes.md)). Spoken replies use Phonon until the user installs this
+part, which Settings offers on Windows x64. The installer loads it while replies continue on the CPU.
+The speech pump chooses at a reply's first Speak: GPU only if its install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
 even if the GPU becomes ready between sentences, with one exception: if the GPU voice fails before
 any of the reply's audio was forwarded, the pump speaks that segment again on the CPU and stays
 there for the reply.
