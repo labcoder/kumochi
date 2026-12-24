@@ -2873,6 +2873,210 @@ mod tests {
         assert_eq!(parent, window, "the dialog is in the window's tree");
     }
 
+    /// The app removes a dialog in the main window's turn, whichever window
+    /// the dialog was in. The button or the field it took the focus from gets
+    /// it back once its window is the active one. Until then nothing there
+    /// takes the keyboard or reports the focus, which another window may
+    /// have. A control the app focused meanwhile keeps the focus.
+    #[test]
+    fn a_dialog_the_app_closes_gives_the_focus_back_in_its_own_window() {
+        use nsh_core::{EventKind, EventMask, ModalAnimation, ModalConfig, MountItem, ViewProps};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+        const WINDOW: NodeId = 7;
+        const BUTTON: NodeId = 20;
+        const FIELD: NodeId = 21;
+        const OTHER: NodeId = 22;
+        const MAIN_BUTTON: NodeId = 23;
+        const MAIN_FIELD: NodeId = 24;
+        const DIALOG: NodeId = 30;
+        let app = crate::app::AppView::new(None, Default::default()).unwrap();
+        let surface = app.surface();
+        let main = app.hwnd();
+        let hwnd = open_test_window(surface, WINDOW, None);
+        surface.record_events();
+        let apply = |items: Vec<MountItem>| {
+            let mut m = surface.mounter.borrow_mut();
+            for item in &items {
+                m.apply(surface, item);
+            }
+            m.end_batch(surface);
+        };
+        apply(vec![MountItem::Frame {
+            id: WINDOW,
+            frame: crate::geom::rect(0.0, 0.0, 400.0, 300.0),
+        }]);
+        for (parent, id, kind, y) in [
+            (WINDOW, BUTTON, ViewKind::View, 0.0),
+            (WINDOW, FIELD, ViewKind::Input, 50.0),
+            (WINDOW, OTHER, ViewKind::View, 100.0),
+            (ROOT_ID, MAIN_BUTTON, ViewKind::View, 0.0),
+            (ROOT_ID, MAIN_FIELD, ViewKind::Input, 50.0),
+        ] {
+            let props = ViewProps {
+                focusable: Some(true),
+                ..Default::default()
+            };
+            let mut events = EventMask::default();
+            events.set(EventKind::Focus, true);
+            events.set(EventKind::Blur, true);
+            apply(vec![
+                MountItem::Create { id, kind },
+                MountItem::Events { id, events },
+                MountItem::ViewProps {
+                    id,
+                    props: Box::new(props),
+                },
+                MountItem::Insert {
+                    parent,
+                    child: id,
+                    before: None,
+                },
+                MountItem::Frame {
+                    id,
+                    frame: crate::geom::rect(0.0, y, 200.0, 40.0),
+                },
+            ]);
+        }
+        let focus = |id| {
+            let view = surface.view(id).unwrap();
+            if view.kind() == ViewKind::Input {
+                crate::text_input::focus(&view);
+            } else {
+                assert!(crate::keyboard::focus_control(surface, &view));
+            }
+        };
+        let open = || {
+            apply(vec![
+                MountItem::Create {
+                    id: DIALOG,
+                    kind: ViewKind::Modal,
+                },
+                MountItem::ModalConfig {
+                    id: DIALOG,
+                    config: ModalConfig {
+                        window: WINDOW,
+                        animation: ModalAnimation::None,
+                        ..Default::default()
+                    },
+                },
+                MountItem::Insert {
+                    parent: WINDOW,
+                    child: DIALOG,
+                    before: None,
+                },
+            ]);
+        };
+        let close = || {
+            apply(vec![
+                MountItem::Remove { id: DIALOG },
+                MountItem::Delete { id: DIALOG },
+            ]);
+        };
+        // SAFETY: the test app's own windows, on their thread.
+        let keyboard_to = |hwnd| drop(unsafe { SetFocus(Some(hwnd)) });
+        // SAFETY: a plain query of this thread's focus.
+        let keyboard = || unsafe { GetFocus() };
+        // The views that reported taking or losing the focus since the last
+        // call.
+        let reported = || -> Vec<_> {
+            let events = surface.take_events().into_iter();
+            events
+                .filter(|(_, kind, _)| matches!(kind, EventKind::Focus | EventKind::Blur))
+                .map(|(id, kind, _)| (id, kind))
+                .collect()
+        };
+
+        let mut seen = Vec::new();
+        let mut expected = Vec::new();
+        for (opener, sibling) in [(BUTTON, MAIN_FIELD), (FIELD, MAIN_BUTTON)] {
+            // Closed in the active window.
+            focus(opener);
+            open();
+            keyboard_to(hwnd);
+            reported();
+            close();
+            seen.push(("closed in front", opener, keyboard(), reported()));
+            expected.push((
+                "closed in front",
+                opener,
+                hwnd,
+                vec![(opener, EventKind::Focus)],
+            ));
+
+            // Closed behind the main window, where a control took the focus.
+            open();
+            keyboard_to(main);
+            focus(sibling);
+            reported();
+            close();
+            seen.push(("closed behind", opener, keyboard(), reported()));
+            expected.push(("closed behind", opener, main, vec![]));
+            keyboard_to(hwnd);
+            let mut back = reported();
+            back.retain(|(id, _)| *id == opener);
+            seen.push(("its window is back", opener, keyboard(), back));
+            expected.push((
+                "its window is back",
+                opener,
+                hwnd,
+                vec![(opener, EventKind::Focus)],
+            ));
+        }
+
+        // A dialog that took both windows' focus.
+        focus(MAIN_FIELD);
+        focus(BUTTON);
+        open();
+        reported();
+        keyboard_to(hwnd);
+        close();
+        seen.push(("both", BUTTON, keyboard(), reported()));
+        expected.push(("both", BUTTON, hwnd, vec![(BUTTON, EventKind::Focus)]));
+        keyboard_to(main);
+        seen.push(("both", MAIN_FIELD, keyboard(), reported()));
+        expected.push((
+            "both",
+            MAIN_FIELD,
+            main,
+            vec![(MAIN_FIELD, EventKind::Focus)],
+        ));
+
+        // The app focused another control before it closed the dialog.
+        focus(BUTTON);
+        open();
+        keyboard_to(hwnd);
+        focus(OTHER);
+        reported();
+        close();
+        seen.push(("another focused", OTHER, keyboard(), reported()));
+        expected.push(("another focused", OTHER, hwnd, vec![]));
+
+        // The app focuses another control of a window whose opener waits:
+        // the window hears that it has the keyboard as the control takes it.
+        focus(FIELD);
+        open();
+        keyboard_to(main);
+        focus(MAIN_BUTTON);
+        close();
+        reported();
+        focus(OTHER);
+        seen.push(("another focused behind", OTHER, keyboard(), reported()));
+        expected.push((
+            "another focused behind",
+            OTHER,
+            hwnd,
+            vec![(OTHER, EventKind::Focus)],
+        ));
+        let held = crate::keyboard::focused_in(surface, WINDOW).map(|v| v.id());
+        let field = crate::text_input::focused(surface).map(|v| v.id());
+
+        close_all(surface);
+        // SAFETY: the test app host window.
+        let _ = unsafe { DestroyWindow(main) };
+        assert_eq!(seen, expected);
+        assert_eq!((held, field), (Some(OTHER), None));
+    }
+
     /// The keys scroll the scroll view under the pointer in a window of the
     /// app's own, whose tree a pick from the surface's root does not reach.
     #[test]

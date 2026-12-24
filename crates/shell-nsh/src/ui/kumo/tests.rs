@@ -3,7 +3,7 @@
     reason = "these words are copied constants and exact products, so they compare exactly"
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{AppearanceSettings, KumoRate, ReplyMood};
@@ -742,6 +742,23 @@ fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
         (sizes, at.puffs.map(|[.., alpha]| alpha)),
         ([13.0, 11.0, 8.0], [1.0; 3])
     );
+}
+
+/// Mutations: call it empty for his body alone, or for the trail alone.
+#[test]
+fn a_picture_is_empty_once_his_body_and_the_trail_are_both_gone() {
+    let geometry = open(Position::TopCenter, 1.0);
+    let at = place(geometry, None, 1.0, 0.0).expect("an open peek");
+    let home = pull_body(geometry).expect("open");
+    let lifted = |down: f64| {
+        let [x, y] = home.floor;
+        let floor = [x, y + down];
+        at.lifted(Body { floor, ..home }, geometry)
+    };
+    assert!(!at.empty() && !at.vacated().empty(), "the trail stays");
+    assert!(!lifted(12.0).vacated().empty(), "half gone");
+    assert!(!lifted(60.0).empty(), "his body is there");
+    assert!(lifted(60.0).vacated().empty());
 }
 
 #[test]
@@ -1535,6 +1552,13 @@ thread_local! {
         const { RefCell::new(None) };
     /// The words the card is given next, for a test that changes them.
     static COPY: RefCell<Option<async_channel::Receiver<PeekCopy>>> = const { RefCell::new(None) };
+    /// What Kumo is told: Quiet, who holds still, unless a test needs him to move.
+    pub(super) static FACTS: Cell<Facts> = const {
+        Cell::new(Facts {
+            voice: Voice::Off,
+            ..Facts::READY
+        })
+    };
 }
 
 /// The open peek at the top centre with a pull, whose further steps `PULL` hands over.
@@ -1569,12 +1593,9 @@ impl Component for Peek {
             });
         }
         let reveal = Reveal::new(geometry, None);
-        let quiet = signal(Told::only(Facts {
-            voice: Voice::Off,
-            ..Facts::READY
-        }));
+        let told = signal(Told::only(FACTS.get()));
         view().children(on_peek(
-            displayed_facts(quiet, reveal, None),
+            displayed_facts(told, reveal, None),
             geometry,
             None,
             reveal,
