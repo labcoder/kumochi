@@ -1570,13 +1570,17 @@ impl Saving {
         presses
     }
 
-    /// The keyboard focus comes to the control `id`, or leaves it.
-    fn focus(&mut self, id: NodeId, on: bool) {
-        let (states, event) = if on {
-            (state::FOCUSED, EventKind::Focus)
-        } else {
-            (0, EventKind::Blur)
-        };
+    /// The keyboard focus comes to the control `id`.
+    fn focus(&mut self, id: NodeId) {
+        self.focus_event(id, state::FOCUSED, EventKind::Focus);
+    }
+
+    /// It leaves `id` for nothing else on the page.
+    fn blur(&mut self, id: NodeId) {
+        self.focus_event(id, 0, EventKind::Blur);
+    }
+
+    fn focus_event(&mut self, id: NodeId, states: u16, event: EventKind) {
         self.page.core.set_states(id, states);
         self.page
             .core
@@ -2088,7 +2092,7 @@ fn a_focused_local_model_keeps_its_radio() {
     let mut page = Saving::open(Section::Models, 520.0, 1.0);
     show(&mut page, None, &[]);
     let radio = page.named(AccessibilityRole::Radio, "gemma4:12b").0;
-    page.focus(radio, true);
+    page.focus(radio);
     for notes in [&[Text::LocalTextOnly][..], &[Text::LocalRemote], &[]] {
         show(&mut page, None, notes);
         let (same, now) = page.named(AccessibilityRole::Radio, "gemma4:12b");
@@ -2110,12 +2114,12 @@ fn a_focused_local_model_keeps_its_radio() {
         assert_eq!(page.press_local(radio).len(), asks, "{notes:?}");
     }
     show(&mut page, None, &[Text::LocalRemote]);
-    page.focus(radio, false);
+    page.blur(radio);
     let (same, now) = page.named(AccessibilityRole::Radio, "gemma4:12b");
     assert_eq!((same, now.state.disabled), (radio, true));
 
     show(&mut page, Some(0), &[]);
-    page.focus(radio, true);
+    page.focus(radio);
     let best = "Gemma 4 12B · Recommended";
     for suggested in [true, false] {
         page.show(move |s| {
@@ -2155,7 +2159,8 @@ fn privacys_buttons_stay_while_their_rows_say_something_else() {
         })
     };
     let mounted = buttons(&page);
-    let changes: [(fn(&mut Screen), Option<Text>); 4] = [
+    type Shown = fn(&mut Screen);
+    let changes: [(Shown, Option<Text>); 4] = [
         (|s| s.appearance_error.kumo_rate = true, None),
         (
             |s| Arc::make_mut(&mut s.privacy).folder_failed = true,
