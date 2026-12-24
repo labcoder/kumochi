@@ -224,10 +224,17 @@ impl Desktop {
 
     /// Each puff that shows: its centre on the sheet, and its alpha.
     fn puffs(&self) -> Vec<([f64; 2], f32)> {
+        let mut puffs = self.boxes();
+        puffs.retain(|(_, alpha)| *alpha > 0.0);
+        puffs
+    }
+
+    /// The box of each mounted puff, showing or not: its centre on the sheet, and its alpha.
+    fn boxes(&self) -> Vec<([f64; 2], f32)> {
         self.layers
             .iter()
             // A puff's unit is one point to a body unit; Kumo's own is many.
-            .filter(|(_, words)| words[34].to_bits() == 1.0_f32.to_bits() && words[43] > 0.0)
+            .filter(|(_, words)| words[34].to_bits() == 1.0_f32.to_bits())
             .map(|(layer, words)| {
                 // Each frame is placed in its parent's.
                 let mut at = BOX_POINTS.map(|side| side / 2.0);
@@ -515,6 +522,24 @@ fn puffs_follow_him_on_a_sheet_over_his_display() {
     assert_eq!(held.desktop.open("kumo-puffs"), 1, "still in the hand");
     assert!(!held.desktop.core.wants_frame(), "nothing left to step");
     assert!(PLACED.with_borrow(Vec::is_empty), "moved once");
+}
+
+/// The renderer moves a box a frame or two before it shades it anew. Mutation: send the box of a puff
+/// that is gone to the sheet's corner.
+#[test]
+fn the_box_of_a_puff_that_ends_stays_where_the_puff_was() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.sheet_shown();
+    held.carry(300);
+    for frame in 0..30 {
+        let boxes = held.desktop.boxes();
+        assert_eq!(boxes.len(), 3);
+        for ([x, y], _) in boxes {
+            assert!(x > 100.0 && y > 100.0, "at {x}, {y} after {frame} frames");
+        }
+        held.desktop.run(1);
+    }
+    assert_eq!(held.desktop.puffs(), [], "all ended");
 }
 
 /// A slow hand leaves a puff or two at a time, and he blinks meanwhile. Mutation: send the empty

@@ -420,13 +420,14 @@ fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> V
         Some(place)
     });
     let refused = signal(false);
+    let last = Cell::new(Vec2::default());
     view()
         .absolute()
         .style_with(move |style| {
             let [width, height] = BOX_POINTS;
-            let centre = puff
-                .get()
-                .map_or_else(Vec2::default, |puff| puff.cloud.centre);
+            // The box moves a frame or two before it is shaded, so one that ends stays put.
+            let centre = puff.get().map_or(last.get(), |puff| puff.cloud.centre);
+            last.set(centre);
             style
                 .left(px(centre.x - width / 2.0))
                 .top(px(centre.y - height / 2.0))

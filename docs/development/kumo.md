@@ -469,9 +469,10 @@ line. It owns the travel that earns them and their expiry, and nothing of the dr
 draws them behind a pulled Kumo (`ui/kumo/puffs.rs`), with the pull's switch off.
 
 - **Its owner** calls `accept` with where the pulled body shows, `end` when the pull ends, however
-  it ends, and `sample` on each frame while `has_puffs`. Lengths are logical points in one space
-  that stays put for the whole pull, such as the desktop's, so a window that moves with Kumo can't
-  be that space. `bounds` is the area a puff may start in.
+  it ends, and `sample` on each frame while `has_puffs`. A puff keeps its slot in what `sample`
+  gives for life, because the box that draws a slot moves a frame or two before it is shaded.
+  Lengths are logical points in one space that stays put for the whole pull, such as the desktop's,
+  so a window that moves with Kumo can't be that space. `bounds` is the area a puff may start in.
 - **Earning.** A puff takes 25 points of travel and at least 52 ms since the last one. A step under
   0.55 points is jitter, and a pause of 120 ms starts the travel again. A puff starts behind him,
   clear of his face, and isn't made within 9 points of the bounds' sides or 8 of their top or
