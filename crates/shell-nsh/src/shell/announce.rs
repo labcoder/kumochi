@@ -5,12 +5,14 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Weak};
 
-use kumochi_protocol::message::RunId;
+use kumochi_protocol::message::{GestureId, RunId};
 use kumochi_shell_core::strings::Text;
 
-use super::{DockGeometry, copy};
+use super::{DockGeometry, Shell, copy};
+use crate::words::with_catalog;
 
-/// The status, never the task or connection detail, or a hold's reply. The weak witness is revoked
+/// The status, never the task or connection detail, with why a live hold's screen was left out; or
+/// a hold's reply. The weak witness is revoked
 /// as soon as the pump stops serving this opening or reply, including on quit before native
 /// teardown catches up.
 #[derive(Clone)]
@@ -114,6 +116,16 @@ pub(super) enum PeekVoice {
     Quit,
 }
 
+impl Shell {
+    /// Why the live hold's screen was left out, once its keys are up: said sooner, its open
+    /// microphone could take the words down as the person's own.
+    pub(super) fn reason_to_say(&self) -> Option<(GestureId, Text)> {
+        let pending = self.hold.state.pending.as_ref()?;
+        let released = pending.released().map(|_| pending.token().gesture());
+        (self.chat.runs().hold_screen_reason()).filter(|(hold, _)| released == Some(*hold))
+    }
+}
+
 impl PeekVoice {
     pub(super) fn placed(&mut self, geometry: Option<&DockGeometry>) {
         if matches!(self, Self::Quit) {
@@ -150,6 +162,33 @@ impl PeekVoice {
         };
         spoken.hears(event).then(|| Announcement {
             text: key.status(),
+            opening: Some(*opening),
+            live: Arc::downgrade(live),
+        })
+    }
+
+    /// Adds `reason`, why a hold's screen was left out, to what the open peek says, the first time it
+    /// shows it for that hold; `heard` is the last hold it did so for.
+    pub(super) fn with_reason(
+        &self,
+        said: Option<Announcement>,
+        key: &copy::Key<'_>,
+        reason: Option<(GestureId, Text)>,
+        heard: &mut Option<GestureId>,
+    ) -> Option<Announcement> {
+        let Self::Open { opening, live, .. } = self else {
+            return said;
+        };
+        let fresh = reason.filter(|&(hold, why)| key.shows(why) && *heard != Some(hold));
+        let Some((hold, why)) = fresh else {
+            return said;
+        };
+        *heard = Some(hold);
+        Some(Announcement {
+            text: with_catalog(|words| {
+                let why = words.get(why);
+                said.map_or_else(|| why.clone(), |said| words.peek_pair(&said.text, &why))
+            }),
             opening: Some(*opening),
             live: Arc::downgrade(live),
         })

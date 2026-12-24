@@ -266,6 +266,11 @@ impl Runs {
         })
     }
 
+    /// [`Self::hold_screen_text`] and the hold it's of.
+    pub fn hold_screen_reason(&self) -> Option<(GestureId, Text)> {
+        Some((self.hold?.gesture, self.hold_screen_text()?))
+    }
+
     /// The current hold's line about the screen; it goes when the hold does.
     pub fn hold_screen_line(&self) -> Option<ScreenLine> {
         self.hold.and_then(|hold| hold.screen)
@@ -354,7 +359,8 @@ impl Runs {
     /// Starts a hold that shows the model the screen once it's released, while the standing
     /// notice is `On`; else a voice-only one. The notice is [`Self::screen_notice`]'s, read here
     /// for `target`, and `offer` is the one its first input was seen under: without one it's
-    /// voice only. Nothing of the screen is taken now, and the hold has no line of its own yet.
+    /// voice only. Nothing of the screen is taken now, and the hold has no line of its own yet,
+    /// unless the model can't be sent images.
     pub fn begin_screen_hold(
         &mut self,
         gesture: GestureId,
@@ -390,9 +396,15 @@ impl Runs {
         offer: Option<NoticeRevision>,
         working: Option<WorkingTask>,
     ) -> Result<ControlToBrain, Refused> {
+        let notice = self.screen_notice(target);
         let on = self.screen_offer.accepts(offer, self.screen_holds())
-            && matches!(self.screen_notice(target), ScreenNotice::On(_));
+            && matches!(notice, ScreenNotice::On(_));
+        // The other refusals can pass before the words go, so only this one is known now.
+        let screen = notice
+            .refusal()
+            .filter(|_| matches!(notice, ScreenNotice::ModelCantSee(_)));
         let hold = self.admit_hold(gesture, working)?;
+        hold.screen = screen;
         hold.at_release = on;
         hold.release_due = on;
         hold.offer = offer.filter(|_| on);

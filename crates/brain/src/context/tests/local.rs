@@ -1002,3 +1002,44 @@ fn a_local_round_is_stored_only_as_its_calls_answered_in_order() {
         }
     }
 }
+
+/// A hold that says why its screen isn't there still fits once that line is added, however near the
+/// limit its history comes, and a turn with no screen gives up no room. Mutations: keep no room for
+/// the line; keep it for every turn.
+#[test]
+fn a_hold_without_its_screen_leaves_room_to_say_so() {
+    use crate::context::{Attached, Screen, ScreenClass, bound::request_bytes};
+
+    let mut world = world("ctx-local-screen-line");
+    let (task, _) = world.run(None, "first ask", Some(&"older words ".repeat(40)));
+    on_local(&mut world, task);
+    let (_, current) = local_run(&mut world, task, "what is this?", None);
+    let run = local_snapshot(task);
+    let whole = built(&world, &run, (task, current), BOUND).expect("built");
+    let size = request_bytes(&whole.request);
+    let kept = built(&world, &run, (task, current), size).expect("built");
+    assert_eq!(kept.request.input, whole.request.input, "it fits exactly");
+    world
+        .store
+        .conn_for_tests()
+        .execute(
+            "UPDATE runs SET screen = 'model_cant_see' WHERE id = ?1",
+            [i64::try_from(current.0).expect("small")],
+        )
+        .expect("marked");
+    for bound in (size..size + 300).step_by(10) {
+        for class in [
+            ScreenClass::NotReady,
+            ScreenClass::TooLarge,
+            ScreenClass::Changed,
+            ScreenClass::ModelCantSee,
+        ] {
+            let mut made = built(&world, &run, (task, current), bound).expect("built");
+            made.request
+                .add_screen(&Screen::PictureNotIncluded(class), false, Attached::Hold)
+                .expect("the line");
+            let sent = request_bytes(&made.request);
+            assert!(sent <= bound, "{class:?}: {sent} over {bound}");
+        }
+    }
+}

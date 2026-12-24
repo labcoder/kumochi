@@ -202,6 +202,15 @@ impl Shell {
         self.saved_drawing_notice = SavedDrawingNotice::Unseen;
     }
 
+    /// The peek's two-line notice: why the live hold's screen was left out, else a drawing's.
+    pub(super) fn peek_notice(&self) -> Option<Text> {
+        let held = self.chat.runs().hold_screen_text();
+        // shortcut: this one is too long for the card even at 100% text, and nothing sends it now.
+        // Give it shorter words here if a worker ever does.
+        held.filter(|why| *why != Text::ScreenNotIncludedUnreadable)
+            .or_else(|| self.peek_drawing_notice())
+    }
+
     pub(super) fn peek_drawing_notice(&self) -> Option<Text> {
         if !self.chat.runs().maintenance_connection() {
             return self.drawing_notice(self.chat.peek_thread());

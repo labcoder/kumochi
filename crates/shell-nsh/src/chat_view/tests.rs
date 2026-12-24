@@ -7022,3 +7022,85 @@ fn older_work_arriving_while_chat_is_closed_keeps_the_reader_in_the_activity_row
         "{at:?}, then {after:?}"
     );
 }
+
+/// Under each message meant to carry the screen that didn't, held or typed, sent or failed, its
+/// reason in plain text a screen reader finds, and nothing under one with nothing to explain.
+/// Mutations: leave the reason out; hide it from a screen reader.
+#[test]
+fn a_message_without_its_screenshot_says_why_under_it() {
+    use HeldScreen::{NotIncluded, Withdrawn};
+    use kumochi_protocol::message::RepeatHow;
+
+    const WHY: &str = "Screen not included: ";
+    for (screen, why) in [
+        (
+            NotIncluded(ScreenClass::ModelCantSee),
+            "screen sharing isn't available with this model",
+        ),
+        (
+            NotIncluded(ScreenClass::NotReady),
+            "the screen wasn't ready",
+        ),
+        (
+            NotIncluded(ScreenClass::NothingThere),
+            "nothing under the pointer",
+        ),
+        (
+            NotIncluded(ScreenClass::CantShare),
+            "that window can't be shared",
+        ),
+        (
+            NotIncluded(ScreenClass::Unreadable),
+            "something is drawn over the window under your pointer, so I couldn't tell which one you meant",
+        ),
+        (
+            NotIncluded(ScreenClass::TooLarge),
+            "the screenshot was too large",
+        ),
+        (
+            NotIncluded(ScreenClass::Changed),
+            "it changed while the screenshot was being taken",
+        ),
+        (Withdrawn, "you turned screen sharing off"),
+    ] {
+        for kind in [
+            PageEventKind::HeldTurn { screen },
+            PageEventKind::FailedHeldTurn { screen },
+            not_sent(Some(screen)),
+            PageEventKind::Repeated {
+                how: RepeatHow::AskAgain,
+                failure: None,
+                screen: Some(screen),
+            },
+        ] {
+            let m = stored(&[(kind, MINE)]);
+            let line = m.word(WHY);
+            assert_eq!(m.text[&line].text.as_str(), format!("{WHY}{why}"));
+            assert!(
+                (m.above(line).iter())
+                    .all(|node| m.props.get(node).is_none_or(|p| !p.accessibility.hidden)),
+                "{screen:?}: a screen reader finds it"
+            );
+            let top = |node| -> f32 {
+                (m.above(node).into_iter())
+                    .filter_map(|id| m.core.measure(id))
+                    .map(|place| place.frame.origin.y.0)
+                    .sum()
+            };
+            assert!(top(line) > top(m.word(MINE)), "{screen:?}: under the words");
+        }
+    }
+    for kind in [
+        PageEventKind::User,
+        PageEventKind::HeldTurn {
+            screen: HeldScreen::Screen,
+        },
+        PageEventKind::HeldTurn {
+            screen: HeldScreen::Image,
+        },
+        not_sent(Some(HeldScreen::Unsent)),
+    ] {
+        let m = stored(&[(kind, MINE)]);
+        assert!(!m.words().iter().any(|word| word.starts_with(WHY)));
+    }
+}

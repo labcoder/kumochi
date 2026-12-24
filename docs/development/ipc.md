@@ -243,8 +243,8 @@ was replaced by `selection` and a physical `pointer`, and its smallest encoding 
 to 8, then back to 9 with the appended `notice` (one byte when none). That was safe because nothing sent it then and the build-id handshake refuses mixed
 binaries.
 
-The appended `HoldScreen { gesture, outcome }` says what a screen hold carried into its turn,
-once: `Attached` for the window's image when a send carrying it settles after attempting a
+The appended `HoldScreen { gesture, outcome }` says what a screen hold, or a voice hold whose model
+can't be sent images, carried into its turn, once: `Attached` for the window's image when a send carrying it settles after attempting a
 write, or, when its
 run's first request starts, `NotIncluded` with one of seven fixed classes, the last of them, `ModelCantSee`, appended for a hold whose
 thread is pinned to a model that can't be sent images. Nothing in it names a window. A history
@@ -1029,7 +1029,7 @@ as a centred caption.
 the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
 `FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
 `without_screen` says a spoken message went on without its screenshot, which the cloud model may or may
-not have had.
+not have had. It is false for a turn that never had one, whose `HeldTurn` already says why.
 A failed turn that fell back reads as `FailedLocal`. NativeShell draws the line under its turn
 ([shell-nsh.md](shell-nsh.md#chat)); the GPUI shell reads it and shows nothing.
 

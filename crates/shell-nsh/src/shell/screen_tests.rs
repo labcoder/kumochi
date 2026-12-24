@@ -5794,3 +5794,207 @@ fn a_refused_read_wakes_the_pump_at_its_retry() {
         "at the retry deadline, not now: {at:?}"
     );
 }
+
+/// A live hold says on the peek's second line, over two lines, why its screen isn't in it: from its
+/// start for a model that can't see, and once the brain says so for the rest. It goes when the
+/// answer starts. Mutations: drop the brain's word; keep a reason to one line.
+#[test]
+fn a_live_hold_says_on_the_peek_why_its_screen_was_left_out() {
+    let second = |shell: &mut Shell| {
+        (shell.owed.drain(..))
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::PeekCopy(copy)) => Some((copy.second, copy.notice)),
+                _ => None,
+            })
+            .next_back()
+    };
+    let now = Instant::now();
+    let (mut shell, _stage, _heard) = screen_ready(now);
+    batch(
+        &mut shell,
+        [LinkEvent::ScreenHolds {
+            generation: 1,
+            state: ScreenHolds::Off(ScreenOff::ModelCantSee),
+        }],
+    );
+    esc_held(&mut shell);
+    warm(&mut shell, G1, now);
+    recognize(&mut shell, G1, Some(ReleasePointer(ORIGIN)), now);
+    shell.native(NativeEvent::Tick, now);
+    let model = "Screen not included: screen sharing isn't available with this model";
+    assert_eq!(second(&mut shell), Some((model.into(), true)));
+
+    for (class, why) in [
+        (ScreenClass::Changed, "the display changed"),
+        (ScreenClass::TooLarge, "the screenshot was too large"),
+    ] {
+        let (mut shell, _heard, _, _) = marks_released(now);
+        esc_held(&mut shell);
+        shell.apply(LinkEvent::HoldScreen {
+            generation: 1,
+            gesture: G1,
+            outcome: HeldScreen::NotIncluded(class),
+        });
+        let line = format!("Screen not included: {why}");
+        assert_eq!(second(&mut shell), Some((line, true)), "{class:?}");
+        run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+        let (after, notice) = second(&mut shell).expect("the line goes");
+        assert!(!after.starts_with("Screen not included"), "{after}");
+        assert!(!notice);
+    }
+}
+
+/// Turning sharing off during a hold whose model can't see says that on the peek, as it does for a
+/// hold that was to carry the screen. Mutation: leave the old reason up.
+#[test]
+fn turning_sharing_off_mid_hold_says_so_on_the_peek() {
+    let now = Instant::now();
+    for blind in [true, false] {
+        let (mut shell, _stage, _heard) = screen_ready(now);
+        let holds = |state| LinkEvent::ScreenHolds {
+            generation: 1,
+            state,
+        };
+        if blind {
+            batch(
+                &mut shell,
+                [holds(ScreenHolds::Off(ScreenOff::ModelCantSee))],
+            );
+        }
+        esc_held(&mut shell);
+        warm(&mut shell, G1, now);
+        recognize(&mut shell, G1, Some(ReleasePointer(ORIGIN)), now);
+        batch(&mut shell, [holds(ScreenHolds::Off(ScreenOff::TurnedOff))]);
+        shell.native(NativeEvent::Tick, now);
+        let (second, _, _) = peek_second(&mut shell).expect("the line changed");
+        let off = "Screen not included: you turned screen sharing off";
+        assert_eq!(second, off, "blind={blind}");
+    }
+}
+
+/// The reason with no room on the peek stays off it. Mutation: show every reason.
+#[test]
+fn a_reason_too_long_for_the_peek_stays_off_it() {
+    let (mut shell, _heard, _, _) = marks_released(Instant::now());
+    esc_held(&mut shell);
+    shell.owed.clear();
+    shell.apply(LinkEvent::HoldScreen {
+        generation: 1,
+        gesture: G1,
+        outcome: HeldScreen::NotIncluded(ScreenClass::Unreadable),
+    });
+    assert_eq!(
+        shell.chat.runs().hold_screen_text(),
+        Some(Text::ScreenNotIncludedUnreadable)
+    );
+    assert_eq!(peek_second(&mut shell), None);
+}
+
+/// A screen reader hears why the live hold's screen was left out once its keys are up, so its
+/// microphone can't take the words down, and once for the hold: with the status when the peek opens
+/// with it, and not again for a second event, a change of reason, another opening or an answer that
+/// has started. A hold that ends with its keys down says nothing. Mutations: never say it; say it
+/// with the keys down; forget which hold was heard; say it in place of the status.
+#[test]
+fn a_live_hold_s_reason_is_announced_once() {
+    let now = Instant::now();
+    let said = |shell: &mut Shell| -> Vec<String> {
+        shell.native(NativeEvent::Tick, now);
+        (shell.owed.drain(..))
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Announce(said)) => Some(said.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    let open = |shell: &mut Shell, opening: u64| {
+        let mut geometry = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 2560, 1440],
+            1.0,
+            Some(kumochi_shell_core::presence::geometry::peek::Visibility::Open),
+        )
+        .expect("the display fits the dock");
+        geometry.peek_opening = std::num::NonZeroU64::new(opening);
+        shell.native(NativeEvent::DockPlaced(Some(geometry)), now);
+    };
+    let left_out = |shell: &mut Shell, class| {
+        shell.apply(LinkEvent::HoldScreen {
+            generation: 1,
+            gesture: G1,
+            outcome: HeldScreen::NotIncluded(class),
+        });
+    };
+    let holds = |state| LinkEvent::ScreenHolds {
+        generation: 1,
+        state,
+    };
+    let changed = "Screen not included: the display changed";
+    let model = "Screen not included: screen sharing isn't available with this model";
+
+    let (mut shell, _heard, _, _) = marks_released(now);
+    esc_held(&mut shell);
+    open(&mut shell, 1);
+    let status = said(&mut shell);
+    assert_eq!(status.len(), 1, "{status:?}");
+    left_out(&mut shell, ScreenClass::Changed);
+    assert_eq!(said(&mut shell), [changed]);
+    left_out(&mut shell, ScreenClass::Changed);
+    assert_eq!(said(&mut shell), Vec::<String>::new(), "a repeat");
+    open(&mut shell, 2);
+    assert_eq!(said(&mut shell), status, "another opening");
+
+    let (mut shell, _heard, _, _) = marks_released(now);
+    esc_held(&mut shell);
+    open(&mut shell, 1);
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    said(&mut shell);
+    left_out(&mut shell, ScreenClass::Changed);
+    assert_eq!(said(&mut shell), Vec::<String>::new(), "the answer started");
+
+    let blind = || {
+        let (mut shell, _stage, heard) = screen_ready(now);
+        batch(
+            &mut shell,
+            [holds(ScreenHolds::Off(ScreenOff::ModelCantSee))],
+        );
+        esc_held(&mut shell);
+        let pointer = Some(ReleasePointer(ORIGIN));
+        let join = listening_at(&mut shell, G1, pointer, now);
+        assert_eq!(
+            shell.chat.runs().hold_screen_text(),
+            Some(Text::ScreenNotIncludedModel)
+        );
+        (shell, heard, join)
+    };
+
+    let (mut shell, _heard, _join) = blind();
+    open(&mut shell, 1);
+    let listening = said(&mut shell);
+    assert_eq!(listening.len(), 1, "{listening:?}");
+    assert!(!listening[0].contains(model), "the microphone is open");
+    release(&mut shell, ACROSS, now);
+    assert_eq!(said(&mut shell), [model]);
+    batch(&mut shell, [holds(ScreenHolds::Off(ScreenOff::TurnedOff))]);
+    assert_eq!(said(&mut shell), Vec::<String>::new(), "a changed reason");
+
+    let (mut shell, _heard, _join) = blind();
+    release(&mut shell, ACROSS, now);
+    assert_eq!(said(&mut shell), Vec::<String>::new(), "no peek to read");
+    open(&mut shell, 1);
+    let opening = said(&mut shell);
+    let [opening] = opening.as_slice() else {
+        panic!("one alert: {opening:?}");
+    };
+    assert!(opening.ends_with(model) && opening.len() > model.len());
+
+    let (mut shell, _heard, join) = blind();
+    open(&mut shell, 1);
+    said(&mut shell);
+    super::tests::cancel(&mut shell, join, now);
+    let cancelled = said(&mut shell);
+    assert!(
+        !cancelled.iter().any(|said| said.contains(model)),
+        "{cancelled:?}"
+    );
+}

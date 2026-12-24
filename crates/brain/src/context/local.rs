@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{ConnectionKind, RunId, ThreadId, ThreadKind};
 
-use super::bound::{fixed_bytes, item_bytes};
+use super::bound::{SCREEN_LINE, fixed_bytes, item_bytes};
 use super::build::{
     DRAWING_REFUSED, NO_DRAWING, append_app, append_drawings, local_instructions, render, runs,
 };
@@ -103,6 +103,9 @@ fn assemble(
     let instructions = local_instructions(run, undrawn);
     let tools = Vec::from_iter(draw);
     let mut total = fixed_bytes(&instructions, &tools);
+    if snapshot.held_screen(current)? {
+        total += SCREEN_LINE;
+    }
     let mut kept: Vec<Vec<InputItem>> = Vec::new();
     let mut reached = BTreeSet::new();
     let segments = runs(snapshot, items, current)?;

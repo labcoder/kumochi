@@ -937,6 +937,14 @@ Working, it reads "Task still running" instead. `Attention::working` says a task
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
+A notice on the second line (why a live hold's screen was left out, or what became of a drawing)
+shares the card's 61 points with the state over it. At the default text size it has two lines. Larger
+text shrinks the two only when they don't both fit, neither below its default size, and cuts neither.
+Known limit: the state leaves room for two lines even when the notice shrinks onto one, so it can be
+smaller than it had to be. One reason stays off the peek, though Chat says it: "something is drawn
+over the window…" (`ScreenNotIncludedUnreadable`) doesn't fit even at the default size, and nothing
+sends it now.
+
 A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
 lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
 at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
@@ -1693,6 +1701,11 @@ failure. A refresh, a change to the task title, model or Retry offer, or the ret
 existing Needs you notice after a completion doesn't speak. That alert carries only the
 localized status, never the task title.
 
+Why a live hold's screen was left out is announced once for that hold, while the peek shows it and
+only once the keys are up, since the hold's open microphone could take the words down as the
+person's own. It follows the status when the peek opens with it. A repeated event, a changed reason or another opening
+doesn't say it again.
+
 A hold's reply that nothing speaks is announced too, whole and once, when it's complete
 (`shell/reply.rs`): the peek's card shows only its newest lines. A reply that was stopped, came
 back empty, failed in a task or broke off is announced as that line. It names no opening, so it's
@@ -2097,9 +2110,10 @@ pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips foll
 pointer) and is hidden from screen readers, since the name already says it; like Copy it's a Tab stop only under the message cursor. A message with an image the user attached
 (`Image`) has a picture mark there instead, built the same way, whose note is "An image you attached may
 have been sent with this message. Kumochi does not save the image in chat history." The shell never
-decodes that image, so the row doesn't show it. A turn whose picture wasn't
-included, was withdrawn, never went (`Unsent`) or wasn't sent yet when history was read has none;
-a later read adds it only if a send may have written the picture.
+decodes that image, so the row doesn't show it. A turn whose picture wasn't included or was withdrawn
+has the reason there instead, in `Text::held_screen`'s words as plain text, on every such message. One
+whose picture never went (`Unsent`) or wasn't sent yet when history was read has neither; a later
+read adds the mark only if a send may have written the picture.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
@@ -3800,7 +3814,10 @@ gesture or a typed send's turn, whose release the watch was told of. The pump te
 
 While the answer on screen lost its marks to a changed screen (`Presenter::marks_skipped`), the
 peek's second line says "Marks skipped: your screen changed" in the glance's place, though never
-over a failure's line, Esc's Stop or Clear, or a hold's warning.
+over a failure's line, Esc's Stop or Clear, or a hold's warning. A live hold whose screen was left out
+says why there first (`Runs::hold_screen_text`), over two lines as a drawing notice does, until its
+answer starts: from the hold's start for a model that can't be sent images, else once the release is
+refused or the brain's `HoldScreen` says so.
 
 A lost session forgets the watched hold. A drop or a run's name redraws nothing, and the pump's
 settle only schedules the watchdog already armed. Each step's marks appear as it commits; they
@@ -5426,11 +5443,13 @@ frame that drew it. Shader views on their own visual (OSC-1683) build on this.
 
 A fill shader in a see-through window of the app's own, such as Kumo's cloud in the dock, can
 present its frames to a DirectComposition visual of its own (`shader/host.rs`). It does so once
-it has stayed put for 500 ms (`SETTLED`) and shown two new frames there: hosting makes a swap chain
-and a move ends it, so a fill that only pauses is drawn all the way. The window composes the visual where the
-view is, as it would a web view, and a frame where only the shader changed draws nothing of the
-window: no Direct2D pass, `EndDraw` or `Present1`. The window's pass decides, from what it
-already knows: the fill draws nothing else (no content, children, border or overflow), its
+it has kept drawing new frames in one place for 500 ms (`SETTLED`). A gap of 100 ms or more
+between two frames starts the count again (`PAUSED`). Hosting makes a swap chain and a move
+ends it, so a fill that only pauses on its way is drawn all the way, and so is one that rests and
+changes for a moment now and then, as Kumo does on the open peek when he blinks or a pull begins.
+The window composes the visual where the view is, as it would a web view, and a frame where only
+the shader changed draws nothing of the window: no Direct2D pass, `EndDraw` or `Present1`. The
+window's pass decides, from what it already knows: the fill draws nothing else (no content, children, border or overflow), its
 frames have the placement's pixels, the clips around it are rectangles and it isn't turned,
 no view reads what is behind it, and its frames are shared with the window's device. The main
 window never hosts. A frame that finds it moved, resized or no longer eligible sends its frames

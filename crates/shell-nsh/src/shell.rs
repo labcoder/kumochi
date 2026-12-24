@@ -540,7 +540,7 @@ impl Shell {
         )
         .answered_by(local.as_deref())
         .answer(self.hold.answered.as_ref())
-        .glance_line(self.peek_drawing_notice(), self.answer_line())
+        .glance_line(self.peek_notice(), self.answer_line())
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref())
         .on(self.peek.as_ref());
@@ -565,12 +565,12 @@ impl Shell {
             _ => None,
         };
         let spoken = self.voice.observe(&key, event);
-        if let Some(lines) = key.changed(&mut self.copy) {
-            self.owed.push(Owed::Next(Next::PeekCopy(lines)));
-        }
-        if let Some(spoken) = spoken {
-            self.owed.push(Owed::Next(Next::Announce(spoken)));
-        }
+        let reason = self.reason_to_say();
+        let spoken = (self.voice).with_reason(spoken, &key, reason, &mut self.hold.reasoned);
+        let lines = key.changed(&mut self.copy).map(Next::PeekCopy);
+        let spoken = spoken.map(Next::Announce);
+        self.owed
+            .extend(lines.into_iter().chain(spoken).map(Owed::Next));
     }
 
     /// The request for the UI thread, with its deadline; a placement, which can make the dock's

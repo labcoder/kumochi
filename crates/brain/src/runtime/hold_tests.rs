@@ -1164,13 +1164,17 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
 
 /// A task committed to a model that can see, under a default that can't: the hold reads and runs
 /// the task's exact choice, but the offer, arm and release still follow the default, so today the
-/// screen hold goes on as voice with no capture and no picture line.
+/// screen hold goes on as voice with no capture, and says the screen wasn't ready.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one refused screen hold through the running brain"
+)]
 async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_choice_as_voice() {
     use crate::context::InputItem;
     use crate::runtime::hold::tests::{screen_hold, set};
     use kumochi_protocol::message::{
-        AudioSession, CaptureFailure, ScreenHolds, ScreenOff, SettingsOp,
+        AudioSession, CaptureFailure, HeldScreen, ScreenClass, ScreenHolds, ScreenOff, SettingsOp,
     };
 
     let scratch = Scratch::new("hold-exact-seeing-recipient");
@@ -1225,6 +1229,13 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
         release.send(()).unwrap();
         let (run, phase) = shell.state().await;
         assert_eq!(phase, Phase::Thinking);
+        assert_eq!(
+            shell.control().await,
+            Some(ControlToShell::HoldScreen {
+                gesture: G,
+                outcome: HeldScreen::NotIncluded(ScreenClass::NotReady),
+            })
+        );
         assert!(matches!(shell.data().await, DataToShell::Models { .. }));
         assert_eq!(
             shell.data().await,

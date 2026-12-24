@@ -469,9 +469,10 @@ line. It owns the travel that earns them and their expiry, and nothing of the dr
 draws them behind a pulled Kumo (`ui/kumo/puffs.rs`).
 
 - **Its owner** calls `accept` with where the pulled body shows, `end` when the pull ends, however
-  it ends, and `sample` on each frame while `has_puffs`. Lengths are logical points in one space
-  that stays put for the whole pull, such as the desktop's, so a window that moves with Kumo can't
-  be that space. `bounds` is the area a puff may start in.
+  it ends, and `sample` on each frame while `has_puffs`. A puff keeps its slot in what `sample`
+  gives for life, because the box that draws a slot moves a frame or two before it is shaded.
+  Lengths are logical points in one space that stays put for the whole pull, such as the desktop's,
+  so a window that moves with Kumo can't be that space. `bounds` is the area a puff may start in.
 - **Earning.** A puff takes 25 points of travel and at least 52 ms since the last one. A step under
   0.55 points is jitter, and a pause of 120 ms starts the travel again. A puff starts behind him,
   clear of his face, and isn't made within 9 points of the bounds' sides or 8 of their top or
@@ -492,6 +493,12 @@ His own window moves with him, so it can't hold what he leaves behind. The puffs
 transparent window, the size of the display he is on, which passes every click through, never takes
 focus and sits directly under his (`Dock::place_puffs`).
 
+- **Its size.** It opens at the display's own bounds, so it is drawn whole once, and moving it under
+  his window only sets its order. NativeShell fits an opening window to the work area, so the
+  vendored Windows backend excepts a frameless one asked for over a whole display. shortcut: with
+  displays of different scales its place in points can differ from NativeShell's, so it can open
+  fitted to the work area, or on the wrong display, until that move; upgrade if a pull there drops
+  a frame.
 - **When it is there.** It opens the frame after his own window first shows him, so opening two
   windows isn't one frame's work, and the first puff is earned from then on. Taken again while the
   sheet is still up, he earns none until his new window has shown him for a frame, and what is out

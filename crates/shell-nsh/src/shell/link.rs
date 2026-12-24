@@ -499,13 +499,15 @@ impl Shell {
                 generation,
                 gesture,
                 outcome,
-            } if outcome != HeldScreen::Screen
-                && self
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.generation() == generation) =>
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
             {
-                self.drive(|driver| driver.marks_dropped(gesture));
+                self.chat.runs_mut().hold_screen(gesture, outcome);
+                if outcome != HeldScreen::Screen {
+                    self.drive(|driver| driver.marks_dropped(gesture));
+                }
                 None
             }
             LinkEvent::VoicePreview {

@@ -1708,3 +1708,99 @@ fn a_gesture_s_cancel_leaves_another_hold_and_its_debt() {
     assert_eq!(runs.take_hold_cancel_of(GestureId(2)), cancel(2));
     assert_eq!(runs.take_hold_cancel(), None);
 }
+
+/// A hold on a model that can't be sent images says so from its start, though it's voice only,
+/// while the user's setting is on; every other voice hold has no line. Mutations: leave the line
+/// empty; show one for every refusal.
+#[test]
+fn a_hold_on_a_model_that_cant_see_says_so_from_its_start() {
+    use kumochi_protocol::message::{ModelName, ScreenHolds, ScreenOff};
+    let luna = ModelName::new("GPT-6 Luna").expect("valid");
+    for (stored, text) in [
+        (
+            ScreenHolds::Off(ScreenOff::ModelCantSee),
+            Some(Text::ScreenNotIncludedModel),
+        ),
+        (ScreenHolds::TypedOff(ScreenOff::ModelCantSee), None),
+        (ScreenHolds::Off(ScreenOff::TurnedOff), None),
+        (ScreenHolds::Off(ScreenOff::NotReady), None),
+        (ScreenHolds::Off(ScreenOff::Unsupported), None),
+    ] {
+        let mut runs = ready();
+        runs.set_screen_holds(stored.clone());
+        assert_eq!(
+            runs.begin_screen_hold(GestureId(1), 1, on_luna(&luna), seen(&runs)),
+            Ok(ControlToBrain::VoiceHoldRecognized {
+                gesture: GestureId(1),
+                thread: Some(ThreadId(1)),
+                selection: 1,
+            }),
+            "{stored:?}"
+        );
+        assert_eq!(runs.hold_screen_text(), text, "{stored:?}");
+        assert!(state(&mut runs, 1, 1, 1, Phase::Answering).visible);
+        assert_eq!(runs.hold_screen_text(), None, "it goes with the hold");
+    }
+}
+
+/// A hold whose model can't see says what an armed one does once the user turns sharing off: that
+/// they did, whether a broadcast or an ordered answer brings it, and it stays that way if they turn
+/// it on again. Once a run has the hold its turn is stored with the first reason, so that stays, and
+/// a hold with no line gets none. Mutations: leave the old reason; take the state's own word for a
+/// hold already sent; give every hold the line.
+#[test]
+fn turning_sharing_off_takes_the_reason_of_a_hold_whose_model_cant_see() {
+    use kumochi_protocol::message::{HeldScreen, ModelName, ScreenHolds, ScreenOff};
+    let luna = ModelName::new("GPT-6 Luna").expect("valid");
+    let blind = || ScreenHolds::Off(ScreenOff::ModelCantSee);
+    let off = || ScreenHolds::Off(ScreenOff::TurnedOff);
+    let begun = |runs: &mut Runs, target| {
+        let offer = seen(runs);
+        runs.begin_screen_hold(GestureId(1), 1, target, offer)
+            .expect("held");
+    };
+
+    let mut runs = ready();
+    runs.set_screen_holds(blind());
+    begun(&mut runs, on_luna(&luna));
+    assert_eq!(runs.hold_screen_text(), Some(Text::ScreenNotIncludedModel));
+    runs.set_screen_holds(off());
+    let turned_off = Some(Text::ScreenNotIncludedTurnedOff);
+    assert_eq!(runs.hold_screen_text(), turned_off);
+    runs.set_screen_holds(blind());
+    let late = HeldScreen::NotIncluded(ScreenClass::ModelCantSee);
+    assert!(!runs.hold_screen(GestureId(1), late));
+    assert_eq!(runs.hold_screen_text(), turned_off);
+
+    let now = std::time::Instant::now();
+    let mut runs = ready();
+    let own = ScreenTarget::Model {
+        connection: LUNA.connection,
+        slug: &LUNA.model,
+        name: Some(&luna),
+        own: true,
+    };
+    let ask = |runs: &mut Runs, state| {
+        runs.screen_ask_for::<false>(own, now, |_| true);
+        assert!(runs.screen_answered(1, own, state, now));
+    };
+    ask(&mut runs, blind());
+    begun(&mut runs, own);
+    assert_eq!(runs.hold_screen_text(), Some(Text::ScreenNotIncludedModel));
+    runs.observe_screen_target(ScreenTarget::Unsettled);
+    ask(&mut runs, off());
+    assert_eq!(runs.hold_screen_text(), turned_off);
+
+    let mut runs = ready();
+    runs.set_screen_holds(blind());
+    begun(&mut runs, on_luna(&luna));
+    assert!(state(&mut runs, 1, 1, 1, Phase::Thinking).visible);
+    runs.set_screen_holds(off());
+    assert_eq!(runs.hold_screen_text(), Some(Text::ScreenNotIncludedModel));
+
+    let mut runs = ready();
+    runs.set_screen_holds(blind());
+    begun(&mut runs, ScreenTarget::Unsettled);
+    runs.set_screen_holds(off());
+    assert_eq!(runs.hold_screen_text(), None);
+}
