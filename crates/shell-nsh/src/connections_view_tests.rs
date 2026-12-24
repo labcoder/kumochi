@@ -642,8 +642,8 @@ fn a_focused_check_stays_while_its_row_checks() {
                 model.receive(event, now, |_| false);
                 let rows = model.rows(now);
                 let row = rows.iter().find(|row| row.provider == provider);
-                let offered = row.expect("the row").actions.iter();
-                let offered = offered.clone().any(|it| it.kind() == ActionKind::Check);
+                let mut offered = row.expect("the row").actions.iter();
+                let offered = offered.find(|it| it.kind() == ActionKind::Check).cloned();
                 NEXT.set(Some(Projection {
                     rows,
                     inline,
@@ -664,7 +664,7 @@ fn a_focused_check_stays_while_its_row_checks() {
                 _ => None,
             })
         };
-        assert!(show(&mut core, &mut items, &events[0]));
+        assert!(show(&mut core, &mut items, &events[0]).is_some());
         let check = items.iter().rev().find_map(|item| match item {
             MountItem::ViewProps { id, props }
                 if props.accessibility.label.as_deref() == Some(before) =>
@@ -689,17 +689,18 @@ fn a_focused_check_stays_while_its_row_checks() {
             EventKind::Focus,
         );
 
-        assert!(!show(&mut core, &mut items, &events[1]));
+        assert_eq!(show(&mut core, &mut items, &events[1]), None);
         assert_eq!(named(&items, check), Some(format!("{before}, unavailable")));
         assert!(core.component_event(check, EventKind::Press, &press));
         assert_eq!(PRESSED.take(), []);
 
-        assert!(show(&mut core, &mut items, &events[2]));
+        let back = show(&mut core, &mut items, &events[2]);
+        assert!(back.is_some());
         assert_eq!(named(&items, check).as_deref(), Some(after));
         assert!(core.component_event(check, EventKind::Press, &press));
-        assert_eq!(PRESSED.take().len(), 1);
+        assert_eq!(PRESSED.take(), Vec::from_iter(back));
 
-        assert!(!show(&mut core, &mut items, &events[1]));
+        assert_eq!(show(&mut core, &mut items, &events[1]), None);
         assert_eq!(named(&items, check), Some(format!("{after}, unavailable")));
         focus(&mut core, &mut items, 0, EventKind::Blur);
         assert!(

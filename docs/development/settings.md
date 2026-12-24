@@ -746,7 +746,8 @@ stateDiagram-v2
 - **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
   that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
 - **Finding keeps the focus.** Enter leaves it in the address, and Find models isn't disabled while a
-  list is read, since the system takes the focus from a disabled control. A second press asks nothing.
+  list is read, since the system takes the focus from a disabled control. A second press asks nothing, and
+  neither does one while a server is being saved, whose list it would replace.
 - **One read of an address at a time.** A list read has its own place in the queue of settings
   answers, so a refused read ends the wait and never marks a setting as not saved.
 - **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
