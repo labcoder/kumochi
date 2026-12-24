@@ -1,7 +1,6 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use kumochi_shell_core::platform::host::HostChange;
 use kumochi_shell_core::presence::perch::target_fixtures::{HOST, facts};
 
 use super::super::perch::tests::{AWAY, BAR, Fake, Own, System as Windows};
@@ -459,8 +458,7 @@ fn what_is_asked_while_his_still_pose_waits_for_its_frame_waits_behind_it() {
     assert_eq!(windows.own.take().len(), 1, "moved at once");
     assert_eq!(pose(&seat, true, perched.body, revision), 1);
     seat.ask(Ask::Shown(watch));
-    windows.notices.tell(watch, HostChange::Moved);
-    seat.settle();
+    seat.heard(&windows.notices, watch, HostChange::Moved);
     assert_eq!((windows.own.take(), windows.grip.get()), (vec![], None));
     seat.framed();
     assert_eq!(windows.grip.get(), Some((HOST, perched)));
