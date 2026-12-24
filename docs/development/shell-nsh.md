@@ -4805,6 +4805,15 @@ window it opens in: the dock or the pop-out. `window()` is only ever the dock's 
 card is never wider than that room and leaves 16 points above and below it; past that its body
 scrolls, so the title and both buttons stay in view.
 
+A dialog that closes gives the focus back to the control it took it from. Escape closes one while
+its own window handles the key, but a button has the app remove it, in the main window's turn.
+Upstream's Windows backend looked for the control only in the window handling input, so **Cancel**
+gave nothing back in the dock or the pop-out (OSC-1988). The patch remembers the control by its own
+window and gives the focus back there once that window is the active one, no other dialog covers the
+control and nothing in that window took the focus meanwhile (`Nav::give_back`). The backend reports
+one focus for all the windows, so a dialog that closes behind another window neither moves the
+keyboard nor reports a focus until the person is back in its window.
+
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
 formatter; the waiting task still receives the original paths or error. Unsupported requests
@@ -5353,7 +5362,8 @@ motion-cache text tests assert no colour fringes; upstream's versions skip that 
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
 good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
-rows (`scroll::tests::reader`, below), its file requests and its backdrop placement reuse
+rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
+(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`) and its backdrop placement reuse
 (`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D). The
 rest run with `cargo test -p nsh-platform-windows --lib`,
 with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
