@@ -27,9 +27,9 @@ use nsh_core::geometry::{bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
-use super::{Conversation, Input, IssueRow, List};
+use super::{Conversation, Input, IssueRow, LIST_BOTTOM, List};
 use crate::platform::shortcut::heard_chord;
-use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
+use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
 use crate::ui::glyph;
 use crate::ui::text::{body, tooltip};
@@ -747,6 +747,11 @@ fn cause_line(list: List, strings: &Strings, (says, fix): (Text, Option<Text>)) 
                 }
             })
         }))
+}
+
+/// The gap, Copy's kept height and the list's end, all under the newest message's words.
+pub(crate) fn under_newest() -> nsh_core::Points {
+    px(length(Size::GapCard, 6.0) + COMPACT_ICON + LIST_BOTTOM)
 }
 
 /// Copy under a settled message, named for whose it is. It shows under the pointer, with the
