@@ -1876,8 +1876,8 @@ with the tag. It counts as a turn like `TextSubmit`, shares its 64-turn bound, a
 
 ### Attached images
 
-A typed turn may carry one image the user attached (OSC-857), dormant behind the shared
-`ATTACH_IMAGES` switch. The shell uploads it on the data pipe, in order with the turns, before
+A typed turn may carry one image the user attached (OSC-857), behind the shared
+`ATTACH_IMAGES` switch, which is on. The shell uploads it on the data pipe, in order with the turns, before
 the `TextSubmit` naming it: `ImageBegin { turn, len }` (data tag 14), then
 `ImageChunk { turn, bytes }` (15) until `len` bytes arrived, or `ImageAbort { turn }` (16) to drop
 it. A chunk's bytes are one byte string, decoded in one copy. The submit's appended
@@ -1939,7 +1939,7 @@ the pair's end, before its grace. A `CancelPictured` the control leg reads durin
 stops a run whose picture it covers, as it would with the shell there. `ImageBytes` prints only its length, `ScreenRecipient` neither its
 route nor its model, and the attached turn neither its words nor its recipient; the tap records no
 shell-to-brain data frame after the greeting. An unregistered queued pair refuses the image frames
-as it refuses turns. While `ATTACH_IMAGES` is off the brain drops every image frame, and refuses
+as it refuses turns. With `ATTACH_IMAGES` off the brain drops every image frame, and refuses
 every attached turn in its place with `TurnRefused` and no reason.
 
 An attached turn is admitted as a typed screen turn is, with the upload in place of a capture.
@@ -1964,9 +1964,9 @@ Each refusal answers its turn in place with `TurnRefused { reason }`, appended e
 out of fit), `ImageBusy`,
 `ImageModelChanged` (the read choice isn't the shown kind and slug, or there's none),
 `ImageModelCantSee`, and `ImageUnavailable` (the read failed, nothing is signed in for it, or the
-run's picture can't go). A turn the user stopped, a blank one, or any while dormant has no
-reason, whatever else would have refused it. The pin is kind and slug, not the sign-in or the thread the shell showed: before the
-switch turns on, the shell binds the image to its displayed recipient, pair and thread, drops it
+run's picture can't go). A turn the user stopped, a blank one, or any while the switch is off has no
+reason, whatever else would have refused it. The pin is kind and slug, not the sign-in or the thread the shell showed: the
+shell itself binds the image to its displayed recipient, pair and thread, drops it
 on a switch or reconnect, and never resends it or sends the words alone in its place.
 
 ## Voice wire contract

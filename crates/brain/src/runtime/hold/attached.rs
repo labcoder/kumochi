@@ -1,8 +1,8 @@
 //! An image the user attached to a typed turn (OSC-857): its upload, assembled by the data reader
 //! in one zeroed, dump-excluded buffer of exactly its declared length, bounded in size, chunk and
 //! time, then held in the pair's one slot until its turn's run takes it or the turn is refused.
-//! The turn queue carries only the turn, so a stop reaches the bytes at once. Dormant: every
-//! attached turn is refused in order and its upload zeroed.
+//! The turn queue carries only the turn, so a stop reaches the bytes at once. With
+//! `ATTACH_IMAGES` off, every attached turn is refused in order and its upload's frames dropped.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -52,9 +52,9 @@ pub(in crate::runtime) struct Uploads {
     withdrawn: Option<u32>,
     /// Woken when an upload opens, so the core's deadline timer starts.
     opened: Arc<Notify>,
-    /// Tests admit attached images; production reads `ATTACH_IMAGES`.
+    /// A test's own switch, in place of `ATTACH_IMAGES`.
     #[cfg(test)]
-    pub(super) on: bool,
+    pub(super) on: Option<bool>,
 }
 
 /// An upload: its buffer holds exactly `len` bytes once whole, and is zeroed when dropped.
@@ -171,14 +171,14 @@ impl Uploads {
     }
 
     #[cfg(not(test))]
-    #[expect(clippy::unused_self, reason = "tests switch it on")]
+    #[expect(clippy::unused_self, reason = "a test has its own switch")]
     fn on(&self) -> bool {
         ATTACH_IMAGES
     }
 
     #[cfg(test)]
     fn on(&self) -> bool {
-        ATTACH_IMAGES || self.on
+        self.on.unwrap_or(ATTACH_IMAGES)
     }
 
     /// What wakes the core when an upload opens.
@@ -379,11 +379,11 @@ impl Shared {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A slot that takes attached images, as `ATTACH_IMAGES` will.
+    /// A slot that takes attached images whatever `ATTACH_IMAGES` says.
     #[cfg(test)]
     pub(in crate::runtime) fn switched_on() -> Self {
         let shared = Self::default();
-        shared.lock().on = true;
+        shared.lock().on = Some(true);
         shared
     }
 }
