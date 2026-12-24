@@ -605,6 +605,8 @@ enum Viewport {
     FollowingEnd(Size<Points>),
     NeedsMeasurement,
     OffsetNotInstalled,
+    /// At the very start, by a sample that measured nothing.
+    AtStart,
 }
 
 /// The list's end.
@@ -774,8 +776,10 @@ impl List {
                         .replace(self.row_under(place).or(Some(own)));
                 }
                 // With the new rows, not a frame later: at its very start the list holds no row.
-                let held =
-                    self.viewport.get() == visit.map(|v| (v, Viewport::Measured)) && self.hold();
+                let held = matches!(
+                    self.viewport.get(),
+                    Some((v, Viewport::Measured | Viewport::AtStart)) if Some(v) == visit
+                ) && self.hold();
                 request_animation_frame(move |_| {
                     if self.accepts(visit)
                         && self.width.get_untracked() == width
@@ -793,7 +797,9 @@ impl List {
                             .map(|(_, state)| state)
                         {
                             Some(Viewport::OffsetNotInstalled) => {}
-                            Some(Viewport::NeedsMeasurement) => self.remeasure(),
+                            Some(Viewport::NeedsMeasurement | Viewport::AtStart) => {
+                                self.remeasure();
+                            }
                             Some(Viewport::Measured | Viewport::FollowingEnd(_))
                                 if reading == Reading::Paused =>
                             {

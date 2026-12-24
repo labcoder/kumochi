@@ -3685,6 +3685,19 @@ fn an_older_page_keeps_the_reader_while_the_wheel_still_moves() {
     }
 }
 
+/// The loading line's own scroll can overtake the wheel's, whose sample then installs no offset.
+#[test]
+fn an_older_page_keeps_a_reader_whose_last_sample_at_the_top_came_late() {
+    let mut m = notched_to_the_top(102.0, 250);
+    m.change(Change::Publish);
+    let before = seen_at(&m, FIRST_ROW);
+    let (list, mut late) = (m.list(), m.physical_sample());
+    late.delta.y = px(-0.75);
+    let _ = m.core.reader_scrolled(list, m.applied[&list] - 1, late);
+    older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+    assert_kept(&m, FIRST_ROW, before);
+}
+
 #[test]
 fn the_last_older_page_keeps_the_reader_as_the_older_button_goes() {
     let mut m = notched_to_the_top(102.0, 250);

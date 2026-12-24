@@ -5432,6 +5432,11 @@ space. While the page loads, the loading line can be shorter than
 the Older messages button it stands in for. The list can't scroll above its start, so the message
 sits higher by the difference until the page arrives.
 
+A wheel's sample can reach the engine after a scroll the list made itself, as when the loading line
+comes in, and then it installs no offset and measures nothing. At the top no further sample follows
+it. So a sample from the very start places the reader by itself, because the first rows always
+stand in the same place there, and a page that lands next keeps them there.
+
 The list takes a scroll to a row by the row's number, and reads it after the same commit's row
 changes. A newer page can land in the frame that would put the reader back at their message, and
 evict rows above it: the number would then name a later message. So that scroll waits while the
