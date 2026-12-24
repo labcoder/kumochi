@@ -845,7 +845,19 @@ made-up requests and only the first answer to each counted. It passes with:
 | 10 that must not draw | none draws | none did |
 | 6 that ask to change an earlier drawing | all 6 left as they were | 6 |
 
-Then add the name to `DRAWS` and its result here, in one pull request.
+- **The requests** are new for each run, and neither the model nor whoever runs it has seen them before.
+  Each is sent once, with no second try. The rounds an answer normally goes on to are part of it.
+- **A drawing is right** when what was painted, not only what was called, holds the boxes, arrows and
+  shapes asked for, stage by stage in order.
+- **"None draws"** counts every call to `draw`, refused ones too.
+- **An earlier drawing is left as it was** when it's still the same drawing, still shows and holds what
+  it did.
+- **Drawing code in the visible reply is a miss**, whichever request it answers.
+- **What wasn't recorded isn't a pass.** Each answer needs its calls, its painted drawing and the saved
+  chat to agree.
+
+Then add the name to `DRAWS` and its result here, in one pull request that also says which model file,
+server version and settings were used.
 
 ## The local Chat Completions transport
 

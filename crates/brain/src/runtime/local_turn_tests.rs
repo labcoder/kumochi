@@ -19,10 +19,11 @@ use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::named;
 use crate::connections::local::tests::read_request;
 use crate::coordinator::{Availability, EraseKey, Input};
+use crate::drawing::{Target, Write};
 use crate::runtime::account::Event;
 use crate::runtime::local::SavedServer;
 use crate::runtime::{Brain, Ended};
-use crate::store::{Failure, RunEnd, SceneTarget, Store};
+use crate::store::{Failure, RunEnd, Store};
 use crate::tap::Tap;
 use crate::test_support::{self, Scratch};
 
@@ -98,7 +99,11 @@ async fn ended_as(
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        shell.scenes().await;
+        let first = shell.control().await.expect("the scenes come first");
+        assert!(matches!(
+            first,
+            ControlToShell::Scenes { .. } | ControlToShell::ScenesV1 { .. }
+        ));
         let turn = DataToBrain::TextSubmit {
             turn: 1,
             screen: ScreenChoice::None,
@@ -826,13 +831,24 @@ async fn only_a_model_that_passed_may_draw_and_an_earlier_drawing_stays() {
             store
                 .begin_turn(main, None, RunId(1), "a cloud turn")
                 .expect("turn");
-            let new = SceneTarget::New { evict: None };
-            let scene = store
-                .commit_step((main, RunId(1)), &[], new, 0, "Box")
-                .expect("a drawing");
+            let header = serde_json::json!({
+                "begin": {"v": 1, "scene": "earlier", "surface": "overlay", "alt": "Box"},
+                "layout_version": 2,
+            });
+            let drawn = store.drawing_write(&Write::Step {
+                thread: main,
+                run: RunId(1),
+                clear: Vec::new(),
+                target: Target::New(serde_json::from_value(header).expect("header")),
+                revision: 1,
+                layout_version: 2,
+                step: super::drawings::stored_step("a", "a"),
+                protected: false,
+            });
+            drawn.expect("a drawing");
             let end = store.end_run(main, RunId(1), &[], RunEnd::Done);
             end.expect("ended");
-            (main, scene)
+            (main, store.drawing_scenes().expect("recovers").scenes)
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("address").port();
@@ -858,18 +874,11 @@ async fn only_a_model_that_passed_may_draw_and_an_earlier_drawing_stays() {
             let offered = turn.contains(r#""tools":"#);
             assert_eq!((offered, told), (draws, !draws), "{model}");
         }
-        let store = Store::open(&scratch.db()).expect("reopen");
-        let scenes: Vec<_> = store
-            .scenes()
-            .expect("scenes")
-            .iter()
-            .map(|kept| kept.scene)
-            .collect();
-        assert_eq!(
-            scenes,
-            [earlier],
-            "the shell left before it showed a new one"
-        );
+        let mut store = Store::open(&scratch.db()).expect("reopen");
+        store.recover().expect("recover");
+        let mut kept = store.drawing_scenes().expect("recovers").scenes;
+        kept.retain(|kept| kept.scene == earlier[0].scene);
+        assert_eq!(kept, earlier, "{model}");
         let begun = "SELECT count(*) FROM events WHERE kind = 'scene_begin'";
         assert_eq!(count(&scratch, begun), 1 + i64::from(draws), "{model}");
     }

@@ -54,8 +54,8 @@ colors; the next drawing takes the new look.
 Drawings that were on screen come back after Kumochi reconnects. If you stop a drawing, the
 parts that had already finished appearing stay on screen.
 
-Of the models that run on your computer, only `gemma4:12b` in Ollama draws, under exactly that
-name. It's the one that has passed Kumochi's drawing test. Any other is told to say it can't draw
+Of the models that run on your computer, only one listed as exactly `gemma4:12b` draws. It has passed
+Kumochi's drawing test, running in Ollama. Any other is told to say it can't draw
 here. Drawings already in a chat stay when you change models. `gemma4:12b` makes new drawings without
 changing or replacing drawings from earlier answers. For a separate diagram, use different box names or dismiss the old drawing before
 reusing its names.

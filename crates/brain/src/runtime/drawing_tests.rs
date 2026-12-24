@@ -34,7 +34,7 @@ async fn tuned_drawing_readiness_timer_arms_for_its_configured_wait() {
     assert_eq!(brain.ready_at, None);
 }
 
-fn stored_step(id: &str, object: &str) -> Arc<kumochi_scene::Step> {
+pub(super) fn stored_step(id: &str, object: &str) -> Arc<kumochi_scene::Step> {
     Arc::new(serde_json::from_value(serde_json::json!({"id":id,"put":[{"shape":{"id":object,"kind":"rect","box":[0,0,10,10]}}]})).expect("typed step"))
 }
 
