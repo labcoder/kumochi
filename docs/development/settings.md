@@ -690,6 +690,14 @@ off. The language saves `SetSpokenLanguage`. While the chosen language's voice i
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
 language.
 
+**Graphics card voice** shows only where `VoiceView.gpu` is present, so nowhere while
+[the GPU voice](voice.md#the-gpu-voice-worker) is switched off. It speaks only beside the voice of the
+saved language, so it's offered once that one is installed, and stays while it has something to
+remove. A reply in a language whose own voice is off or missing stays text, whatever the card's voice
+could say. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
+and a failure "Installed · not in use", since answers go on in the other voice. While it's ready,
+Kumo's voice names it.
+
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
 dispatch. Only a blocked microphone offers `OpenMicrophonePrivacy`; the Windows host

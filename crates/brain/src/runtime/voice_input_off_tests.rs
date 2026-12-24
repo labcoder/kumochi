@@ -140,6 +140,7 @@ async fn persisted_off_boot_and_manual_load_leave_input_unloaded_but_not_output(
             speech_input: PartState::Unloaded,
             spoken_replies: PartState::Ready,
             multilingual: None,
+            gpu: None,
         };
         assert_eq!(opening(&mut shell).await, idle);
         shell

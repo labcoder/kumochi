@@ -692,6 +692,7 @@ mod tests {
                 speech_input,
                 spoken_replies: PartState::Ready,
                 multilingual: None,
+                gpu: None,
             },
         };
         shell.apply(voice(1, PartState::Ready));

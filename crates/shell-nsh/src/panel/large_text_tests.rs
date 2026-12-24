@@ -2019,7 +2019,11 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         });
         found.append(&mut page.faults);
 
-        for shown in [None, Some(VoiceDisplay::with_languages())] {
+        for shown in [
+            None,
+            Some(VoiceDisplay::with_languages()),
+            Some(VoiceDisplay::with_every_voice()),
+        ] {
             let mut page = Saving::open(Section::Voice, width, scale);
             voice_saves(&mut page, shown);
             found.append(&mut page.faults);

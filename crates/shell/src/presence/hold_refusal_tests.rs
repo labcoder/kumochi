@@ -187,6 +187,7 @@ fn refuse(faults: &[Refusal], cx: &mut TestAppContext) -> Left {
                             speech_input: PartState::NotInstalled,
                             spoken_replies: PartState::Ready,
                             multilingual: None,
+                            gpu: None,
                         },
                     ));
                 }),

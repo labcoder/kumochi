@@ -225,6 +225,8 @@ pub struct VoiceView {
     pub spoken_replies: PartState,
     /// Text to speech in the other languages, or `None` where this brain can't offer it. Appended.
     pub multilingual: Option<PartState>,
+    /// The voice that runs on the graphics card, or `None` where this brain can't offer it. Appended.
+    pub gpu: Option<PartState>,
 }
 
 /// One voice part's state. Append only: the tags travel.

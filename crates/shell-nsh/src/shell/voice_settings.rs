@@ -609,6 +609,7 @@ mod tests {
                 speech_input: PartState::Ready,
                 spoken_replies: PartState::Ready,
                 multilingual: None,
+                gpu: None,
             },
         };
         shell.apply(LinkEvent::Settings {
@@ -702,6 +703,7 @@ mod tests {
                 speech_input: PartState::NotInstalled,
                 spoken_replies: PartState::Ready,
                 multilingual: None,
+                gpu: None,
             },
         });
         shell.owed.clear();

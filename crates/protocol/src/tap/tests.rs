@@ -720,12 +720,12 @@ fn quit_warning_changes_do_not_add_a_settings_payload_to_the_tap() {
 fn headers_must_be_this_version() {
     use super::DumpError;
 
-    read_header(&mut &b"KTAP\x04"[..]).expect("version 4");
+    read_header(&mut &b"KTAP\x05"[..]).expect("version 5");
     assert!(matches!(
         read_header(&mut &b"KTA"[..]),
         Err(FrameError::Truncated)
     ));
-    for bad in [*b"XXXX\x02", *b"KTAP\x03", [0, 0, 0, 0, 0]] {
+    for bad in [*b"XXXX\x02", *b"KTAP\x04", [0, 0, 0, 0, 0]] {
         assert!(
             matches!(read_header(&mut &bad[..]), Err(FrameError::Malformed(_))),
             "{bad:?}"
@@ -738,12 +738,12 @@ fn headers_must_be_this_version() {
         assert_eq!(
             refused.to_string(),
             format!(
-                "this recording is format version {old}, but this build reads version 4; dump it with the build that made it"
+                "this recording is format version {old}, but this build reads version 5; dump it with the build that made it"
             )
         );
     }
     assert!(matches!(
-        dump(&mut &b"XXXX\x04"[..], &mut out),
+        dump(&mut &b"XXXX\x05"[..], &mut out),
         Err(DumpError::Record {
             seq: 0,
             source: FrameError::Malformed(_)

@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{MicrophoneId, PartState, SpokenLanguage, SttUnload, UserError};
 use kumochi_protocol::voice::VoicePart::{
-    self, SpeechInput, SpokenReplies, SpokenRepliesMultilingual,
+    self, SpeechInput, SpokenReplies, SpokenRepliesGpu, SpokenRepliesMultilingual,
 };
 
 use super::{Settings, VoiceAction, VoiceIntent};
@@ -144,6 +144,8 @@ pub struct VoiceSection<'a> {
     pub talking_back: VoiceModel<'a>,
     /// Only where the brain offers the other languages' voice.
     pub languages: Option<VoiceLanguages<'a>>,
+    /// Only where the brain offers the graphics card's voice, beside the voice it stands in for.
+    pub graphics_card: Option<VoiceModel<'a>>,
     pub can_play: bool,
     pub free_memory_when_idle: VoicePreference<'a, SttUnload>,
 }
@@ -182,6 +184,14 @@ impl Settings {
             .voice_part_state(SpokenRepliesMultilingual)
             .filter(|_| host.models.spoken_replies)
             .map(|_| self.voice_languages(host));
+        let mut graphics_card = self
+            .voice_part_state(SpokenRepliesGpu)
+            .filter(|state| {
+                host.models.spoken_replies
+                    && (*state != PartState::NotInstalled
+                        || self.voice_remove_intent(self.spoken_part()).is_some())
+            })
+            .map(|_| self.voice_model(SpokenRepliesGpu, host));
         // One Cancel stops every setup, so only the first row that has one shows it.
         let cancels = |model: &VoiceModel<'_>| {
             model
@@ -189,8 +199,9 @@ impl Settings {
                 .is_some_and(|intent| intent.action == VoiceAction::Cancel)
         };
         let mut cancelling = cancels(&hearing_you);
-        for model in
-            std::iter::once(&mut talking_back).chain(languages.as_mut().map(|l| &mut l.model))
+        for model in std::iter::once(&mut talking_back)
+            .chain(languages.as_mut().map(|l| &mut l.model))
+            .chain(&mut graphics_card)
         {
             if cancels(model) && std::mem::replace(&mut cancelling, true) {
                 model.setup = None;
@@ -223,6 +234,7 @@ impl Settings {
             speak_restart_needed: host.models.spoken_replies && self.talk_back_restart_needed(),
             talking_back,
             languages,
+            graphics_card,
             can_play,
             free_memory_when_idle: VoicePreference {
                 choice: self.stt_unload_choice(),
@@ -261,7 +273,12 @@ impl Settings {
     }
 
     fn voice_model(&self, part: VoicePart, host: VoiceHost<'_>) -> VoiceModel<'_> {
-        let installed_bytes = part.files().map(|file| file.bytes).sum();
+        let natives = match part {
+            SpokenRepliesGpu => part.natives(),
+            _ => &[],
+        };
+        let installed_bytes = part.files().map(|file| file.bytes).sum::<u64>()
+            + natives.iter().map(|file| file.bytes).sum::<u64>();
         let unsupported = match part {
             SpeechInput if !host.models.speech_input => Some(Text::VoiceInputUnsupported),
             SpokenReplies if !host.models.spoken_replies => Some(Text::VoiceRepliesUnsupported),

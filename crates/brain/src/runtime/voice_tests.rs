@@ -190,6 +190,7 @@ async fn connected_key_down_reloads_input_without_a_turn_or_settings_work() {
             installed: false,
         },
         multilingual: None,
+        gpu: None,
     };
     assert_eq!(
         brain.control_frame(
@@ -302,6 +303,7 @@ async fn offline_and_early_key_downs_are_dropped_not_replayed_on_reconnect() {
             installed: false,
         },
         multilingual: None,
+        gpu: None,
     };
     assert_eq!(queued_control(&mut output), ControlToShell::Voice(idle));
     assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -399,6 +401,7 @@ async fn a_lost_reload_notification_keeps_the_started_load_without_retry() {
                     installed: false
                 },
                 multilingual: None,
+                gpu: None,
             })
         );
         assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -590,6 +593,7 @@ fn voice(spoken_replies: PartState) -> ControlToShell {
         speech_input: NO_SPEECH_INPUT,
         spoken_replies,
         multilingual: None,
+        gpu: None,
     })
 }
 
@@ -858,6 +862,7 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Loading,
                 multilingual: None,
+                gpu: None,
             }
         );
         release.send(()).expect("the load waits");
@@ -867,6 +872,7 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Ready,
                 multilingual: None,
+                gpu: None,
             }))
         );
         assert!(spoke(&mut shell).await, "ready with talk-back on speaks");
@@ -1242,6 +1248,7 @@ async fn a_part_with_a_short_file_is_corrupt_and_never_loads() {
                     installed: true,
                 },
                 multilingual: None,
+                gpu: None,
             }
         );
         assert!(!spoke(&mut shell).await, "nothing loaded speaks");
@@ -1642,6 +1649,7 @@ async fn a_report_that_came_before_a_connection_is_in_its_opening_view() {
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Ready,
                 multilingual: None,
+                gpu: None,
             }
         );
         assert!(spoke(&mut shell).await, "the buffered load is applied");
@@ -1778,6 +1786,7 @@ async fn finishing_onboarding_without_voice_consent_does_not_fetch_even_after_re
                     speech_input: PartState::NotInstalled,
                     spoken_replies: PartState::NotInstalled,
                     multilingual: None,
+                    gpu: None,
                 }
             );
             if !onboarded {

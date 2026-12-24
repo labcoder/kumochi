@@ -52,11 +52,11 @@ impl VoiceIntent {
                 SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
                 VoiceAction::Install,
             ) => Text::SpokenRepliesInstall,
-            (SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual, VoiceAction::Retry) => {
+            (SpokenReplies | SpokenRepliesMultilingual, VoiceAction::Retry) => {
                 Text::SpokenRepliesRetry
             }
             (SpeechInput, VoiceAction::Install) => Text::VoiceInstallModel,
-            (SpeechInput, VoiceAction::Retry) => Text::VoiceRetryModel,
+            (SpeechInput | SpokenRepliesGpu, VoiceAction::Retry) => Text::VoiceRetryModel,
             (_, VoiceAction::Reload) => Text::VoiceLoadModel,
             (_, VoiceAction::Cancel) => Text::VoiceCancelSetup,
             (_, VoiceAction::Remove) => Text::VoiceRemoveModel,
@@ -364,7 +364,7 @@ impl Settings {
             SpeechInput => Some(view.speech_input),
             SpokenReplies => Some(view.spoken_replies),
             SpokenRepliesMultilingual => view.multilingual,
-            SpokenRepliesGpu => None,
+            SpokenRepliesGpu => view.gpu,
         }
     }
 
@@ -490,6 +490,25 @@ impl Settings {
         match (part, self.voice_part_state(part)) {
             (_, Some(PartState::NotInstalled)) => Text::VoiceNotInstalled,
             (_, Some(PartState::Ready)) => Text::VoiceReady,
+            // It unloads only for want of room on the card, and spoken replies go on without it.
+            (SpokenRepliesGpu, Some(PartState::Unloaded)) => Text::VoiceGraphicsCardWaiting,
+            (
+                SpokenRepliesGpu,
+                Some(
+                    PartState::Unavailable
+                    | PartState::Failed {
+                        key: ErrorKey::VoiceUnavailable,
+                        ..
+                    },
+                ),
+            ) => Text::VoiceGraphicsCardRestart,
+            (SpokenRepliesGpu, Some(PartState::Failed { installed, .. })) => {
+                if installed {
+                    Text::VoiceGraphicsCardFailed
+                } else {
+                    Text::VoiceNotInstalled
+                }
+            }
             (_, Some(PartState::Unloaded)) => Text::VoiceUnloaded,
             (SpeechInput, None) => Text::VoiceStatusUnknown,
             (SpeechInput, Some(PartState::Verifying)) => Text::VoiceVerifying,
@@ -533,7 +552,7 @@ impl Settings {
                 Some(PartState::Loading),
             ) => Text::SpokenRepliesLoading,
             (
-                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                SpokenReplies | SpokenRepliesMultilingual,
                 Some(
                     PartState::Unavailable
                     | PartState::Failed {
@@ -543,13 +562,13 @@ impl Settings {
                 ),
             ) => Text::SpokenRepliesRestartRequired,
             (
-                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                SpokenReplies | SpokenRepliesMultilingual,
                 Some(PartState::Failed {
                     installed: true, ..
                 }),
             ) => Text::SpokenRepliesInstalledFailed,
             (
-                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                SpokenReplies | SpokenRepliesMultilingual,
                 Some(PartState::Failed {
                     installed: false, ..
                 }),

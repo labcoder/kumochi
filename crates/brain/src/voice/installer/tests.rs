@@ -16,6 +16,7 @@ fn view(speech_input: PartState, spoken_replies: PartState) -> VoiceView {
         speech_input,
         spoken_replies,
         multilingual: None,
+        gpu: None,
     }
 }
 
@@ -23,6 +24,7 @@ fn view(speech_input: PartState, spoken_replies: PartState) -> VoiceView {
 fn offered(speech_input: PartState, spoken_replies: PartState) -> VoiceView {
     VoiceView {
         multilingual: Some(PartState::NotInstalled),
+        gpu: Some(PartState::NotInstalled),
         ..view(speech_input, spoken_replies)
     }
 }
@@ -1479,4 +1481,18 @@ fn the_other_languages_voice_shows_only_where_this_brain_started_it() {
     assert_eq!(installer.view().multilingual, Some(PartState::Loading));
     installer.reported(part, report(ask, LoadEvent::Unavailable));
     assert_eq!(installer.view().multilingual, Some(PartState::Unavailable));
+}
+
+#[test]
+fn the_graphics_cards_voice_shows_only_where_this_brain_started_it() {
+    for (available, shown) in [(true, Some(PartState::NotInstalled)), (false, None)] {
+        let (installer, _) = Installer::start(
+            [Durable::Absent; VoicePart::COUNT],
+            [Ok(false); VoicePart::COUNT],
+            [true, true, available, true],
+            &[],
+            true,
+        );
+        assert_eq!(installer.view().gpu, shown);
+    }
 }

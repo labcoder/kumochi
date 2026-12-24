@@ -287,13 +287,16 @@ impl Installer {
     }
 
     pub(crate) fn view(&self) -> VoiceView {
-        let multilingual = &self.parts[index(VoicePart::SpokenRepliesMultilingual)];
+        // A voice this brain never started has neither a handle nor a model it couldn't release.
+        let offered = |part| {
+            let entry = &self.parts[index(part)];
+            (entry.available || !entry.models.is_empty()).then(|| entry.state())
+        };
         VoiceView {
             speech_input: self.parts[index(VoicePart::SpeechInput)].state(),
             spoken_replies: self.parts[index(VoicePart::SpokenReplies)].state(),
-            // A voice this brain never started has neither a handle nor a model it couldn't release.
-            multilingual: (multilingual.available || !multilingual.models.is_empty())
-                .then(|| multilingual.state()),
+            multilingual: offered(VoicePart::SpokenRepliesMultilingual),
+            gpu: offered(VoicePart::SpokenRepliesGpu),
         }
     }
 

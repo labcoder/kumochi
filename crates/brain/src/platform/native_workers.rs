@@ -146,7 +146,14 @@ fn start_voice(
     }
     let fetcher = Arc::new(voice::download::Online(models.clone()));
     let (gpu_reports, gpu_heard) = Reports::new();
-    let gpu = (GPU_VOICE_ENABLED && windows_x64).then(|| {
+    // A card since taken out leaves its files to remove.
+    let offer_gpu = GPU_VOICE_ENABLED
+        && windows_x64
+        && (voice::gpu::fits(crate::platform::installed_memory())
+            || models
+                .join(kumochi_protocol::voice::VoicePart::SpokenRepliesGpu.dir())
+                .exists());
+    let gpu = offer_gpu.then(|| {
         voice::gpu::Gpu::start(
             exe.to_path_buf(),
             Arc::clone(jobs),
