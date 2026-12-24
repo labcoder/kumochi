@@ -510,6 +510,9 @@ stateDiagram-v2
   [*] --> NotInstalled
   Loading --> Ready: Loaded
   Loading --> Failed: Failed, Discarded or Unloaded
+  Loading --> Unloaded: NoRoom
+  Ready --> Unloaded: NoRoom
+  Unloaded --> Loading: the next reply
   Loading --> Loading: Lost, first time
   Ready --> Loading: Lost, first time
   Ready --> Failed: Lost again
@@ -521,6 +524,10 @@ new ask; a second loss is `Failed { VoiceLoad }`. The allowance is one per insta
 session for a part loaded at start. A late report for an older ask, such as a loss from a worker
 the reload replaced, is dropped. `installed` in every `Failed` comes from one place: the part is
 durably installed.
+
+`NoRoom` is the GPU voice's alone: the graphics card was too full to load it, or filled up while it
+was quiet. The part is `Unloaded`, not failed, and a fresh install is still recorded. The first Speak
+of each reply asks for it again. An automatic reload refused this way is given back.
 
 ### Install and cancel
 
@@ -586,7 +593,7 @@ can't put the part back in `installed`; one behind a refused intent is written a
    load it started is unloaded. That includes work an earlier cancel or refused Activate already
    let go of, because a cancel changes the token, not what's running. The drain ends once the
    part's fetch has ended and each of those loads has its report that the model is gone
-   (`Unloaded`, `Discarded`, `Failed` or `Lost`). A `Loaded` doesn't count, and nothing
+   (`Unloaded`, `Discarded`, `Failed`, `NoRoom` or `Lost`). A `Loaded` doesn't count, and nothing
    reloads.
 3. The part's folder is deleted on a blocking task, with the held folders and the reparse-point
    rule start-up uses (see [settings](settings.md#config-keys)). A folder already gone counts as
@@ -823,11 +830,27 @@ Once any audio was forwarded, a failure, including speech cut at
 its length limit, ends the reply's speech rather than changing voices. Either failure retires the
 worker; a Stop doesn't. A later reply can take the CPU route, or use a new GPU worker after the
 installer's bounded reload, one a session, so two slow replies leave the GPU voice off until a restart
-or a Retry. A memory refusal leaves the GPU unavailable until a later load; ordinary
-replies never retry the load. Each Speak's end says whether the GPU is at its memory budget. If it
-is and no other Speak starts within 10 seconds (a guess), the voice unloads the same way, as a load
-failure with no reload. One lock admits a Speak or retires the voice, so an unload never lands on a
-Speak that has started. The wait lets a reply finish; a longer pause inside one ends its speech. A
+or a Retry.
+
+**The voice leaves a full card alone.** The brain reads the whole card's free memory, whichever program
+uses the rest: the card's size from DXGI less Windows' `GPU Adapter Memory`, `Dedicated Usage` counter,
+matched by the card's LUID. It reads at two moments only, never while speaking and never on a timer:
+
+- **Before a load.** With less than 2 GiB + 256 MiB free no worker starts, and the CPU speaks. The next
+  reply is also spoken by the CPU and asks again, so the voice is back for a reply after that once there's
+  room.
+- **10 seconds after a Speak ended or was stopped, if no other has started** (a guess). With less than 256 MiB free (a guess) the voice unloads,
+  and the next reply asks for it the same way. The wait lets a reply finish; a longer pause inside one
+  ends its speech.
+
+The read runs on a blocking thread and counts as failed after 5 seconds (a guess). Loads and quiet voices
+share one read: while one hasn't returned, another counts as failed at once. A failed read logs one
+line and changes nothing else: the load goes ahead, and a quiet voice unloads only if its last Speak ended
+at the worker's own budget, as a load failure with no reload.
+shortcut: a computer with two cards big enough for the voice counts as unreadable, because the worker
+doesn't say which one it uses; match the card once it reports its LUID.
+
+One lock admits a Speak or retires the voice, so an unload never lands on a Speak that has started. A
 reply also keeps the spoken language it started with (`[voice] spoken_language`; see
 [settings.md](settings.md)), which is separate from the voice that speaks it. Phonon speaks only
 English, so for any other language the CPU route fails the reply's speech and it stays text. Only
@@ -914,7 +937,8 @@ flowchart LR
      reads the bytes that were hashed. mtmd opens the projector by name, which the hold keeps
      pinned: writers, deleters and renames are refused while the voice is loaded.
   3. Admission: the first discrete GPU must have `GPU_VOICE_BYTES` (2 GiB) plus 256 MiB free, or
-     the reply is `NoRoom { free, total }`.
+     the reply is `NoRoom { free, total }`. ggml-vulkan's number leaves out what other programs use,
+     so the brain reads the whole card before it starts the worker.
   4. The backbone with every layer on that one GPU (`LLAMA_SPLIT_MODE_NONE`, its only device);
      the projector on the same device, which must report LFM3-Audio with one channel and a rate
      of at most 48 kHz, whose 30 s fits a stream's byte budget; a context of 1,536 tokens with

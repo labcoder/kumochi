@@ -10,13 +10,17 @@ use kumochi_shell_core::link::Refusal;
 use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::voice::reply::Written;
 
+use super::reply::Answered;
 use super::{KeysLoss, KeysRole, KeysState, LinkState, Offer, Session, Settings};
 use crate::words::with_catalog;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PeekCopy {
     pub first: String,
+    /// Line one is a hold's reply, being written over two lines, and how much of it is.
+    pub reply: Option<Written>,
     pub state_end: Option<usize>,
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
@@ -76,7 +80,9 @@ impl PeekCopy {
 
     /// Whether the second line stands on its own: under a hint, the hint's column carries it.
     pub(crate) fn glance(&self) -> bool {
-        self.hint.is_none() && (!self.second.is_empty() || !self.model.is_empty())
+        self.hint.is_none()
+            && (self.reply.is_none() || self.action.is_some())
+            && (!self.second.is_empty() || !self.model.is_empty())
     }
 
     pub(crate) fn preset(mood: Mood) -> Self {
@@ -176,6 +182,8 @@ impl<'a> Glance<'a> {
 #[derive(PartialEq, Eq)]
 pub(super) struct Key<'a> {
     first: Text,
+    /// A hold's unspoken reply, in the state's place.
+    reply: Option<(Cow<'a, str>, Written)>,
     hint: Option<(Text, ShortcutChord)>,
     second: Option<Text>,
     detail: Cow<'a, str>,
@@ -205,6 +213,7 @@ impl<'a> Key<'a> {
     fn mood(mood: Mood) -> Self {
         Self {
             first: mood.word(),
+            reply: None,
             hint: None,
             second: None,
             detail: Cow::Borrowed(""),
@@ -333,6 +342,26 @@ impl<'a> Key<'a> {
         }
     }
 
+    /// Shows a hold's unspoken reply, or the word it came to, in the state's place. A new hold's
+    /// warning takes the card back.
+    pub(super) fn answer(self, answered: Option<&'a Answered>) -> Self {
+        let word = answered.and_then(Answered::word);
+        let reply = answered.and_then(Answered::words);
+        let warned = self.destructive || self.second == Some(Text::PeekTaskRunning);
+        if warned || (word.is_none() && reply.is_none()) {
+            return self;
+        }
+        Self {
+            first: word.unwrap_or(self.first),
+            reply,
+            hint: None,
+            second: None,
+            detail: Cow::Borrowed(""),
+            model: Cow::Borrowed(""),
+            ..self
+        }
+    }
+
     /// Says which model on this computer answers, in place of the default's name.
     pub(super) fn answered_by(self, local: Option<&'a str>) -> Self {
         match local {
@@ -363,6 +392,7 @@ impl<'a> Key<'a> {
     pub(super) fn stops(self, task: Option<&'a str>) -> Self {
         match task {
             Some(task) => Self {
+                reply: None,
                 hint: None,
                 second: None,
                 model: Cow::Borrowed(""),
@@ -380,6 +410,7 @@ impl<'a> Key<'a> {
         }
         let copy = self.render();
         *previous = Key {
+            reply: (self.reply).map(|(words, at)| (Cow::Owned(words.into_owned()), at)),
             detail: Cow::Owned(self.detail.into_owned()),
             model: Cow::Owned(self.model.into_owned()),
             stops: self.stops.map(|task| Cow::Owned(task.into_owned())),
@@ -424,6 +455,9 @@ impl<'a> Key<'a> {
                 first = sentence;
                 end
             };
+            if let Some((words, _)) = &self.reply {
+                (**words).clone_into(&mut first);
+            }
             let hint = self.hint.map(|(line, chord)| {
                 let (before, after) = words.around_keys(line);
                 Hint {
@@ -435,6 +469,7 @@ impl<'a> Key<'a> {
             });
             PeekCopy {
                 first,
+                reply: (self.reply.as_ref()).map(|(_, written)| *written),
                 state_end,
                 hint,
                 second: match self.stops.as_deref() {

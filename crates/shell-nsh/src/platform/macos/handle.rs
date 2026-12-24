@@ -85,6 +85,13 @@ fn put(own: usize, host: HostId, seat: Perched) -> bool {
         .is_some_and(|number| (there || stack(&[own, number], host)) && native::paint(seat.body))
 }
 
+/// Runs `serve` once the frame being shown is through: `NativeShell` runs what it is given inside a
+/// transaction of its own, and until that ends the system hears of no order made in it, so none
+/// could be confirmed.
+pub(super) fn after_frame(serve: fn()) {
+    native::next_turn(serve);
+}
+
 /// Ends a press on it that no grant has answered and takes it off the screen; whether it's gone.
 /// `AppKit` sends a drag to the window that was pressed, so one he is pulled by stays until that is
 /// over, with no pixel to press.
@@ -101,7 +108,7 @@ pub(super) fn retire() -> bool {
 /// Without `AppKit`: a panel that goes where it is told, unless the test has the system refuse.
 #[cfg(test)]
 pub(super) mod native {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use kumochi_shell_core::platform::host::HostId;
     use kumochi_shell_core::presence::kumo::Body;
@@ -121,6 +128,12 @@ pub(super) mod native {
         /// His window is on screen.
         pub(super) static PICTURE: Cell<bool> = const { Cell::new(true) };
         pub(super) static APP_HIDDEN: Cell<bool> = const { Cell::new(false) };
+        /// What waits for the frame to be through.
+        pub(super) static WAITING: RefCell<Vec<fn()>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn next_turn(serve: fn()) {
+        WAITING.with_borrow_mut(|waiting| waiting.push(serve));
     }
 
     pub(super) fn app_hidden() -> bool {
@@ -180,10 +193,15 @@ pub(super) mod native {
 
 #[cfg(test)]
 mod tests {
+    use async_channel::TryRecvError;
     use kumochi_shell_core::presence::kumo::Body;
 
-    use super::native::{APP_HIDDEN, BODY, HANDLE, IGNORED, KUMO, ORDERED, PICTURE, STANDING, UP};
+    use super::native::{
+        APP_HIDDEN, BODY, HANDLE, IGNORED, KUMO, ORDERED, PICTURE, STANDING, UP, WAITING,
+    };
     use super::*;
+    use crate::platform::shell::seat::{self, Pose};
+    use crate::ui::kumo::Sheet;
 
     const HOST: HostId = HostId {
         window: 9,
@@ -241,6 +259,38 @@ mod tests {
         assert!(grip(seat));
         assert!(grip(None));
         assert_eq!(up(), gone);
+    }
+
+    /// The view's poses come inside the frame that shows them, where no order can be confirmed. The
+    /// one that has him at rest on his seat brings the handle up, and he couldn't be picked up when
+    /// that one was served there. Mutations: serve it at once; hold the moving ones back too; serve
+    /// it with what is asked in the same frame.
+    #[test]
+    fn the_pose_that_has_him_at_rest_on_his_seat_is_served_after_its_frame() {
+        let body = sat(300.0).body;
+        let posed = |still| {
+            let (told, served) = async_channel::unbounded();
+            seat::pose(Pose {
+                sheet: Sheet::new(body, 1.0, 1.0, 1.0),
+                scale: 1.0,
+                body,
+                seat: Some(1),
+                still,
+                told,
+            });
+            served
+        };
+        // A pose that was served is gone, and its sender with it.
+        assert_eq!(posed(false).try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(WAITING.take().len(), 0);
+        let served = posed(true);
+        seat::dock(None);
+        seat::still();
+        assert_eq!(served.try_recv(), Err(TryRecvError::Empty));
+        for serve in WAITING.take() {
+            serve();
+        }
+        assert_eq!(served.try_recv(), Err(TryRecvError::Closed));
     }
 
     /// Mutations: order him, the handle, or him above everything, while Kumochi is hidden, which would

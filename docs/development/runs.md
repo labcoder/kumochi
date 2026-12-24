@@ -330,7 +330,8 @@ does: the row reads `NotRepeatable` for a message that can't be repeated. A repe
 starts with nothing current is an ordinary turn, so the store's refusal fails its run
 instead. A repeat carries no screenshot.
 
-A hold can't start while a repeat is admitting (`HoldFailure::Busy`), and a pending hold is
+A hold can't start while a repeat is admitting, or while a change of its chat's model waits for an
+earlier turn (`HoldFailure::Busy`): it would read the model being replaced. A pending hold is
 cancelled when a turn takes the owner or the run it would replace moves to another; a run
 that merely ends leaves it pending, and its submit answers a pin that moved. A typed turn is
 refused while a repeat is admitting. A `Stop`

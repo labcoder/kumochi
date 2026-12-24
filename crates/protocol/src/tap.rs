@@ -212,6 +212,7 @@ impl Tapped for ControlToShell {
             Self::LocalServer(_) => "LocalServer",
             Self::LocalModels { .. } => "LocalModels",
             Self::MovedToLocal { .. } => "MovedToLocal",
+            Self::LocalSlow { .. } => "LocalSlow",
             Self::HoldScreen { .. } => "HoldScreen",
             Self::FixtureEngineActive => "FixtureEngineActive",
             Self::ShellTuning { .. } => "ShellTuning",

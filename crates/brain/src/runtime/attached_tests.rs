@@ -47,6 +47,7 @@ fn half_upload() -> [DataToBrain; 2] {
 async fn a_dormant_attached_turn_is_refused_in_its_place() {
     let scratch = Scratch::new("attached-dormant");
     let mut brain = test_support::brain(&scratch, "0 text a");
+    brain.holds.refuse_images();
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {

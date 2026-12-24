@@ -675,22 +675,18 @@ pub fn ending(text: Text) -> Option<Ending> {
     }
 }
 
-/// How the peek's turn ends after a run took the hold over, or `None` while it waits on that
-/// run's speech. `level` is the run's playback on the open pair (`None` once the pair or its
-/// output went), `speaks` what the brain said of the reply's speech before its first text or
-/// drawing step (`Shown::speaks`), and `ended` the run's terminal phase, as it comes.
-pub fn answered_ending(
-    level: Option<Frontier>,
-    speaks: Option<bool>,
-    ended: Option<Phase>,
-) -> Option<Ending> {
+/// How the peek's turn ends after a run whose reply speaks took the hold over, or `None` while it
+/// waits on that speech. `level` is the run's playback on the open pair (`None` once the pair or
+/// its output went), and `ended` its terminal phase. A reply nothing speaks ends as
+/// [`super::reply::Outcome`] says.
+pub fn answered_ending(level: Option<Frontier>, ended: Option<Phase>) -> Option<Ending> {
     let Some(level) = level else {
         return Some(Ending::Dropped);
     };
     match ended {
         Some(Phase::Done) if level.heard => Some(Ending::Spoken),
         Some(_) => Some(Ending::Dropped),
-        None if speaks == Some(false) || (level.silent && !level.heard) => Some(Ending::Dropped),
+        None if level.silent && !level.heard => Some(Ending::Dropped),
         None => None,
     }
 }

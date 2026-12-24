@@ -4,9 +4,10 @@ use std::sync::mpsc;
 
 use async_channel::Sender;
 use kumochi_protocol::message::{
-    ClearChatOutcome, EraseState, EventId, PageEvent, PageEventKind, ThreadId,
+    ClearChatOutcome, EraseState, EventId, PageEvent, PageEventKind, RunId, ThreadId,
 };
 use kumochi_shell_core::link::LinkEvent;
+use kumochi_shell_core::threads::chat::Answer;
 use nsh_core::desktop::WindowState;
 use nsh_core::element::Environment;
 use nsh_core::tailwind::state::FOCUSED;
@@ -261,6 +262,62 @@ fn a_pressed_video_keeps_its_controls_in_view() {
     assert!(controls(&m) < 0.0, "{}", controls(&m));
     happens(&mut m, EventKind::Load, &SQUARE);
     assert!(controls(&m) < 0.0, "{}", controls(&m));
+}
+
+/// The line for a slow model stands under the newest message, whose video keeps its controls in view
+/// as that line comes and goes, for a reader at the end and one just above it. Mutation: take the
+/// line for a move by the reader.
+#[test]
+fn a_slow_models_line_leaves_the_newest_videos_controls_in_view() {
+    let slow = |m: &mut Mounted, slow: bool| {
+        m.tell(move |conversation, _| {
+            conversation.chat.with(|chat| {
+                if slow {
+                    chat.fixture_slow(MAIN, RunId(7));
+                } else {
+                    chat.fixture_ended(Answer::Stopped);
+                }
+            });
+            conversation.changed();
+        });
+        assert_eq!(m.says("hasn't started answering yet"), slow);
+    };
+    let seen = |m: &Mounted, when: &str| {
+        let pause = m.button("Pause").expect("it plays");
+        let past = past(m, pause);
+        assert!((-250.0..0.0).contains(&past), "{when}: {past}");
+    };
+    for above in [false, true] {
+        for comes in 0..3 {
+            let state = format!("above: {above}, comes: {comes}");
+            let said = [
+                (PageEventKind::AssistantText, &*lines(0, 30)),
+                (PageEventKind::User, ONE),
+            ];
+            let (mut m, asked) = chat(&said);
+            if above {
+                bring(&mut m, 0.0, "Line 29 ", 0.0);
+                low(&mut m, "Play video");
+            }
+            if comes == 0 {
+                slow(&mut m, true);
+            }
+            play(&mut m, &asked);
+            seen(&m, &format!("{state}, opened"));
+            if comes == 1 {
+                slow(&mut m, true);
+                seen(&m, &format!("{state}, the line came"));
+            }
+            happens(&mut m, EventKind::Load, &SQUARE);
+            seen(&m, &format!("{state}, its shape came"));
+            if comes == 2 {
+                slow(&mut m, true);
+                seen(&m, &format!("{state}, the line came"));
+            }
+            slow(&mut m, false);
+            seen(&m, &format!("{state}, the line went"));
+        }
+    }
 }
 
 const SQUARE: [(&str, f64); 3] = [("duration", 65.0), ("width", 640.0), ("height", 640.0)];

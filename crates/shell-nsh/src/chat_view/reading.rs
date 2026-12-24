@@ -13,7 +13,7 @@ use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 use crate::ui::control::RING_REACH;
 
 use super::pictures::Place;
-use super::{Input, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport};
+use super::{Bottom, Input, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport};
 
 /// The engine moves a list no nearer to a clamp than half a point, so an edge is in view from there.
 const CLAMP: f32 = 0.5;
@@ -137,7 +137,8 @@ impl List {
                 return None;
             }
             self.sizes.with(|sizes| {
-                let mut left = (from_end - self.bottom.get().blank.get_untracked()).0;
+                let Bottom { line, blank, .. } = self.bottom.get();
+                let mut left = (from_end - blank.get_untracked() - line.get_untracked()).0;
                 for (i, &(key, _)) in p.rows.iter().enumerate().rev() {
                     let size = *sizes.get(&key).filter(|s| s.width == width)?;
                     left -= size.height.0;

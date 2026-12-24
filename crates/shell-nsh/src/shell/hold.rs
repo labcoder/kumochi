@@ -41,6 +41,7 @@ use kumochi_shell_core::voice::{
 use crate::drawing::{Freeze, ReleaseTarget};
 
 use super::chat::boxed::{self, DrainSend};
+use super::reply::Answered;
 use super::{
     Act, Admission, Capture, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell, SurfaceEvent,
     WatchPhase,
@@ -57,9 +58,12 @@ pub(super) struct HoldOwner {
     /// The hold whose keys hold the talk Esc.
     escape: Option<GestureId>,
     /// The last failure and when it was noticed: the peek's line one for its linger.
-    failed: Option<(Instant, Text)>,
-    /// The run that took the last hold over, on its pair: its speech holds the peek's turn.
-    spoken: Option<(u64, RunId)>,
+    pub(super) failed: Option<(Instant, Text)>,
+    /// The run that took the last hold over: its speech or its words hold the peek's turn.
+    pub(super) answered: Option<Answered>,
+    /// Chat, Tasks, Settings or the window showed since the last hold began, so its reply stays off
+    /// the peek.
+    pub(super) covered: bool,
     /// The admitted hold's microphone until its running receipt is decided.
     mic: Option<Started>,
     /// Speaker stops for runs the brain took a stop of, offered in order; a hold's resume waits
@@ -542,7 +546,7 @@ impl Shell {
         let steps = self.owner(|mut owner, mut cx| owner.run(&mut cx, run, thread, phase, applied));
         let now = Instant::now();
         self.apply_hold(steps, now);
-        self.spoken_settle(Some((run, phase)), now);
+        self.answer_settle(Some((run, phase)), now);
         // A cancelled input can be named while an unrelated scene is waiting behind it.
         let session = (self.session.clone()).filter(|s| s.generation() == generation);
         if let Some((stop, session)) = applied.stop.take().zip(session) {
@@ -572,39 +576,6 @@ impl Shell {
         } else {
             self.tell_stop(session, ControlToBrain::Stop { run, revealed });
         }
-    }
-
-    /// `run` on the open pair, if its speech is bound there.
-    fn speaks(&self, run: RunId) -> Option<(u64, RunId)> {
-        let session = self.session.as_ref().filter(|session| session.open())?;
-        session.frontier().filter(|level| level.run == run)?;
-        Some((session.generation(), run))
-    }
-
-    /// Ends the peek's turn an answered hold's speech holds, as `owner::answered_ending` decides
-    /// from its run's playback, what the brain said of its speech and `state`, the run state
-    /// just applied if any.
-    fn spoken_settle(&mut self, state: Option<(RunId, Phase)>, now: Instant) {
-        let Some((generation, run)) = self.hold.spoken else {
-            return;
-        };
-        let level = (self.session.as_ref())
-            .filter(|session| session.generation() == generation && session.open())
-            .and_then(Session::frontier)
-            .filter(|level| level.run == run);
-        let speaks = (self.chat.runs().shown())
-            .filter(|shown| shown.run == run)
-            .and_then(|shown| shown.speaks);
-        let ended = state
-            .filter(|(at, phase)| {
-                *at == run && matches!(phase, Phase::Done | Phase::Failed | Phase::Interrupted)
-            })
-            .map(|(_, phase)| phase);
-        let Some(ending) = owner::answered_ending(level, speaks, ended) else {
-            return;
-        };
-        self.hold.spoken = None;
-        self.surface(SurfaceEvent::Peek(PeekEvent::TurnEnded(ending)), now);
     }
 
     /// Finishes the hold a selection retired: revokes only its input, ends it in the voice owner,
@@ -677,6 +648,7 @@ impl Shell {
     /// Quitting: hold-to-talk stops and a pending hold goes, with no step applied.
     pub(super) fn hold_quit(&mut self) {
         self.barge_quit();
+        self.hold.answered = None;
         let _turn_ended = self.owner(|mut owner, mut cx| owner.quit(&mut cx, || {}));
         self.release_talk();
     }
@@ -684,7 +656,7 @@ impl Shell {
     /// Steps the gates once something poked them or their deadline passed, and asks the pump to
     /// wake for the next.
     pub(super) fn hold_settle(&mut self, now: Instant) {
-        self.spoken_settle(None, now);
+        self.answer_settle(None, now);
         self.drain_stops(now);
         self.hold_resume(now);
         self.hold_collect(now);
@@ -1385,7 +1357,7 @@ impl Shell {
     }
 
     /// Applies the owner's steps in order, answering each ticket.
-    fn apply_hold(&mut self, steps: impl IntoIterator<Item = Step>, now: Instant) {
+    pub(super) fn apply_hold(&mut self, steps: impl IntoIterator<Item = Step>, now: Instant) {
         for step in steps {
             match step {
                 Step::Notice { text, .. } => {
@@ -1398,15 +1370,13 @@ impl Shell {
                 // older answer's speech end its turn.
                 Step::TurnBegan => {
                     self.hold.failed = None;
-                    self.hold.spoken = None;
+                    self.hold.answered = None;
+                    self.hold.covered = self.peek.as_ref().is_some_and(|peek| peek.shows().0);
                     self.wake_stage();
                 }
                 Step::TurnEnded(answered) => {
-                    // The run that took the hold over keeps its turn while its speech is bound;
-                    // `spoken_settle` drops it at once if that speech can't sound.
-                    if let Some(spoken) = answered.and_then(|run| self.speaks(run)) {
-                        self.hold.spoken = Some(spoken);
-                    } else {
+                    // The run that took the hold over keeps its turn until `answer_settle` ends it.
+                    if !answered.is_some_and(|run| self.hold_answered(run)) {
                         let ending = self.hold.state.status.and_then(owner::ending);
                         let ended = PeekEvent::TurnEnded(ending.unwrap_or(Ending::Dropped));
                         self.surface(SurfaceEvent::Peek(ended), now);

@@ -20,8 +20,8 @@ use crate::worker::{Cut, End, Stop, Stopped, converse};
 /// How long a worker that replied gets to exit before its job ends it.
 const REAP: Duration = Duration::from_secs(2);
 /// What the worker's job may commit in all.
-// shortcut: a trial bound above the decoder's 160 MiB and the 25 MiB input, not a measured
-// headroom; measure the largest admitted input on the reference machine before activation.
+// shortcut: a bound above the decoder's 160 MiB and the 25 MiB input. The largest inputs our tests
+// can make peaked at 187 MiB on the reference machine; one that needs more ends only its worker.
 const WORKER_MEMORY: usize = 512 * 1024 * 1024;
 
 /// Why sealing gave no image. It carries no path or image byte.

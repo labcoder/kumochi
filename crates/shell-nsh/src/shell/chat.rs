@@ -231,6 +231,8 @@ struct Model {
     tasks: Option<Visit>,
     runs: Runs,
     phase: Option<LiveAnswer>,
+    /// The run the brain last said still waits for the model on this computer.
+    slow: Option<RunId>,
     day_at: fn(i64) -> Day,
     rows: ChatRows,
     /// Browse's rows, while the conversation shows a task.
@@ -471,6 +473,7 @@ impl Model {
         self.threads.select(None);
         self.threads.settings = None;
         self.phase = None;
+        self.slow = None;
         self.handoff = None;
         self.retry_at = None;
         self.previews.disconnected();
@@ -515,6 +518,7 @@ impl Chat {
             drawing: None,
             runs: Runs::for_chat_history(),
             phase: None,
+            slow: None,
             day_at,
             rows: ChatRows::default(),
             task_rows: ChatRows::default(),
@@ -723,6 +727,19 @@ impl Chat {
         model
             .answer()
             .is_some_and(|a| a.answer == Answer::Writing && Some(a.thread) == model.member().0.open)
+    }
+
+    /// Whether the conversation's newest turn still waits for the model on this computer, past the
+    /// brain's `SLOW`.
+    pub(crate) fn slow(&self) -> bool {
+        let model = self.0.borrow();
+        model.answer().is_none()
+            && model.phase.is_some_and(|live| {
+                live.answer == Answer::Writing
+                    && !model.runs.main_run_cleared(live.run, live.thread)
+                    && model.member().0.open == Some(live.thread)
+                    && model.slow == Some(live.run)
+            })
     }
 
     pub(crate) fn handoff(&self) -> Option<AnswerHandoff> {
@@ -1046,6 +1063,20 @@ impl Chat {
             .iter()
             .map(|row| row.id)
             .collect()
+    }
+
+    /// `run` of `thread` waits for the model on this computer, past the brain's `SLOW`.
+    #[cfg(test)]
+    pub(crate) fn fixture_slow(&self, thread: ThreadId, run: RunId) {
+        let mut m = self.0.borrow_mut();
+        m.phase = Some(LiveAnswer {
+            thread,
+            run,
+            created_ms: 0,
+            answer: Answer::Writing,
+        });
+        m.slow = Some(run);
+        m.refresh();
     }
 
     /// Ends the live answer as the brain's terminal phase would.
@@ -1392,6 +1423,7 @@ impl Shell {
             LinkEvent::MovedToLocal { run, model, .. } => {
                 m.runs.moved_to_local(*run, model.clone());
             }
+            &LinkEvent::LocalSlow { run, .. } => m.slow = Some(run),
             LinkEvent::LinkPreview {
                 generation,
                 request,
@@ -1445,6 +1477,7 @@ impl Shell {
                     m.browse.settled(thread, run);
                 }
                 if applied.visible && m.phase.is_none_or(|a| a.run <= run) {
+                    m.slow = m.slow.filter(|_| phase == Phase::Thinking);
                     let answer = match phase {
                         Phase::Done => Answer::Done,
                         Phase::Interrupted => Answer::Stopped,
