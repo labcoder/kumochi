@@ -6,6 +6,7 @@ use kumochi_protocol::message::{ErrorKey, LocalServer, UserError};
 use kumochi_shell_core::settings::{LocalPress, LocalRow, LocalSection, LocalStatus};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{radio_group, theme};
+use nsh_core::SubmitBehavior;
 use nsh_core::element::{
     Accessible, ElementTarget, Interactive, IntoElement, Memo, ParentElement, ReadSignal, Signal,
     Styled, computed, dynamic, each, effect, font_scale, px, view, when,
@@ -141,7 +142,6 @@ fn connect(
     let label = strings.get(Text::LocalAddress);
     let typed = shown(screen, |local| local.typed.clone());
     let typed = move || typed.get().unwrap_or_default();
-    let busy = shown(screen, |local| local.busy);
     let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
     let notes = status(
         screen,
@@ -159,6 +159,7 @@ fn connect(
                     .value(typed)
                     .on_change(move |text: &str| change(LocalPress::Address(text.to_owned())))
                     .on_submit(move |_: &str| submit(LocalPress::Find))
+                    .submit_behavior(SubmitBehavior::Submit)
                     .accessibility_described_by(move || Some(notes))
                     .w(|| px(150.0 * font_scale().max(1.0)))
                     .max_w(relative(1.0))
@@ -172,7 +173,7 @@ fn connect(
             .child(action(
                 strings.get(Text::LocalFind),
                 Kind::Primary,
-                move || offline() || busy.get() == Some(true) || typed().trim().is_empty(),
+                move || offline() || typed().trim().is_empty(),
                 move || press(LocalPress::Find),
             ))
     })

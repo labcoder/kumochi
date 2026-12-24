@@ -390,6 +390,8 @@ impl Settings {
                 self.local.typed = text;
                 true
             }
+            // Another server's list would take the place of the one being saved.
+            LocalPress::Find if self.local_saving() => false,
             LocalPress::Find => {
                 let address = self.local.address();
                 self.local.wrong = address.is_none();

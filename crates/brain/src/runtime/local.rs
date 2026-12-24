@@ -353,6 +353,15 @@ impl Brain {
         }
     }
 
+    /// Checks the saved server unless it's Ready or being checked: a hold for it was refused, and it may
+    /// have started since its last check.
+    pub(super) fn look_for_server(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
+        if self.local.server.is_some() || self.local.check.is_some() {
+            return Ok(());
+        }
+        self.check_saved_server(Some(link))
+    }
+
     /// Checks `saved` against its server, or removes the local server with `None`, and tells the
     /// shell where it stands.
     pub(super) fn check_local_server(
