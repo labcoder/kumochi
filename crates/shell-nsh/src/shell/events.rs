@@ -359,6 +359,8 @@ pub(crate) enum HoldKey {
         qpc: u64,
         offer: Option<ScreenOffer>,
     },
+    /// The chord's keys went down over speech they may cut, so nothing warms.
+    OverSpeech,
     /// The hold was recognized and took the talk Esc, its generation the owner's to start or
     /// retire; or it armed none and took no Esc. `checked` is the shortcut lease it was heard
     /// under, if any.

@@ -94,6 +94,7 @@ impl Speaking {
             if let NativeEvent::Hold { key, .. } = &event {
                 names.push(match key {
                     HoldKey::Warm { .. } => "warm".to_owned(),
+                    HoldKey::OverSpeech => "over speech".to_owned(),
                     HoldKey::Recognized {
                         generation, cut, ..
                     } => {
@@ -145,7 +146,7 @@ impl Speaking {
 fn a_hold_over_queued_speech_stops_that_run_and_goes_on_once_the_pair_takes_it() {
     let mut speaking = Speaking::new();
     let (due, told) = speaking.hold();
-    assert_eq!(told, ["recognized Some((RunId(7), true)) armed true"]);
+    assert_eq!(told, ["over speech", "recognized Some((RunId(7), true)) armed true"]);
     assert_eq!(speaking.stops(), [(R7, true)]);
     assert_eq!(speaking.key_downs(), []);
     assert_eq!(speaking.wakes(), [due + RECHECK]);
@@ -158,6 +159,46 @@ fn a_hold_over_queued_speech_stops_that_run_and_goes_on_once_the_pair_takes_it()
     assert_eq!(speaking.key_downs(), [(G1, STAMP)]);
     assert_eq!(speaking.stops(), [(R7, true)], "stopped once");
     assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldPreparing));
+}
+
+/// The talk keys pause a video as they go down, which the root hears as `ChordDown`, over speech too:
+/// before the hold is recognized, stops anything or warms a microphone. Mutation: say nothing of a
+/// key-down that warms nothing.
+#[test]
+fn a_press_over_speech_pauses_a_video_at_its_key_down_and_warms_nothing() {
+    let mut speaking = Speaking::new();
+    speaking.shell.owed.clear();
+    chord(&speaking.keys, &KEYS, Edge::Down, speaking.t0);
+    speaking.pump(speaking.t0);
+    let downs = (speaking.shell.owed.iter())
+        .filter(|owed| matches!(owed, Owed::Next(Next::ChordDown)));
+    assert_eq!(downs.count(), 1);
+    assert_eq!((speaking.key_downs(), speaking.stops()), (vec![], vec![]));
+}
+
+/// Esc in Kumochi's own window or another app ends a hold that waits for speech to stop, as it ends
+/// one that listens: a video enlarged over the chat stays for the next press, and the hold never
+/// goes on. Mutation: ask only the owner, which hasn't heard of it, whether a hold takes Esc.
+#[test]
+fn esc_ends_a_waiting_hold_before_it_closes_an_enlarged_video() {
+    use kumochi_shell_core::escape::SpeechEscapeOwner::{Outside, Panel};
+
+    for owner in [Panel, Outside] {
+        let mut speaking = Speaking::new();
+        speaking.shell.chat.expand(Some(1));
+        let (due, _) = speaking.hold();
+        speaking.shell.key_escape(owner, due);
+        assert_eq!(speaking.shell.chat.expanded(), Some(1), "{owner:?}");
+        let status = speaking.shell.hold.state.status;
+        assert_eq!(status, Some(Text::HoldCancelled), "{owner:?}");
+        (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = None);
+        speaking.present(None);
+        speaking.pair(TurnBlock::Open);
+        speaking.tick(due + RECHECK);
+        assert_eq!(speaking.key_downs(), [], "{owner:?}");
+        speaking.shell.key_escape(owner, due + RECHECK);
+        assert_eq!(speaking.shell.chat.expanded(), None, "{owner:?}");
+    }
 }
 
 /// Esc while the hold waits ends that hold alone, and its Esc goes back; nothing more is
@@ -259,7 +300,7 @@ fn a_refused_cut_hold_stops_nothing() {
     }
     speaking.shell.apply(off);
     let (due, told) = speaking.hold();
-    assert_eq!(told, ["recognized Some((RunId(7), true)) armed true"]);
+    assert_eq!(told, ["over speech", "recognized Some((RunId(7), true)) armed true"]);
     assert_eq!(speaking.stops(), []);
     assert_eq!(speaking.key_downs(), []);
     assert_eq!(speaking.shell.hold.gates.draining(1), None);
@@ -309,7 +350,7 @@ fn a_cut_hold_stale_by_the_pump_s_turn_ends_silently() {
     speaking.shell.owed.clear();
     assert_eq!(
         speaking.pump(due),
-        ["recognized Some((RunId(7), true)) armed true"]
+        ["over speech", "recognized Some((RunId(7), true)) armed true"]
     );
     assert_eq!(speaking.stops(), []);
     assert_eq!(speaking.shell.hold.state.status, None);

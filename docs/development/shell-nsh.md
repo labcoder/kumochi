@@ -4049,7 +4049,9 @@ applies each call's steps at once.
   once it has applied `Connected`, clears it on a lost link, and publishes the drain as `cut`
   and `resume` change it. A view a connection ahead of or behind the keys reads nothing, since
   every read names the keys' own pair (the link's generation) and each field is filtered by its
-  pair; the pump's `go_on` checks the stamp's pair again. A cut chord sends no `Warm`, and its
+  pair; the pump's `go_on` checks the stamp's pair again. A cut chord sends `OverSpeech` at its
+  key-down in place of `Warm`: the root hears `ChordDown` from either, which pauses a playing video,
+  but only `Warm` warms the gate and the brain. Its
   `Recognized` carries the run and offer its key-down saw. The pump takes the input's freshness there,
   ends it silently if it went stale meanwhile (quitting, or its stamp or generation no longer
   current), and gives the drain one `PairRead`, gathered in one pass, at once and at every wake
@@ -4058,7 +4060,7 @@ applies each call's steps at once.
   The hold goes on through the owner's ordinary recognition, after the drain sent its `KeyDown`
   and took its inhibit. Keys up or Esc end the waiting hold alone with `HoldCancelled`; a cancel,
   a lost link or quit end it too. The owner never hears of a hold that doesn't go on, so it holds
-  no screen lease or marks.
+  no screen lease or marks, and `hold_takes_escape` asks for a waiting hold beside the owner's.
 - **Speaker stops.** A run's stop the brain took, from Esc or Stop, queues that run's
   speaker `Stop` (`SpeakerStops`), offered on the pump's next turn and again after
   `STOP_RETRY` while the output owner is busy; one never taken ends its pair. A run's stop the
