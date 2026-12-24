@@ -12,7 +12,7 @@ use super::anthropic::encode::NOTE;
 use super::{CallId, Opaque, ToolName, TurnEvent};
 use crate::connections::chat::reader::{Broken, End, Piece};
 use crate::connections::chat::request::{
-    Call, ChatBody, Message, Refused, StoredCall, object_arguments,
+    Call, ChatBody, Message, Refused, StoredCall, Thinking, object_arguments,
 };
 use crate::context::{InputItem, Jpeg, ModelRequest, Role};
 
@@ -29,6 +29,7 @@ pub(crate) fn encode(
     model: &LocalModelId,
     request: &ModelRequest,
     max_tokens: u32,
+    thinking: Thinking,
 ) -> Result<ChatBody, Refused> {
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(request.input.len());
     for item in &request.input {
@@ -94,7 +95,7 @@ pub(crate) fn encode(
             Part::Tool(call, output) => Message::Tool { call, output },
         });
     }
-    ChatBody::new(model, &messages, &request.tools, max_tokens)
+    ChatBody::new(model, &messages, &request.tools, max_tokens, thinking)
 }
 
 /// A message being gathered from the request's items.

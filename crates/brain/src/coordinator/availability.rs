@@ -295,7 +295,7 @@ pub(crate) fn model_unavailable() -> UserError {
     .expect("one action is within the limit")
 }
 
-/// The reason a local run gets when the server it was bound to is gone or replaced: a task never
+/// The reason a local run gets when the server it was bound to is gone or replaced: a run never
 /// moves to another server.
 pub(crate) fn local_moved() -> UserError {
     ErrorKey::LocalMoved.into()
@@ -925,7 +925,8 @@ impl Coordinator {
     }
 
     /// Ends the current run as failed, telling the shell why. A generic `Engine` refusal before
-    /// any grant that could carry this user turn is saved as `Refused` and `NotSent`: an inline
+    /// any grant that could carry this user turn is saved as `NotSent` with the cause
+    /// `history_failure::refused` gives it: an inline
     /// rewrite may have sent the previous summary, never this turn. Any other failure, and any
     /// after that grant, stays as given.
     #[track_caller]
@@ -937,12 +938,13 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
         let current = self.current(run)?;
+        let refused = super::history_failure::refused(reason.key());
         current.error = Some(reason);
         let failure = match failure {
             Failure::Engine if current.progress.first_grant.is_none() => {
                 super::history_failure::from_evidence(
                     current,
-                    HistoryFailureCause::Refused,
+                    refused,
                     Some(DeliveryProof::NotSent),
                 )
             }

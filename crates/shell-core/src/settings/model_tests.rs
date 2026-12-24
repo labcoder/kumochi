@@ -543,6 +543,79 @@ fn a_correlated_default_waits_for_its_save_before_asking_again() {
     }
 }
 
+/// Once the user presses "Use the default", no picture has a model to go to until the brain says what
+/// the chat now holds, so none can go to the model it had: not when the change's answer is late, nor
+/// after leaving the chat and coming back. Mutation: name the last answer while a change is out.
+#[test]
+fn no_picture_goes_while_a_model_change_is_unanswered() {
+    let now = Instant::now();
+    let mut settings = Settings::default();
+    settings.set_view(
+        saved(choice("m-0", Effort::Low, ChatGpt)),
+        Update::Unsolicited,
+    );
+    settings.set_models(ChatGpt, vec![info("m-0"), info("m-1")]);
+    let both = ["m-0", "m-1"].map(|slug| ModelSlug::new(slug).expect("slug"));
+    settings.set_image_models(ChatGpt, Some(both.to_vec()));
+    let mut accounts = Connections::default();
+    accounts.set_session(Some(1));
+    let signed_in = LinkEvent::Account {
+        generation: 1,
+        view: AccountView::SignedIn {
+            email: None,
+            plan: PlanState::Enabled,
+            recovery: None,
+        },
+    };
+    let _ = accounts.receive(&signed_in, now, |_| true);
+    let known = |slug| {
+        Recipient::Known(kumochi_protocol::message::ScreenRecipient {
+            connection: ChatGpt,
+            slug: ModelSlug::new(slug).expect("slug"),
+        })
+    };
+    let nobody = |runs: &Runs| {
+        assert_eq!(
+            Recipient::of(runs, &settings, &accounts),
+            Recipient::Unknown
+        );
+        assert_eq!(
+            runs.screen_request_target(&settings),
+            ScreenTarget::Unsettled
+        );
+        assert_eq!(runs.screen_target(&settings), ScreenTarget::Unsettled);
+    };
+    for leaves in [false, true] {
+        let mut runs = answered(Some(ChoiceRead::Found {
+            choice: SavedChoice::Chosen(choice("m-1", Effort::Low, ChatGpt)),
+            revision: ChoiceRev(1),
+        }));
+        assert_eq!(Recipient::of(&runs, &settings, &accounts), known("m-1"));
+        runs.set_model(None, now).expect("a write");
+        nobody(&runs);
+        if leaves {
+            assert!(runs.select_thread(None));
+            assert!(runs.select_thread(Some(ThreadId(9))));
+            nobody(&runs);
+        }
+        let late = now + crate::runs::MODEL_WRITE_TIME;
+        let Some(ControlToBrain::ReadModel { request, thread }) = runs.model_read(late) else {
+            panic!("a read after the change");
+        };
+        nobody(&runs);
+        let reply = ControlToShell::ThreadModelRead {
+            request,
+            thread,
+            result: ChoiceRead::Found {
+                choice: SavedChoice::Inherit,
+                revision: ChoiceRev(2),
+            },
+        };
+        runs.apply_model(&reply, late);
+        assert_eq!(Recipient::of(&runs, &settings, &accounts), known("m-0"));
+    }
+}
+
 /// Who an attached image would go to, by the brain's committed answers alone. Mutations: name the
 /// queued default; take an unlisted model as known; ignore the account's change; read an unsaid
 /// answer on images as yes, or as no.

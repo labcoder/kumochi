@@ -2019,7 +2019,11 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         });
         found.append(&mut page.faults);
 
-        for shown in [None, Some(VoiceDisplay::with_languages())] {
+        for shown in [
+            None,
+            Some(VoiceDisplay::with_languages()),
+            Some(VoiceDisplay::with_every_voice()),
+        ] {
             let mut page = Saving::open(Section::Voice, width, scale);
             voice_saves(&mut page, shown);
             found.append(&mut page.faults);
@@ -2370,6 +2374,31 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
         }
         old = mine;
     }
+}
+
+/// Someone who looks for a server stays where they pressed: Enter keeps the focus in the address, and
+/// Find models isn't disabled while the list is read, since the system takes the focus from a disabled
+/// control. Mutations: let Enter end the edit; disable the button while it's busy.
+#[test]
+fn looking_for_a_server_keeps_the_focus() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    for busy in [false, true] {
+        page.show(move |s| {
+            s.local = Some(Arc::new(LocalSection {
+                typed: "127.0.0.1:11434".to_owned(),
+                busy,
+                ..LocalSection::default()
+            }));
+        });
+        let find = catalog().get(Text::LocalFind);
+        let (_, now) = page.named(AccessibilityRole::Button, &find);
+        assert!(!now.state.disabled, "busy: {busy}");
+    }
+    let mut inputs = page.page.items.iter().filter_map(|item| match item {
+        MountItem::Input { config, .. } => Some(config.submit()),
+        _ => None,
+    });
+    assert!(inputs.all(|submit| submit == nsh_core::SubmitBehavior::Submit));
 }
 
 /// Whatever the server on this computer answers, its address and buttons stay where they were, and

@@ -216,6 +216,8 @@ struct Ollama {
     /// Takes the next load's connection, which then goes unanswered.
     loading: Mutex<Option<oneshot::Sender<TcpStream>>>,
     asked: Mutex<Vec<String>>,
+    /// Ends the server, whose port then refuses connections.
+    serving: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
 }
 
 /// Runs an [`Ollama`] whose model `m` is `entries`. It says in `/api/ps` that `m` is loaded with
@@ -230,9 +232,10 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
         loaded: Mutex::new(loaded),
         loading: Mutex::default(),
         asked: Mutex::default(),
+        serving: std::sync::OnceLock::new(),
     });
     let kept = Arc::clone(&server);
-    tokio::spawn(async move {
+    let serving = tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.expect("accept");
             let request = read_request(&mut stream).await;
@@ -256,6 +259,9 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 ("application/json", format!(r#"{{"models":[{models}]}}"#))
             } else if request.starts_with("GET /api/version ") {
                 ("application/json", r#"{"version":"0.40.19"}"#.to_owned())
+            } else if request.starts_with("POST /api/show ") {
+                let shown = r#"{"thinking":{"values":[false,true],"default":true}}"#;
+                ("application/json", shown.to_owned())
             } else if request.starts_with("POST /api/chat ") {
                 if let Some(loading) = kept.loading.lock().expect("kept").take() {
                     kept.asked.lock().expect("kept").push(request);
@@ -281,6 +287,7 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 .expect("write");
         }
     });
+    server.serving.set(serving).expect("one server");
     server
 }
 
@@ -364,6 +371,8 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
 
 /// The fields of the compact drawing tool, the only one a local model is offered.
 const COMPACT: [&str; 3] = ["alt", "links", "shapes"];
+/// What every turn says to an Ollama whose model can answer without thinking first.
+const UNTHINKING: &str = r#""reasoning_effort":"none""#;
 
 fn names(fields: &[&str]) -> BTreeSet<String> {
     fields.iter().map(|&field| field.to_owned()).collect()
@@ -420,14 +429,17 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
                 "GET /api/ps HTTP/1.1",
                 "POST /api/chat HTTP/1.1",
                 "GET /api/ps HTTP/1.1",
+                "POST /api/show HTTP/1.1",
                 "POST /v1/chat/completions HTTP/1.1",
                 "GET /api/tags HTTP/1.1",
                 "GET /api/ps HTTP/1.1",
+                "POST /api/show HTTP/1.1",
                 "POST /v1/chat/completions HTTP/1.1",
             ]
         );
         for turn in turns(&asked) {
             assert!(turn.contains(r#""model":"m:local""#), "{turn}");
+            assert!(turn.contains(UNTHINKING), "{turn}");
             assert_eq!(drawing(&turn), (Some(answer), names(&COMPACT), false));
         }
         brain.close().await;
@@ -541,7 +553,11 @@ async fn a_listed_size_is_the_one_a_turn_is_fitted_to() {
     answered(&mut brain, &scratch, 1, "words").await;
     let asked = server.asked.lock().expect("kept").clone();
     let posts = asked.iter().filter(|request| request.starts_with("POST "));
-    assert_eq!(posts.count(), 1, "only the turn");
+    assert_eq!(
+        posts.count(),
+        2,
+        "only the question on thinking and the turn"
+    );
     let turn = turns(&server).pop().expect("a turn");
     assert!(turn.contains(r#""max_tokens":2048"#), "{turn}");
     brain.close().await;
@@ -568,9 +584,11 @@ async fn a_server_that_reports_its_size_once_loaded_may_answer_at_length_from_th
             "GET /api/ps HTTP/1.1",
             "POST /api/chat HTTP/1.1",
             "GET /api/ps HTTP/1.1",
+            "POST /api/show HTTP/1.1",
             "POST /v1/chat/completions HTTP/1.1",
             "GET /api/tags HTTP/1.1",
             "GET /api/ps HTTP/1.1",
+            "POST /api/show HTTP/1.1",
             "POST /v1/chat/completions HTTP/1.1",
         ]
     );
@@ -613,6 +631,36 @@ async fn older_turns_that_no_longer_fit_are_left_out_and_said_once() {
     brain.close().await;
 }
 
+/// What the store kept of why its only run ended.
+fn saved_reason(scratch: &Scratch) -> String {
+    let store = Store::open(&scratch.db()).expect("reopen");
+    let reason = store
+        .conn_for_tests()
+        .query_row("SELECT reason FROM runs", [], |row| row.get(0));
+    reason.expect("one run")
+}
+
+/// A message to a server that has stopped since it was checked is kept, and saved as never sent for
+/// that reason, so the chat can say to start the server. Mutation: save it as any other failure.
+#[tokio::test]
+async fn a_message_to_a_server_that_has_stopped_keeps_why() {
+    let scratch = Scratch::new("local-turn-stopped");
+    let (brain, server) = on_ollama(&scratch, 4_096).await;
+    let serving = server.serving.get().expect("serving");
+    serving.abort();
+    while !serving.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        Box::pin(refused(brain, Some(TASK))).await,
+        (Some(ErrorKey::LocalNotAnswering), false)
+    );
+    assert_eq!(
+        saved_reason(&scratch),
+        "connection/local_not_answering/not_sent"
+    );
+}
+
 /// A message too long for the model's context on its own is refused as that, and never sent.
 #[tokio::test]
 async fn a_message_longer_than_the_context_is_refused_unsent() {
@@ -622,6 +670,7 @@ async fn a_message_longer_than_the_context_is_refused_unsent() {
         Box::pin(refused_text(brain, Some(TASK), &"x".repeat(9_216))).await,
         (Some(ErrorKey::LocalTooLong), false)
     );
+    assert_eq!(saved_reason(&scratch), "connection/local_too_long/not_sent");
     assert_eq!(turns(&asked), Vec::<String>::new());
 }
 
@@ -659,7 +708,11 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
             .filter(|request| request.starts_with("POST "))
             .count()
     };
-    assert_eq!(posts(), 2, "the load and the turn");
+    assert_eq!(
+        posts(),
+        3,
+        "the load, the question on thinking and the turn"
+    );
     *server.entries[1].lock().expect("kept") = r#"{"model":"m","remote_model":"big"}"#.to_owned();
     brain.offline(Input::Turn {
         turn: 2,
@@ -674,7 +727,7 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
     })
     .await
     .expect("the second turn fails");
-    assert_eq!(posts(), 2, "nothing of the second is sent");
+    assert_eq!(posts(), 3, "nothing of the second is sent");
     brain.close().await;
 }
 
@@ -702,7 +755,11 @@ async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
         let asked = server.asked.lock().expect("kept").clone();
         let posts = asked.iter().filter(|request| request.starts_with("POST "));
         let posts: Vec<_> = posts.collect();
-        assert_eq!(posts.len(), 3, "the load and two rounds");
+        assert_eq!(
+            posts.len(),
+            4,
+            "the load, the question on thinking and two rounds"
+        );
         for post in posts {
             assert!(post.contains(r#""model":"m:local""#), "{post}");
         }
@@ -710,7 +767,7 @@ async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
 }
 
 /// A model that only sends drawings that are refused gets three retries, then no tool, so it answers
-/// in words. Its next answer may draw again.
+/// in words. Its next answer may draw again. None of its rounds may think, whatever came before.
 #[tokio::test]
 async fn a_model_whose_drawings_are_refused_answers_in_words_after_three_retries() {
     let scratch = Scratch::new("local-turn-refused-draws");
@@ -730,6 +787,7 @@ async fn a_model_whose_drawings_are_refused_answers_in_words_after_three_retries
             })
             .collect();
         assert_eq!(offers.len(), sent);
+        assert!(turns.iter().all(|turn| turn.contains(UNTHINKING)));
         let [tries @ .., last] = &offers[sent - 5..] else {
             unreachable!()
         };

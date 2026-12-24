@@ -4458,6 +4458,7 @@ fn refused_with_voice(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>) {
         speech_input: ready,
         spoken_replies: ready,
         multilingual: None,
+        gpu: None,
     };
     shell.apply(LinkEvent::Voice {
         generation: 1,

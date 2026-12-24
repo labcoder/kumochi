@@ -168,6 +168,15 @@ impl fmt::Debug for StoredCall {
     }
 }
 
+/// Whether a request says anything about the model thinking first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Thinking {
+    /// Nothing, so the server decides.
+    Unsaid,
+    /// Not to. Only Ollama is told, for a model it says can answer without.
+    Off,
+}
+
 /// Why no body was built; nothing was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Refused;
@@ -180,7 +189,7 @@ pub(crate) struct ChatBody {
 
 impl ChatBody {
     /// The streamed request for `model` with `messages`, offering `tools`, for an answer of at most
-    /// `max_tokens`.
+    /// `max_tokens`, with `thinking` as said.
     ///
     /// # Errors
     /// [`Refused`] unless each assistant message's calls are answered once each, in order, by
@@ -192,6 +201,7 @@ impl ChatBody {
         messages: &[Message<'_>],
         tools: &[ToolSchema],
         max_tokens: u32,
+        thinking: Thinking,
     ) -> Result<Self, Refused> {
         let pictured = checked(messages)?;
         let wire = Wire {
@@ -200,6 +210,7 @@ impl ChatBody {
             tools: Offers(tools),
             max_tokens,
             stream: true,
+            reasoning_effort: (thinking == Thinking::Off).then_some("none"),
         };
         let len = serialized_len(&wire);
         if len > MAX_REQUEST_BYTES {
@@ -291,6 +302,8 @@ struct Wire<'a> {
     tools: Offers<'a>,
     max_tokens: u32,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
 }
 
 impl Serialize for Message<'_> {

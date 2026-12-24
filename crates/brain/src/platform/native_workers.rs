@@ -146,7 +146,9 @@ fn start_voice(
     }
     let fetcher = Arc::new(voice::download::Online(models.clone()));
     let (gpu_reports, gpu_heard) = Reports::new();
-    let gpu = (GPU_VOICE_ENABLED && windows_x64).then(|| {
+    let gpu_voice = GPU_VOICE_ENABLED && windows_x64;
+    let fits = gpu_voice && voice::gpu::fits(crate::platform::installed_memory());
+    let gpu = fits.then(|| {
         voice::gpu::Gpu::start(
             exe.to_path_buf(),
             Arc::clone(jobs),
@@ -161,6 +163,9 @@ fn start_voice(
         [stt_heard, tts_heard, gpu_heard, supertonic_heard],
         fetcher,
     );
+    if gpu_voice {
+        brain.find_card_voice();
+    }
 }
 
 /// The folder Claude Code's sign-in folder is made in: Kumochi's folder under the local

@@ -326,17 +326,23 @@ rows read as `thread` and `words` with no model:
 |---|---|
 | `kind` | `main` for Kumo's thread, `thread` for a task. A unique partial index allows one `main`. It keeps these two values for good: changing a `CHECK` rebuilds the table, so later facts (origin, parent, archive) get their own nullable columns |
 | `title_source` | Who wrote the title: `words` (the first turn's first line, from `BeginTurn`), `model` or `user` |
-| `model`, `effort`, `connection` | The saved route, model and effort. Version 9 adds `connection` and backfills selected older rows as ChatGPT. Only three unset fields mean no choice; a partial row, invalid slug or unknown connection fails the read rather than falling back to another model. Pages retain the saved route/model independently of sign-in and catalogs; an unknown effort displays Medium without changing the saved row. An unknown connection fails the whole thread list and search read, so a new connection kind needs a schema version that older builds refuse. The spellings `chatgpt`, `anthropic_key`, `claude_code` and `local_chat` come from the kind's [facts](runs.md#connection-facts), which round bodies' `kind` shares. A shipped build writes no `local_chat` yet, since the choice of a local model is saved only while its server is ready and serves it, and none is while `LOCAL_CHAT` is off. A turn whose route is local and that arrived with no local server ready fails with the reason none was (`LocalOff` while the switch is off) before its text, title or thread is stored. So does one in a thread with no saved route while the default may name a local model but can't be used (an unreadable settings file, or a malformed local default), as `ConfigUnreadable`. These refusals keep nothing, so the shell returns the typed text to an empty composer. A thread with no saved route follows the default the settings hold as the turn is written; with none saved and no ChatGPT account, that's the model of the saved local server. `Store::set_model` answers `Failed` for a task holding any run that wasn't for the cloud, so its words stay with the model that has them; a task with none, and Kumo's chat, may always change. |
-| `local_tag` | Version 15. The eight-byte tag of the local server a task is bound to, NULL for every other thread, Kumo's chat included. The task's first local turn stamps it in its own transaction (`Store::begin_routed_turn`), and saves the default's choice with it when the task only followed a local default. That needs a live task whose choice, its own or the default's, is `local_chat` with an effort this build can run and the arriving server's own name, and no run of unknown origin (a task saved local after it had history, which version 14 allowed). A later turn is stored only under the same tag, and only while the tag's `local_tags` row names the same endpoint and model the turn arrived under (version 20): another server's turn, a tag with no recorded identity that a thread or run still names, the zero tag, a screen the coordinator didn't take for that server while it takes pictures, or a turn that arrived with no local server ready is refused with nothing written. A screen it did take for it goes in the run's row as a held turn's does. Nothing in a shipped build stamps it while `LOCAL_CHAT` is off |
+| `model`, `effort`, `connection` | The saved route, model and effort. Version 9 adds `connection` and backfills selected older rows as ChatGPT. Only three unset fields mean no choice; a partial row, invalid slug or unknown connection fails the read rather than falling back to another model. Pages retain the saved route/model independently of sign-in and catalogs; an unknown effort displays Medium without changing the saved row. An unknown connection fails the whole thread list and search read, so a new connection kind needs a schema version that older builds refuse. The spellings `chatgpt`, `anthropic_key`, `claude_code` and `local_chat` come from the kind's [facts](runs.md#connection-facts), which round bodies' `kind` shares. A shipped build writes no `local_chat` yet, since the choice of a local model is saved only while its server is ready and serves it, and none is while `LOCAL_CHAT` is off. A turn whose route is local and that arrived with no local server ready fails with the reason none was (`LocalOff` while the switch is off) before its text, title or thread is stored. So does one in a thread with no saved route while the default may name a local model but can't be used (an unreadable settings file, or a malformed local default), as `ConfigUnreadable`. These refusals keep nothing, so the shell returns the typed text to an empty composer. A thread with no saved route follows the default the settings hold as the turn is written; with none saved and no ChatGPT account, that's the model of the saved local server. Any live thread's choice may change, whatever turns it holds. A task that follows a local default is set to that model by its first local turn, so a later cloud default, such as after a sign-in, never moves it to a cloud model by itself; only the person's own change does. Kumo's chat keeps following the default. |
+| `local_tag` | Version 15. No longer written or read: it named the one local server a task was tied to. Version 21 gave each of that task's runs the tag, and the run is what says who a turn is for |
 
-`local_tags` (version 20) records each local tag's identity: `tag`, the eight bytes a thread's
+A turn for a local server (`Store::begin_routed_turn`) needs a live thread whose choice, its own or the
+default's, is `local_chat` with an effort this build can run and the arriving server's own name. It's
+refused with nothing written for the zero tag, for another server than the choice names, for a screen
+the coordinator didn't take for that server while it takes pictures, or when no local server was ready
+as it arrived. A screen it did take goes in the run's row as a held turn's does.
+
+`local_tags` (version 20) records each local tag's identity: `tag`, the eight bytes a run's
 `local_tag` holds, with the `endpoint` and `model` it named. `bind_local` reads it in the turn's
 transaction. A row that differs from the arrival's endpoint and model refuses the turn as moved;
-a missing row refuses too when any thread or run still names the tag, since a pre-version-20 binding has
-an unknown identity and is never adopted by a new endpoint; otherwise the bind writes the row.
-The row goes when the last thread or run naming its tag is removed, in the same transaction as that
+a missing row refuses too when any run still names the tag, since a turn from before version 20 has
+an unknown server and is never adopted by a new endpoint; otherwise the bind writes the row.
+The row goes when the last run naming its tag is removed, in the same transaction as that
 delete, so the table returns to zero with them. The check's probe keeps no memory of
-tags: a reused tag can become ready again, and the binding and the engine's admission against
+tags: a reused tag can become ready again, and this row and the engine's admission against
 the run's frozen arrival identity are what refuse the send.
 
 ### Who a run is for
@@ -368,18 +374,27 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   lost with nothing written stays local for good, and so does one whose mark couldn't be written or
   whose brain ended before it heard of the write. When the mark lands after the run ended, the
   thread's page is announced again.
-  Until then other threads aren't told of that turn, or of the whole task when it's the first, but the
-  task isn't tied to a local model (`TIED`): its own cloud requests leave that run out.
-- **Kumo's chat** can hold both kinds, so `Snapshot::conversation` filters its runs, and
-  `uncovered` and `span` give a summary the cloud's alone.
-- **A task** is one or the other for good from its first local turn, and none of its own requests go
-  to a cloud model after it (`TIED`). Turns sent on that never left don't tie it.
+  Until then other threads aren't told of that turn, or of the whole task when it's the first, and the
+  task's own cloud requests leave that run out.
+- **Kumo's chat and a task** can each hold both kinds, so `Snapshot::conversation` filters their runs,
+  and `first_ask`, `uncovered` and `span` make a title and a summary from the cloud's alone. Nothing
+  ties a thread to a model: its next turn goes to whichever its choice names then.
+- **A turn keeps its model.** A change of the thread's choice doesn't touch a run under way, whose later
+  requests keep the model it started on. While the first build of a turn that arrived with a local
+  server ready hasn't read its model, the change waits for that (`Coordinator::turn_waits`), so the turn
+  isn't read as another model's. It never waits for the server to load that model. A turn sent after the
+  change is stored after it, so it goes to the new model. A picture already on its way when the change is
+  asked for goes to the model it was sent to, or to none: it's refused when the change is stored before its
+  model is read, or when its run's first build finds another model picked. While the change is unanswered
+  the shell sends no other picture.
 - **What Kumo's cloud requests are told of a task**, by search, `read_history`, the task list and
   quoted results, is worked out from its cloud runs alone (`CLOUD_EVENT`, `CLOUD_USE`): the hits and
   whether there are more, the events and where a range goes on, the last use and so the list's order,
   whether it's working and how it ended. The whole task is left out, title included, when its first
   run isn't the cloud's, since its title may be those words, when its choice is local now, or when it
-  holds words no run wrote (`LOCAL_THREAD`), and its deletion note is shown to the user alone. While no
+  holds words no run wrote (`LOCAL_THREAD`), and its deletion note is shown to the user alone. Asked for by id, in a read, a
+  search or a `focus`, it answers what an id with no task does. That includes the task's own cloud
+  requests, since a read shows the title. While no
   stored run is anyone but the cloud's, a query looks no run up row by row. A title the user typed can
   reach a cloud model, as any task's can, whatever the task holds.
 - **Repeats.** A turn is sent again only to a reader that may read it. One that isn't the cloud's goes to
@@ -427,7 +442,7 @@ not an unset selection. This replaces the old unknown-effort-to-default-model fa
   written choice and revision, `Missing` for a hidden, missing or unrepresentable id, `Failed` for a
   failed write or an operation refused before the store. `Snapshot::model_choice` is the by-id read.
   A change waits for a turn of its thread that isn't in the store yet, and for one sent on to a cloud
-  model by name until its first build is routed.
+  model by name, or that arrived with a local server ready, until its first build has read its model.
   An unknown effort reads as `Unavailable` and a run refuses it, matching that read; a list row still
   shows it as Medium. Neither write touches ordering, activity or history. Write failures log only
   fixed text.
@@ -534,7 +549,8 @@ no delivery proof (`unproven`). Reasons written before `unproven` read unchanged
 decodes a reason it doesn't know as no recorded cause, so it reads an `unproven` turn as a generic
 failure that offers Ask again. A turn whose run the brain refused with a generic `Engine` failure
 before any grant that could carry this user turn is saved as `connection/refused/not_sent`, so it
-reads Not sent and offers Try again; a specific cause keeps its own code. An older build's store
+reads Not sent and offers Try again; a specific cause keeps its own code, the model on this computer's
+(`local_not_answering` and the five after it) included. An older build's store
 decoder reads that reason as a generic failure that offers Ask again, as every such refusal read
 before.
 

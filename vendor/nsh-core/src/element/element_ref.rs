@@ -606,6 +606,7 @@ impl ElementRef {
     /// Keeps row `index` of a list `from_top` below the start of its
     /// viewport as rows change around it, moving a wheel's glide or a
     /// gesture along where [`Self::scroll_to_index`] would end it.
+    /// Only for a list that isn't inverted and owns its scroll.
     pub fn keep_index(&self, index: u32, from_top: Points) {
         self.send(Command::KeepIndex { index, from_top });
     }

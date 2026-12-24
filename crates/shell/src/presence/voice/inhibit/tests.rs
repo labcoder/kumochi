@@ -92,6 +92,7 @@ fn voice_input_off_takes_no_inhibit(cx: &mut TestAppContext) {
                             speech_input: PartState::NotInstalled,
                             spoken_replies: PartState::Ready,
                             multilingual: None,
+                            gpu: None,
                         },
                     );
                 });

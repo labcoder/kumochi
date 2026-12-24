@@ -47,6 +47,8 @@ pub(crate) use answer::{LINK_SCHEMES, plain};
 pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
 pub(crate) use row::under_newest;
+#[path = "chat_view/lightbox.rs"]
+mod lightbox;
 #[path = "chat_view/pictures.rs"]
 mod pictures;
 #[path = "chat_view/reading.rs"]
@@ -152,6 +154,18 @@ struct Page {
 impl Page {
     fn stored_key(&self, key: RowKey) -> RowKey {
         self.alias.as_ref().map_or(key, |alias| alias.stored(key))
+    }
+
+    /// Whether the top of `key`'s stored activity row has changed since `old`, as when an older page
+    /// brings the start of its run. Its newest event, which keys it, stays.
+    fn joined(&self, old: &Self, key: RowKey) -> bool {
+        let first = |page: &Self| {
+            page.rows.iter().find_map(|&(k, row)| match row {
+                Row::Work(work) if k == key => work.events.map(|(first, _)| first),
+                _ => None,
+            })
+        };
+        matches!((first(old), first(self)), (Some(was), Some(now)) if was != now)
     }
 
     /// The space at the top of row `at`, under the row before it.
@@ -405,7 +419,10 @@ impl Conversation {
                     gap(&page, page.stored_key(key)) - self.page.with_untracked(|old| gap(old, key))
                 };
                 if let Some(mut place) = self.known_end.get() {
-                    place.inset += px(widened(place.key));
+                    place.joined |= self.page.with_untracked(|old| page.joined(old, place.key));
+                    if !place.joined {
+                        place.inset += px(widened(place.key));
+                    }
                     place.key = page.stored_key(place.key);
                     self.known_end.replace(
                         page.rows
@@ -562,6 +579,8 @@ struct RowPlace {
     key: RowKey,
     inset: Points,
     size: Size<Points>,
+    /// The row's top has changed since, so only what is under the row is still in place.
+    joined: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -746,6 +765,16 @@ impl List {
             });
             let stamp = self.invalidate();
             if active && width.0 > 0.0 {
+                // The row still has its old size here: its new one comes with the next layout.
+                if let Some(place) = conversation.known_end.get().filter(|p| p.joined) {
+                    let own = RowPlace {
+                        joined: false,
+                        ..place
+                    };
+                    conversation
+                        .known_end
+                        .replace(self.row_under(place).or(Some(own)));
+                }
                 // With the new rows, not a frame later: at its very start the list holds no row.
                 let held =
                     self.viewport.get() == visit.map(|v| (v, Viewport::Measured)) && self.hold();
@@ -755,6 +784,8 @@ impl List {
                         && self.height.get_untracked() == height
                         && conversation.page.with_untracked(|p| p.mapping) == mapping
                         && self.serial.get().0 == stamp
+                        // Rows about to change would renumber the row a scroll here names.
+                        && self.current_mapping() == Some(mapping)
                     {
                         let reading = conversation.reading.get_untracked();
                         match self
@@ -1090,7 +1121,8 @@ pub(crate) fn content(
         ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
-        }));
+        }))
+        .child(lightbox::lightbox(list));
     let footer = dynamic(move || {
         recovery.get().map(|shown| {
             scroll()

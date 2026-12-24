@@ -2072,7 +2072,9 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an Anthropic key
 refused or out of credit) or Pick another model (a model that needs data retention the key has
 off). The first two open Settings › Connections through the header's navigation; the last opens the
-box's own picker, as the plan card's does, in Kumo's chat and in a task.
+box's own picker, as the plan card's does, in Kumo's chat and in a task. What's wrong with the model
+on this computer is said in its error's own words with no move, such as "The model server on this
+computer isn't answering. Start it, then try again.", since Try again is on the line above.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
 add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
@@ -2241,7 +2243,11 @@ A native reader movement names the committed visit, viewport and row mapping. Ch
 wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
 off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
-the last measured message or end across host changes until it can be measured. While following,
+the last measured message or end across host changes until it can be measured. A place in a
+row that isn't a message is kept in `known_end`, also while the list has no height. A day's or
+loading line is kept by the first other row under it. Any other row, such as an opened activity row,
+is kept by itself, since its height changes when it opens or rewraps. When an older page adds work
+to the top of that activity row, either place moves to the row under it. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps. Latest has a slot of its own below the list that keeps its height while Latest
@@ -2415,12 +2421,20 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
-- **Larger** shows beside Show code under a picture a larger box would draw larger, going by the size
-  the SVG gives itself. It draws that one diagram in a box twice as wide and tall, still never over
-  the SVG's own size, and becomes Smaller. A picture wider than the card then scrolls sideways in its
-  plate, and Tab stops at it so the Left and Right keys can move it. Until the larger one lands the
-  usual one stays. If it can't be drawn the diagram goes back to its usual size and stays a picture,
-  and nothing else is given up on. The choice lasts as long as the conversation.
+- **Expand** shows beside Show code under every picture, and a press on the picture does the same. It
+  opens the picture over the dimmed chat (`chat_view/lightbox.rs`), in the panel or window it was
+  pressed in: a dialog, so Tab stays in it and the focus goes back to where it was. The picture is drawn
+  once more, in a box twice as wide and tall as the message's and still never over the SVG's own size.
+  Where it is larger than the room it scrolls both ways, and Tab stops at each way it scrolls. Until
+  that one lands, or if it can't be drawn, the view shows the message's picture, and nothing else is
+  given up on. The message keeps its own picture, so the chat doesn't move.
+- **It closes** on Close, Esc or a press beside the picture, and with the visit it was opened in, which
+  ends as the panel hides or a message is sent. `Chat::expanded` tells the pump one is open:
+  Esc's press closes it before it stops Kumo or clears a drawing, though after a pending hold.
+  Once its visit has ended or a message was sent, Esc passes it by, though the view may still show it.
+- **The focus goes back** to what had it: Expand, or the message box after a press on the picture. The
+  system then scrolls Expand 16 points clear of the list's edge, so the chat can move that far when
+  the mouse pressed it nearer.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title
@@ -2460,8 +2474,8 @@ flowchart LR
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
-- **A pressed button stays in view.** Show code, Larger and their opposites change the card's height,
-  Larger only once its picture lands. The list then scrolls just far enough to show the button and
+- **A pressed button stays in view.** Show code and Show picture change the card's height.
+  The list then scrolls just far enough to show the button and
   its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
   when they already show, after another press, when the reader or the rows have moved since, or while
   it follows its end. Show picture on code lists taller than its picture takes the card off
@@ -2851,8 +2865,8 @@ answer), or with `TYPED_SCREEN` off.
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
     default, and with no default, which may mean the brain couldn't read its settings, a chat's chip
-    shows its choice but can't be pressed. Neither can one the brain answered `Kept`, a task that
-    holds a turn of its local model; a task only set to one may still change. A chat's picker never
+    shows its choice but can't be pressed. Neither can one answered `Kept`, which no brain sends
+    now: a task set to a local model may change, whatever turns it holds. A chat's picker never
     lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
@@ -5412,9 +5426,10 @@ clamp under the pointer that notch loads one page, and the reader's place is kep
 
 A page of older messages goes in above the reader without moving what they see. A message cut by
 the top of the list holds its own place, by its anchor. When a day's line or the loading line is
-there instead, `List::keep_row` holds the first message under it, as far from the top as it was,
-and only if every row down to it has been measured at this width. That place goes to the list in
-the same commit as the new rows: a list at its very start holds no row by itself. It goes as
+there instead, `List::keep_row` holds the first other row under it, as far from the top as it was,
+and only if every row above that one has been measured at this width. If the page adds work to the
+top of the activity row held, the row under that one is held instead. That place goes to the
+list in the same commit as the new rows: a list at its very start holds no row by itself. It goes as
 `ElementRef::keep_index`, which the `nsh-core` patch adds. Upstream's scrolls to a row are absolute,
 and the backends end a wheel's glide on one, so a notch turned just before the page landed was
 lost. `keep_index` sends the list's own relative scroll, which the glide moves along with. The wheel
@@ -5424,6 +5439,11 @@ the row before it, so `Conversation::publish` corrects a held place when an olde
 space. While the page loads, the loading line can be shorter than
 the Older messages button it stands in for. The list can't scroll above its start, so the message
 sits higher by the difference until the page arrives.
+
+The list takes a scroll to a row by the row's number, and reads it after the same commit's row
+changes. A newer page can land in the frame that would put the reader back at their message, and
+evict rows above it: the number would then name a later message. So that scroll waits while the
+chat has rows the list hasn't been given, and the frame after they arrive puts the reader back.
 
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.

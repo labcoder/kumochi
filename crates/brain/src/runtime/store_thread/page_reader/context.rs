@@ -272,10 +272,6 @@ pub(super) fn read(
                             })
                             .map_err(StoreError::from);
                     }
-                    // A task tied to a local model never reaches a cloud read, whatever its snapshot says.
-                    if read.source(thread)?.is_some_and(|source| source.tied) {
-                        return Ok(Err(BuildError::Origin));
-                    }
                     let answers_chatgpt = snapshot
                         .choice
                         .as_ref()
@@ -356,9 +352,8 @@ pub(super) fn read_compact(
                     let read = Snapshot::begin(conn)?.controlled(scope.clone());
                     #[cfg(test)]
                     hold();
-                    // Nothing is compacted for a local run, or in a local task whatever its run's choice.
-                    if is_local(&snapshot) || read.source(thread)?.is_some_and(|source| source.tied)
-                    {
+                    // Nothing is compacted for a local run.
+                    if is_local(&snapshot) {
                         return Ok(Err(BuildError::LocalContent));
                     }
                     let found = rewrite(&read, &snapshot, thread, room);
@@ -432,10 +427,8 @@ pub(super) fn read_job(
                     snapshot.choice = read
                         .stored_choice(key.thread)?
                         .execution(snapshot.choice.take())?;
-                    // Nothing titles or summarizes for a local model, or reads its task for a cloud one.
-                    if is_local(&snapshot)
-                        || read.source(key.thread)?.is_some_and(|source| source.tied)
-                    {
+                    // Nothing titles or summarizes for a local model.
+                    if is_local(&snapshot) {
                         read.end()?;
                         return Ok(Ok(None));
                     }

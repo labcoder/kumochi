@@ -17,7 +17,7 @@ use crate::message::{
 };
 
 /// The start of every recording, with the format's version.
-pub const MAGIC: [u8; 5] = *b"KTAP\x04";
+pub const MAGIC: [u8; 5] = *b"KTAP\x05";
 
 /// The longest op name.
 const MAX_OP: usize = 32;
@@ -255,11 +255,12 @@ impl Tapped for ControlToShell {
                     anthropic_revision: _,
                     claude_code: _
                 })
-                // Part states, error keys and byte counts only.
+                // Part states, error keys, byte counts and whether files exist only.
                 | Self::Voice(VoiceView {
                     speech_input: _,
                     spoken_replies: _,
-                    multilingual: _
+                    multilingual: _,
+                    gpu: _
                 })
                 | Self::TaskCounts(TaskCounts {
                     needs_you: _,
