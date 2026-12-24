@@ -870,6 +870,8 @@ rows have none of these yet.
 
 In NativeShell, provider actions wrap within the available width in both Settings and Welcome.
 Wrapping keeps the original tab order. Welcome still omits Disconnect and the GitHub row.
+A button stays mounted, and so keeps the keyboard focus, while its row offers the same action under
+the same words. Its press sends the action of the row as it shows then, never the one it was made with.
 
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as

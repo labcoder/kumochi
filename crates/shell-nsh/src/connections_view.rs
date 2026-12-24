@@ -7,8 +7,8 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, IntoElement, ParentElement, Signal, Styled, cleanup, computed, dynamic, effect,
-    open_url, px, signal, spawn, view, when,
+    Accessible, IntoElement, Memo, ParentElement, Signal, Styled, cleanup, computed, dynamic, each,
+    effect, open_url, px, signal, spawn, view, when,
 };
 
 use crate::platform::shell::connections::{Input, Projection, Visit};
@@ -140,12 +140,7 @@ impl Mount {
                                 )
                                 .into_element();
                             }
-                            let mut row = row.get();
-                            if !manage {
-                                row.actions
-                                    .retain(|action| action.kind() != ActionKind::Disconnect);
-                            }
-                            provider_row(row, press).into_element()
+                            provider_row(row, manage, press).into_element()
                         })
                     }),
             )
@@ -219,56 +214,86 @@ impl Mount {
     }
 }
 
-fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl IntoElement {
-    let strings = catalog();
-    let provider = row.provider;
+/// The words are made again as they change, and the buttons aren't (see [`actions`]).
+fn provider_row(
+    row: Memo<Row>,
+    manage: bool,
+    press: impl Fn(Provider, Action) + Clone + 'static,
+) -> impl IntoElement {
+    let provider = row.with_untracked(|row| row.provider);
+    let notes = computed(move || row.with(|row| row.notes));
+    let said =
+        computed(move || row.with(|row| (row.heading, row.lines.clone(), row.saved, row.notice)));
+    let offered = move || {
+        let mut offered = row.with(|row| row.actions.clone());
+        offered.retain(|action| manage || action.kind() != ActionKind::Disconnect);
+        offered
+    };
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
         .py(px(8.0))
         .border_b_1()
         .border_color(|| theme().border)
-        .child(body(strings.get(provider.title())))
-        .children(row.notes.iter().map(|note| muted(strings.get(*note))))
+        .child(body(catalog().get(provider.title())))
+        .child(each(
+            move || notes.get().to_vec(),
+            |note| *note,
+            |note, _| muted(catalog().get(note.get_untracked())),
+        ))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .child(muted(strings.get(row.heading)))
-                .children(row.lines.iter().map(|line| {
-                    muted(match line {
-                        Line::Text(text) => strings.get(*text),
-                        Line::Error(error) => strings.error(error),
-                        Line::Claude(view) => strings.claude_status(Some(*view)),
-                    })
-                }))
-                .children(row.saved.map(|saved| muted(strings.get(saved))))
-                .children(row.notice.map(|notice| muted(strings.get(notice)))),
+                .child(dynamic(move || {
+                    let strings = catalog();
+                    let (heading, lines, saved, notice) = said.get();
+                    view()
+                        .child(muted(strings.get(heading)))
+                        .children(lines.iter().map(|line| {
+                            muted(match line {
+                                Line::Text(text) => strings.get(*text),
+                                Line::Error(error) => strings.error(error),
+                                Line::Claude(view) => strings.claude_status(Some(*view)),
+                            })
+                        }))
+                        .children(saved.map(|saved| muted(strings.get(saved))))
+                        .children(notice.map(|notice| muted(strings.get(notice))))
+                })),
         )
-        .child(actions(row, press))
+        .child(actions(provider, offered, press))
 }
 
-fn actions(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl IntoElement {
-    let strings = catalog();
-    let provider = row.provider;
-    action_strip().children(row.actions.into_iter().map(|item| {
-        let label = strings.get(item.label());
-        let name = format!("{}, {label}", strings.get(provider.title()));
-        let (kind, dense) = match item.kind() {
-            ActionKind::PasteKey | ActionKind::CancelSignIn => (Kind::Secondary, false),
-            ActionKind::CopyCode => (Kind::Link, false),
-            ActionKind::Check => (Kind::Link, true),
-            ActionKind::Disconnect => (Kind::Secondary, true),
-            ActionKind::SignIn => (Kind::Primary, false),
-        };
-        let press = press.clone();
-        let button = if dense {
-            growing(compact(label, kind, || false), ButtonSize::Compact)
-        } else {
-            action_button(label, kind, || false)
-        };
-        button
-            .on_press(move || press(provider, item.clone()))
-            .accessibility_label(name)
-    }))
+/// A row's buttons. Each stays, and so keeps the focus, while the row offers the same thing under the
+/// same words, and a press sends the action of the row as it shows then.
+fn actions(
+    provider: Provider,
+    offered: impl Fn() -> Vec<Action> + 'static,
+    press: impl Fn(Provider, Action) + Clone + 'static,
+) -> impl IntoElement {
+    action_strip().child(each(
+        offered,
+        |action| (action.kind(), action.label()),
+        move |shown, _| {
+            let strings = catalog();
+            let (kind, label) = shown.with_untracked(|it| (it.kind(), strings.get(it.label())));
+            let name = format!("{}, {label}", strings.get(provider.title()));
+            let (look, dense) = match kind {
+                ActionKind::PasteKey | ActionKind::CancelSignIn => (Kind::Secondary, false),
+                ActionKind::CopyCode => (Kind::Link, false),
+                ActionKind::Check => (Kind::Link, true),
+                ActionKind::Disconnect => (Kind::Secondary, true),
+                ActionKind::SignIn => (Kind::Primary, false),
+            };
+            let press = press.clone();
+            let button = if dense {
+                growing(compact(label, look, || false), ButtonSize::Compact)
+            } else {
+                action_button(label, look, || false)
+            };
+            button
+                .on_press(move || press(provider, shown.get_untracked()))
+                .accessibility_label(name)
+        },
+    ))
 }
 
 fn github_details(
