@@ -31,7 +31,7 @@ pub(super) fn frames<'a>(
     let mut chunks = text::chunks(text);
     let until = Instant::now() + DEADLINES.speak;
     let mut due = until;
-    let mut active: Option<Speaking> = None;
+    let mut active: Option<Speaking<'_>> = None;
     // Whether the Speak running has words that made no sound yet.
     let mut silent = false;
     // The opening's deadline and the samples it still lacks, until it's whole or the text ends.

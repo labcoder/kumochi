@@ -121,6 +121,7 @@ async fn a_card_that_never_answers_holds_up_only_its_load() {
 #[test]
 fn a_read_that_hangs_holds_one_thread() {
     static RELEASE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static READS: AtomicUsize = AtomicUsize::new(0);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(2)
@@ -129,13 +130,16 @@ fn a_read_that_hangs_holds_one_thread() {
     runtime.block_on(async {
         let held = RELEASE.lock().await;
         let load = Card::new(|| {
+            READS.fetch_add(1, Ordering::Relaxed);
             drop(RELEASE.blocking_lock());
             Some(7)
         });
         let quiet = load.clone();
         tokio::time::pause();
         let (first, ()) = tokio::join!(timeout(Duration::from_secs(10), load.free()), async {
-            tokio::task::yield_now().await;
+            while READS.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
             tokio::time::advance(Duration::from_secs(6)).await;
             tokio::time::resume();
         });
@@ -144,6 +148,7 @@ fn a_read_that_hangs_holds_one_thread() {
             let busy = timeout(Duration::from_secs(4), card.free()).await;
             assert_eq!(busy, Ok(None), "no second read waits");
         }
+        assert_eq!(READS.load(Ordering::Relaxed), 1);
         let other = timeout(WAIT, tokio::task::spawn_blocking(|| 1)).await;
         assert_eq!(other.expect("a free thread").expect("it ran"), 1);
         drop(held);
