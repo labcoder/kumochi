@@ -492,6 +492,11 @@ His own window moves with him, so it can't hold what he leaves behind. The puffs
 transparent window, the size of the display he is on, which passes every click through, never takes
 focus and sits directly under his (`Dock::place_puffs`).
 
+- **Its size.** It opens at the display's own bounds, so it is drawn whole once, and moving it under
+  his window only sets its order. NativeShell fits an opening window to the work area, so the
+  vendored Windows backend excepts a frameless one asked for over a whole display. shortcut: beside a
+  display of another scale the bounds it is asked for are not NativeShell's, so there it can still
+  open smaller and grow; upgrade if a pull there drops a frame.
 - **When it is there.** It opens the frame after his own window first shows him, so opening two
   windows isn't one frame's work, and the first puff is earned from then on. Taken again while the
   sheet is still up, he earns none until his new window has shown him for a frame, and what is out
