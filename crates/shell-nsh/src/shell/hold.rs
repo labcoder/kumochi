@@ -59,6 +59,8 @@ pub(super) struct HoldOwner {
     escape: Option<GestureId>,
     /// The last failure and when it was noticed: the peek's line one for its linger.
     pub(super) failed: Option<(Instant, Text)>,
+    /// The last hold a screen reader heard why its screen was left out.
+    pub(super) reasoned: Option<GestureId>,
     /// The run that took the last hold over: its speech or its words hold the peek's turn.
     pub(super) answered: Option<Answered>,
     /// Chat, Tasks, Settings or the window showed since the last hold began, so its reply stays off

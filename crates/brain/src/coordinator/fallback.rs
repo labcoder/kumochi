@@ -228,7 +228,8 @@ impl Coordinator {
             why,
             from,
             model,
-            without_screen: run.screen.is_some(),
+            // A turn that had no picture already says why under its own words.
+            without_screen: run.screen().is_some_and(Screen::is_picture),
         };
         Some((local, moved))
     }

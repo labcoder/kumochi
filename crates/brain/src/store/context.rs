@@ -649,6 +649,18 @@ impl Snapshot<'_> {
         )?)
     }
 
+    /// Whether `run`'s turn had a screen, or a reason it had none.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn held_screen(&self, run: RunId) -> Result<bool, StoreError> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE id = ?1 AND screen IS NOT NULL)",
+            params![sql_id(run.0, StoreError::NoRun)?],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The local date and time to the minute when `run` started, from the system's time zone, so
     /// every round of the run reads the same.
     ///

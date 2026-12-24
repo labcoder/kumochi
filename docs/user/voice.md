@@ -198,8 +198,8 @@ have loaded: a switch made while chat is closed, or in a new conversation you ha
 anything in yet, leaves no line. A switch made with the setting off, or in a task that uses its
 own model, is noticed later and may leave no line.
 
-A hold says nothing more about the screenshot while you hold. If the screenshot couldn't be
-included, the dock's panel says why: the screen wasn't ready, the display changed, the
+A hold says nothing more about the screenshot while you hold, unless the model doesn't support
+screenshots: then the dock's panel says so from the start. If the screenshot couldn't be included, the dock's panel says why: the screen wasn't ready, the display changed, the
 screenshot was too large, the model doesn't support screenshots, or you turned the setting off
 during the hold. Turning the setting off while a screenshot is waiting to be sent withdraws it.
 

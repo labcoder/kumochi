@@ -483,12 +483,25 @@ fn read_row(ready: &Ready, choice: Option<ModelChoice>, cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_hold_shows_the_screen_only_while_the_stored_state_is_on(cx: &mut TestAppContext) {
-    for (state, said) in [
-        (None, "not ready"),
-        (Some(ScreenHolds::Off(ScreenOff::Unsupported)), "hidden"),
-        (Some(ScreenHolds::Off(ScreenOff::ModelCantSee)), "cant see"),
-        (Some(ScreenHolds::Off(ScreenOff::NotReady)), "not ready"),
-        (Some(ScreenHolds::Off(ScreenOff::TurnedOff)), "off"),
+    let model = Some(Text::ScreenNotIncludedModel);
+    for (state, said, why) in [
+        (None, "not ready", None),
+        (
+            Some(ScreenHolds::Off(ScreenOff::Unsupported)),
+            "hidden",
+            None,
+        ),
+        (
+            Some(ScreenHolds::Off(ScreenOff::ModelCantSee)),
+            "cant see",
+            model,
+        ),
+        (
+            Some(ScreenHolds::Off(ScreenOff::NotReady)),
+            "not ready",
+            None,
+        ),
+        (Some(ScreenHolds::Off(ScreenOff::TurnedOff)), "off", None),
     ] {
         let ready = screen_ready(state, cx);
         assert_eq!(notice(&ready, cx), said);
@@ -500,7 +513,7 @@ fn a_hold_shows_the_screen_only_while_the_stored_state_is_on(cx: &mut TestAppCon
         assert_eq!(sampled(&ready, cx), None);
         release(&ready.owner, 1, Some(DOWN), cx);
         assert_eq!(sent(&ready), []);
-        assert_eq!(line(&ready, cx), None);
+        assert_eq!(line(&ready, cx), why);
         assert_eq!(lease(&ready, cx), (0, false));
         assert_eq!(ready.fixture.borrow().affinities(), PRIOR);
     }
