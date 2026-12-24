@@ -18,14 +18,33 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
     let Finish::Failed(failure) = finish else {
         return Failure::Engine;
     };
-    // A later round's server had the turn in the first, so starting it again isn't all there is to do.
-    let first_round =
-        |cause: &_| key.round == 1 || *cause != HistoryFailureCause::LocalNotAnswering;
-    let Some(cause) = cause(failure).filter(first_round) else {
+    let proof = delivery(key, run, failure);
+    // A later round's server had the turn in the first, so reaching it isn't all there is to do.
+    let first_round = |cause: &_| {
+        key.round == 1
+            || !matches!(
+                cause,
+                HistoryFailureCause::LocalNotAnswering
+                    | HistoryFailureCause::ChatGptUnreachable
+                    | HistoryFailureCause::AnthropicUnreachable
+            )
+    };
+    let cause = cause(failure).filter(first_round);
+    let Some(cause) = cause.or_else(|| no_bearer(failure, proof)) else {
         return Failure::Engine;
     };
-    let first = delivery(key, run, failure).or_else(|| turned_down(key, run, failure));
+    let first = proof.or_else(|| turned_down(key, run, failure));
     from_evidence(run, cause, first)
+}
+
+/// The cause saved for a turn never sent because its bearer never came, when [`cause`] has none.
+fn no_bearer(failure: &EngineFailure, proof: Option<DeliveryProof>) -> Option<HistoryFailureCause> {
+    let EngineFailure::Access(notice) = failure else {
+        return None;
+    };
+    (proof == Some(DeliveryProof::NotSent)).then(|| {
+        (notice.as_ref()).map_or(HistoryFailureCause::Refused, |notice| refused(notice.key()))
+    })
 }
 
 /// What history keeps for a 4xx that answered the whole upload but isn't a proven refusal: its
@@ -118,13 +137,18 @@ pub(super) fn cause(failure: &EngineFailure) -> Option<HistoryFailureCause> {
         | EngineFailure::Anthropic(Anthropic::Spent)
         | EngineFailure::Local(Local::Spent) => HistoryFailureCause::LiveBudgetSpent,
         EngineFailure::Local(Local::Unreachable) => HistoryFailureCause::LocalNotAnswering,
+        EngineFailure::Stream(Responses::Unreachable) => HistoryFailureCause::ChatGptUnreachable,
+        EngineFailure::Anthropic(Anthropic::Unreachable) => {
+            HistoryFailureCause::AnthropicUnreachable
+        }
         _ => return None,
     };
     Some(cause)
 }
 
 /// The cause saved for a turn refused for `reason` before any grant could carry it: what is wrong with
-/// the model on this computer, which the chat says under the message, or else only that it was refused.
+/// the model on this computer, or the provider that couldn't be reached, which the chat says under the
+/// message, or else only that it was refused.
 pub(super) fn refused(reason: ErrorKey) -> HistoryFailureCause {
     match reason {
         ErrorKey::LocalNotAnswering => HistoryFailureCause::LocalNotAnswering,
@@ -133,6 +157,8 @@ pub(super) fn refused(reason: ErrorKey) -> HistoryFailureCause {
         ErrorKey::LocalRemote => HistoryFailureCause::LocalRemote,
         ErrorKey::LocalOllamaOld => HistoryFailureCause::LocalOllamaOld,
         ErrorKey::LocalMoved => HistoryFailureCause::LocalMoved,
+        ErrorKey::AccountOffline => HistoryFailureCause::ChatGptUnreachable,
+        ErrorKey::AnthropicUnreachable => HistoryFailureCause::AnthropicUnreachable,
         _ => HistoryFailureCause::Refused,
     }
 }

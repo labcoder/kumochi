@@ -218,6 +218,8 @@ texts! {
     ChatCopyAssistant => "chat-copy-assistant",
     ChatScreenSent => "chat-screen-sent",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
+    ChatCauseChatGptUnreachable => "chat-cause-chatgpt-unreachable",
+    ChatCauseAnthropicUnreachable => "chat-cause-anthropic-unreachable",
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
     ChatCauseAnthropicRetention => "error-anthropic-retention",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",

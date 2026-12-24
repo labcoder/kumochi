@@ -50,6 +50,8 @@ pub(super) fn encode(failure: HistoryFailure) -> String {
         HistoryFailureCause::LocalRemote => "local_remote",
         HistoryFailureCause::LocalOllamaOld => "local_ollama_old",
         HistoryFailureCause::LocalMoved => "local_moved",
+        HistoryFailureCause::ChatGptUnreachable => "chatgpt_unreachable",
+        HistoryFailureCause::AnthropicUnreachable => "anthropic_unreachable",
     };
     let delivery = match failure.delivery {
         DeliveryProof::NotSent => "not_sent",
@@ -83,6 +85,8 @@ pub(super) fn decode(reason: &[u8]) -> Option<HistoryFailure> {
             "local_remote" => HistoryFailureCause::LocalRemote,
             "local_ollama_old" => HistoryFailureCause::LocalOllamaOld,
             "local_moved" => HistoryFailureCause::LocalMoved,
+            "chatgpt_unreachable" => HistoryFailureCause::ChatGptUnreachable,
+            "anthropic_unreachable" => HistoryFailureCause::AnthropicUnreachable,
             _ => return None,
         },
         delivery: match delivery {
@@ -133,6 +137,14 @@ mod tests {
             (HistoryFailureCause::LocalRemote, "local_remote"),
             (HistoryFailureCause::LocalOllamaOld, "local_ollama_old"),
             (HistoryFailureCause::LocalMoved, "local_moved"),
+            (
+                HistoryFailureCause::ChatGptUnreachable,
+                "chatgpt_unreachable",
+            ),
+            (
+                HistoryFailureCause::AnthropicUnreachable,
+                "anthropic_unreachable",
+            ),
         ];
         let mut largest = 0;
         for (cause, code) in causes {

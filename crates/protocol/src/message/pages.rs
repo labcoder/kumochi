@@ -310,6 +310,10 @@ pub enum HistoryFailureCause {
     LocalOllamaOld,
     /// The local model the conversation started with isn't the one there now.
     LocalMoved,
+    /// `ChatGPT` couldn't be reached, so nothing was sent. Appended.
+    ChatGptUnreachable,
+    /// Anthropic couldn't be reached, so nothing was sent. Appended.
+    AnthropicUnreachable,
 }
 
 /// What is known about a saved failure's delivery.
@@ -691,6 +695,26 @@ mod tests {
                     screen: None,
                 },
                 &[9, 15, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::ChatGptUnreachable,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 16, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::AnthropicUnreachable,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 17, 0, 0],
             ),
         ];
         let events = kinds
