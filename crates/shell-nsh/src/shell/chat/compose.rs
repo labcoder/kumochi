@@ -405,6 +405,13 @@ impl Shell {
         self.session.clone().filter(Session::open)
     }
 
+    /// Whether `generation` is the pair the shell holds, open or not. A closed one stays held until
+    /// its loss is heard, so what its brain said first still settles the turns sent on it. Sends and
+    /// output ask [`Self::open_session`].
+    pub(super) fn holds_pair(&self, generation: u64) -> bool {
+        (self.session.as_ref()).is_some_and(|session| session.generation() == generation)
+    }
+
     pub(crate) fn compose(&mut self, visit: &Visit, input: Input, now: Instant) {
         if let Input::Box(input) = input {
             return self.box_input(visit, input, super::boxed::Route::Box, now);
@@ -634,12 +641,12 @@ impl Shell {
                 phase,
                 ref error,
                 origin,
-            } if self
-                .open_session()
-                .is_some_and(|s| s.generation() == generation) =>
-            {
+            } if self.holds_pair(generation) => {
+                let open = self.open_session().is_some();
                 let mut m = self.chat.0.borrow_mut();
-                let heard = (m.runs).heard(generation, run, thread, phase, error.as_ref(), origin);
+                let heard = (m.runs)
+                    .heard(generation, run, thread, phase, error.as_ref(), origin)
+                    .map(|heard| if open { heard } else { heard.late() });
                 m.box_heard(heard, error.as_ref().map(UserError::key));
                 if let Some(RunOrigin::Typed { turn }) = origin {
                     m.carry_on_named(generation, turn);
@@ -650,10 +657,7 @@ impl Shell {
                 turn,
                 thread,
                 ref reason,
-            } if self
-                .open_session()
-                .is_some_and(|s| s.generation() == generation) =>
-            {
+            } if self.holds_pair(generation) => {
                 let mut m = self.chat.0.borrow_mut();
                 let stopped = m.runs.cancelled(turn);
                 // Every turn sent here is claimed, so custody brings its words home; `Runs` only

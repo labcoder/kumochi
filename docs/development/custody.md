@@ -527,6 +527,7 @@ already held is dropped.
 |---|---|---|
 | `TurnRefused` | pair, turn and the wire target exactly (`None` included), once | Home as not sent |
 | Named | pair and turn, once | A New draft becomes `Task(thread)` (`Told::Moved`) unless that task already has a slot; the promotion is provisional. |
+| Named, read after the pair closed (`Heard::NamedLate`) | pair and turn, once | The run is the claim's, so its receipt finds it. A New draft stays New. |
 | Kept (`TurnKept` with `kept`; `HoldStored` for a hold's, by gesture) | pair and run | The claim ends: the words are in the chat, whatever the answer does next. The promotion to the thread its own run named is confirmed, and no other: a turn stopped before its name may have moved with a later one from the same New draft. `HoldStored` comes on the data pipe, so it may be read before the control pipe names the run: the live hold keeps it, and confirms the promotion when the run is named. |
 | Never kept (`TurnKept` without it), then failed (`End::Unkept`; `End::UnkeptLocal` when the error is the model server's on this computer, whose words they then stay) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends or is lost. |
 | The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
@@ -640,7 +641,7 @@ it was out stay held.
 
 NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides nothing itself:
 
-- A run state for the open session becomes a `Heard` only through `Runs::heard`. A failure brings words
+- A run state for the held session becomes a `Heard` only through `Runs::heard`. A failure brings words
   home only when `TurnKept` said the brain never kept that run's turn; the error alone never does, since a
   kept turn's answer can fail with the same one.
 - Every settle calls `box_settle(pair)`, which first gives back any permit the pump dropped untaken, then
@@ -648,7 +649,10 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   any other pair comes home as delivery unknown. A dead pair's session closes, and wakes the pump, before
   the link's loss is heard, and the brain's last frames can still be queued then. So a closed session
   stays the shell's until `LinkEvent::State`, a new `Connected` or the shell's own end of the pair, and
-  neither a hold on it nor its words are lost before that.
+  neither a hold on it nor its words are lost before that. Until then the brain's last frames on it settle
+  the turns sent on it as they do while it is open: a run's name, `TurnKept`, a refusal and a run's end.
+  Sends and output need an open session (`Shell::open_session`), and another generation's frames settle
+  nothing (`Shell::holds_pair`).
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
   `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a box's press while a card's
   reply holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the

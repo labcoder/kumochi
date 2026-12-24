@@ -62,6 +62,15 @@ impl Custody {
                 self.named(pair, turn, run, thread, &mut told);
                 return told;
             }
+            Heard::NamedLate {
+                pair,
+                turn,
+                run,
+                thread,
+            } => {
+                self.name(pair, turn, run, thread);
+                return told;
+            }
             Heard::Kept { pair, run } => {
                 if let Some(at) = self.claim(pair, run) {
                     self.kept(at);
@@ -162,17 +171,23 @@ impl Custody {
         }
     }
 
-    fn named(&mut self, pair: u64, turn: u32, run: RunId, thread: ThreadId, told: &mut Vec<Told>) {
-        let Some(claim) = self.claims.iter_mut().find(|c| {
+    /// Gives turn `turn`'s claim its run, once.
+    fn name(&mut self, pair: u64, turn: u32, run: RunId, thread: ThreadId) -> Option<&Claim> {
+        let claim = self.claims.iter_mut().find(|c| {
             c.pair == pair
                 && c.turn == turn
                 && c.run.is_none()
                 && c.target.is_none_or(|target| target == thread)
-        }) else {
-            return;
-        };
+        })?;
         claim.run = Some(run);
         claim.target = Some(thread);
+        Some(claim)
+    }
+
+    fn named(&mut self, pair: u64, turn: u32, run: RunId, thread: ThreadId, told: &mut Vec<Told>) {
+        let Some(claim) = self.name(pair, turn, run, thread) else {
+            return;
+        };
         if let SlotKey::New(new) = claim.slot
             && !claim.stopped
             && self.slot(SlotKey::Task(thread)).is_none()
