@@ -613,8 +613,9 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
 
 - **The peek's holders.** `PeekHolders` tracks the pointer and a voice turn, each on its own, and one
   deadline that every holder only extends, so none ever shortens another. Leaving the owned rows
-  gives 260 ms of grace, a touch or pen tap on the bar six seconds, a spoken turn's end 1.5 s and a
-  failed one's six seconds; a turn dropped before anything was said gives none. A tick carries
+  gives 260 ms of grace, a touch or pen tap on the bar six seconds, a spoken turn's end 1.5 s, a
+  failed one's six seconds, and one that ends on words the time they take to read
+  (`Ending::Read`); a turn dropped before anything was said gives none. A tick carries
   only the clock, so a late timer closes nothing whose deadline still runs. The dock owns no pixel
   under a fullscreen app, once the panel reports `Shown`, or while the window is shown and not
   minimized. Showing the panel or the window, and entering or leaving fullscreen, releases the
