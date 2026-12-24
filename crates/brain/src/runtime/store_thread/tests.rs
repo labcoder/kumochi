@@ -384,28 +384,31 @@ async fn a_repeat_is_stored_once_and_then_refused() {
     thread.close().await.expect("closed");
 }
 
-/// A failed cloud turn tried again while its task follows a local default sets the task to that model,
-/// as a typed turn does, and says so before the repeat is answered.
+/// A stored task that follows a local default is set to that model by its first local turn, a failed
+/// cloud one tried again or a typed one, and that's said once, before the turn is answered. Mutation:
+/// leave either unsaid.
 #[tokio::test]
-async fn a_repeat_under_a_local_default_sets_its_task_to_it() {
+async fn a_task_set_to_a_local_default_is_told_of_once() {
     use kumochi_protocol::message::{
         DeliveryProof, HistoryFailure, HistoryFailureCause, LocalModelId, RepeatHow,
     };
 
-    let scratch = Scratch::new("repeat-default");
+    let scratch = Scratch::new("told-default");
     let server = crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:1");
     let model = LocalModelId::new("local-model").expect("id");
     let mut store = Store::open(&scratch.db()).expect("store");
-    store
-        .begin_turn(ThreadId(2), Some("t"), RunId(1), "words")
-        .expect("turn");
     let failure = HistoryFailure {
         cause: HistoryFailureCause::AnthropicCredit,
         delivery: DeliveryProof::NotSent,
     };
-    store
-        .end_run_with_connection_failure(ThreadId(2), RunId(1), &[], failure)
-        .expect("failed");
+    for (thread, run) in [(ThreadId(2), RunId(1)), (ThreadId(3), RunId(2))] {
+        store
+            .begin_turn(thread, Some("t"), run, "words")
+            .expect("turn");
+        store
+            .end_run_with_connection_failure(thread, run, &[], failure)
+            .expect("failed");
+    }
     let (events, _) = store
         .pages()
         .events_page(ThreadId(2), None, 1)
@@ -415,29 +418,48 @@ async fn a_repeat_under_a_local_default_sets_its_task_to_it() {
         effort: kumochi_protocol::message::Effort::Low,
         connection: kumochi_protocol::message::ConnectionKind::LocalChat,
     };
+    let local = Ok(crate::coordinator::LocalArrival {
+        tag: 7,
+        endpoint: server,
+        model,
+        screen: false,
+        served: None,
+    });
+    let typed = |run| StoreOp::BeginTurn {
+        thread: ThreadId(3),
+        title: None,
+        app: None,
+        run,
+        text: "words".into(),
+        written: true,
+        screen: None,
+        local_default: crate::config::DefaultIntent::Local(default.clone()),
+        audience: crate::coordinator::Audience::Any,
+        local: local.clone(),
+        replaced: None,
+        generation: None,
+    };
     let (acks, mut replies) = mpsc::unbounded_channel();
     let custody = crate::test_support::custody(&store);
     let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
     assert!(thread.send(StoreOp::BeginRepeat {
         thread: ThreadId(2),
-        run: RunId(2),
+        run: RunId(3),
         repeats: (events[0].id, RepeatHow::TryAgain),
-        local_default: crate::config::DefaultIntent::Local(default),
+        local_default: crate::config::DefaultIntent::Local(default.clone()),
         audience: crate::coordinator::Audience::Any,
-        local: Ok(crate::coordinator::LocalArrival {
-            tag: 7,
-            endpoint: server,
-            model,
-            screen: false,
-            served: None,
-        }),
+        local: local.clone(),
         replaced: None,
     }));
+    assert!(thread.send(typed(RunId(4))));
+    assert!(thread.send(typed(RunId(5))));
+    let set = |thread| Input::TaskSet { thread };
     for expected in [
-        Input::TaskSet {
-            thread: ThreadId(2),
-        },
-        Input::TurnStored { run: RunId(2) },
+        set(ThreadId(2)),
+        Input::TurnStored { run: RunId(3) },
+        set(ThreadId(3)),
+        Input::TurnStored { run: RunId(4) },
+        Input::TurnStored { run: RunId(5) },
     ] {
         assert_eq!(reply(&mut replies).await, expected);
     }
