@@ -2260,8 +2260,8 @@ fn a_local_server_s_status_moves_nothing() {
     );
 }
 
-/// The brain can keep a text and still refuse to save it. Neither field is checked then. Mutation:
-/// count a refused save.
+/// The brain can keep a text and still refuse to save it. No field is checked then, not even under
+/// the refusal that shows in its place. Mutation: count a refused save.
 #[test]
 fn a_refused_save_is_never_checked() {
     let mut page = Saving::open(Section::General, 520.0, 1.0);
@@ -2279,7 +2279,14 @@ fn a_refused_save_is_never_checked() {
     page.prefs.set_view(page.kept.clone(), Update::Answer);
     page.show_prefs();
     assert!(!page.prefs.editing(Field::User) && !page.prefs.help_editing());
-    assert!(!page.words().iter().any(|text| *text == "✓"));
+    let mut read = BTreeSet::new();
+    let checked = page.page.items.iter().rev().any(|item| match item {
+        MountItem::Text { id, text, .. } => {
+            read.insert(*id) && text.text == "✓" && page.page.bounds(*id).is_some()
+        }
+        _ => false,
+    });
+    assert!(!checked);
 }
 
 /// A saved name or help text is confirmed in the line it had, so no row moves, and a field nobody
