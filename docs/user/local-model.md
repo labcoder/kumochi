@@ -41,6 +41,8 @@ than the one here. Other models your server has are listed under **Other models*
 - **Long messages may not fit.** On a graphics card under 24 GB, Ollama gives a model room for 4,096
   tokens unless you raise the context length in its settings. A longer one uses more memory.
 - **It reads text only.** Kumochi doesn't send screenshots to a model on this computer.
+- **Only `gemma4:12b` draws**, under exactly that name. Any other model is told to say it can't draw
+  here. Drawings already in a chat stay when you change models.
 - **If the server isn't running,** Chat keeps your message and says so. Start the server, then press
   **Try again**.
 - **It can also step in.** When your usual model can't be reached or your plan runs out, Kumo's chat
