@@ -1167,11 +1167,15 @@ microphone or create a turn. Hold admission still waits for a ready model before
 the production capture and transcription flow can start. It also needs a ready connection:
 when no account is ready (signed out, still being checked or not enabled), the brain refuses the
 hold as `Failed(NoConnection)` before any microphone opens, and the shell points to Settings →
-Accounts. A hold for the model on this computer is refused before then too while its server isn't
-ready, as `ChoiceChanged` when another account is ready. If that server is still the saved one, the
-brain then checks it unless a check is already out, so a hold after the server has started goes on
-([engines](engines.md#the-local-servers-check)). Nothing of the refused hold is kept. A hold cancelled or
-aimed at a thread being deleted during preparation stays `ChoiceChanged`.
+Accounts. In a task, or while a local model is the default, it first reads which model the hold is
+for. A hold for the model on this computer is refused before then too while its server isn't ready,
+in the words a typed message gets. While the saved server isn't answering or is still being checked,
+`Failed(LocalNotAnswering)` says to start it. For any other reason, such as a model that server
+doesn't list or one from a server no longer saved, `Failed(LocalUnavailable)` says to start that
+model or choose another. If the model is the saved server's, the brain then checks that server
+unless a check is already out, so a hold after the server has started goes on
+([engines](engines.md#the-local-servers-check)). Nothing of the refused hold is kept. A hold
+cancelled or aimed at a thread being deleted during preparation stays `ChoiceChanged`.
 
 Both owners, speech input's and spoken replies', take `load(models, ask)` and `unload(ask)`, where
 the ask is the caller's own counter, and send one `LoadReport { ask, event }` per outcome:
