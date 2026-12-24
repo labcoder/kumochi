@@ -486,14 +486,20 @@ fn anything_short_of_the_whole_rule_ends_the_run_as_it_does_with_no_local_model(
         change(&mut core);
         assert_eq!(finish(&mut core, overloaded()), today, "{name}");
     }
-    let mut late = alone();
-    sending(&mut late, Some(MAIN));
-    serve(&mut late, "m");
-    assert_eq!(
-        finish(&mut late, overloaded()),
-        today,
-        "a server that came after the message"
-    );
+    for saved in [false, true] {
+        let mut late = alone();
+        if saved {
+            serve(&mut late, "m");
+            stop_serving(&mut late);
+        }
+        sending(&mut late, Some(MAIN));
+        serve(&mut late, "m");
+        assert_eq!(
+            finish(&mut late, overloaded()),
+            today,
+            "a server that came after the message, saved before it: {saved}"
+        );
+    }
 }
 
 /// A check that reads another context size, or none, while the message is out leaves the same server,

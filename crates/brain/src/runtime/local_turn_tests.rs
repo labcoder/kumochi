@@ -953,10 +953,10 @@ async fn ends(brain: &mut Brain, scratch: &Scratch, state: &str, runs: i64) {
 /// Mutations: refuse a turn whose server isn't ready; ask it without checking it; check it twice.
 #[tokio::test]
 async fn a_server_started_after_the_brain_answers_the_next_message() {
-    for (name, down, tried) in [
-        ("tried-again", true, true),
-        ("next", true, false),
-        ("checking", false, false),
+    for (name, down, tried, checks) in [
+        ("tried-again", true, true, 3),
+        ("next", true, false, 2),
+        ("checking", false, false, 1),
     ] {
         let scratch = Scratch::new(&format!("local-turn-later-{name}"));
         let (held, server) = crate::connections::local::tests::unheard();
@@ -999,9 +999,7 @@ async fn a_server_started_after_the_brain_answers_the_next_message() {
         let sent = turns(&asked);
         assert_eq!(sent.len(), 1, "{name}");
         assert!(sent[0].contains("are you there"), "{name}");
-        let listed = asked.asked.lock().expect("kept").clone();
-        let listed = listed.iter().filter(|it| it.starts_with("GET /v1/models "));
-        assert_eq!(listed.count(), 1, "{name}");
+        assert_eq!(brain.local.checks(), checks, "{name}");
         brain.close().await;
     }
 }
