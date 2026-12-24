@@ -19,9 +19,11 @@ separate program, a model server, runs the model. These steps use
 4. Pick your model. **Ready** shows once Kumochi has checked the server.
 5. To answer with it, choose the same model next to **Chat** at the top of **Models**. Kumo uses
    it, and new tasks start with it. The model button in Kumo's chat or a new chat makes the same
-   choice; in a task that has started, it doesn't list local models.
+   choice; in a task that has started, it doesn't list local models, though **Use the default** there
+   follows **Chat**.
 
 **Check again** asks the server again. **Remove** makes Kumochi forget it; the model stays in Ollama.
+If you switch local models, the new one can't read what you told the old one.
 
 ## Which model
 
@@ -51,7 +53,8 @@ server's other models under **Other models**.
 - **It can't use Kumo's other tools,** such as searching your chats or saving an issue draft.
 - **It can step in.** When your cloud model can't take a message, for example because it can't be
   reached or your plan has run out, this model can answer instead if your server is ready, even if
-  you haven't chosen it next to **Chat**. A line in the chat says so.
+  you haven't chosen it next to **Chat**. A line in the chat says so. A message with a picture you
+  added yourself doesn't move.
 
 ## What stays on this computer
 
@@ -68,11 +71,17 @@ server's other models under **Other models**.
 - Kumochi can't check which program answers at that address, or whether it passes your words on.
   Use a server you trust.
 
+## Long messages
+
+A long message may not fit a small context. When a server reports no size, Kumochi assumes 4,096
+tokens. Ollama's context length setting raises it, and uses more memory.
+
 ## If it doesn't answer
 
 If Kumochi says **The model server on this computer isn’t answering. Start it, then try again.**,
 start Ollama and press **Try again**. A hold to talk gets the same words before the microphone
-opens, so hold and speak again once Ollama is running.
+opens. Once Ollama is running, press **Check again** in **Models**, or hold again: the first hold
+may say the same while Kumochi finds the server, and the next one works.
 
 A first answer can take several minutes while the model loads. After 10 seconds Chat says **The
 model on this computer hasn't started answering yet. This can take several minutes.** **Stop** and
