@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 use super::context::Snapshot;
-use super::threads::LOCAL_THREAD;
+use super::threads::{CLOUD_EVENT, CLOUD_USE, LOCAL_THREAD};
 use super::{StoreError, row_id};
 use crate::context::{Origin, REMOVED, UNAVAILABLE};
 use crate::recall::{
@@ -109,7 +109,7 @@ impl Snapshot<'_> {
             "SELECT e.id, e.kind, e.text FROM events e JOIN threads t ON t.id=e.thread
              WHERE e.thread=?1 AND e.id BETWEEN ?2 AND ?3
              AND (?4 IS NULL OR e.thread=?4) AND t.state='live' AND t.kind='thread'
-             AND NOT {LOCAL_THREAD}
+             AND NOT {LOCAL_THREAD} AND {CLOUD_EVENT}
              AND e.kind IN ('user','assistant_text') AND e.text IS NOT NULL
              ORDER BY e.id LIMIT ?5",
         )))?;
@@ -149,6 +149,7 @@ impl Snapshot<'_> {
                      JOIN threads t ON t.id=e.thread WHERE events_fts MATCH ?1
                      AND (?2 IS NULL OR e.thread=?2) AND (?3 IS NULL OR e.thread=?3)
                      AND t.state='live' AND t.kind='thread' AND NOT {LOCAL_THREAD}
+                     AND {CLOUD_EVENT}
                      AND e.kind IN ('user','assistant_text')
                      ORDER BY bm25(events_fts),e.id DESC LIMIT ?4",
                 )))?;
@@ -232,7 +233,7 @@ impl Snapshot<'_> {
         let mut statement = sql(self.0.prepare(&format!(
             "SELECT t.id FROM threads t
              WHERE t.kind='thread' AND t.state='live' AND NOT {LOCAL_THREAD}
-             ORDER BY t.updated_ms DESC,t.id DESC LIMIT ?1",
+             ORDER BY {CLOUD_USE} DESC,t.id DESC LIMIT ?1",
         )))?;
         let rows = sql(statement.query_map(
             params![i64::try_from(TASKS + 1).map_err(|_| Error::Invalid)?],
@@ -265,11 +266,14 @@ impl Snapshot<'_> {
 
     fn metadata(&self, task: u64) -> Result<Value, Error> {
         sql(self.0.query_row(
-            "SELECT t.title,t.updated_ms,r.state,
-             EXISTS(SELECT 1 FROM runs a WHERE a.thread=t.id AND a.state='active')
-             FROM threads t LEFT JOIN runs r
-             ON r.id=(SELECT max(id) FROM runs WHERE thread=t.id)
-             WHERE t.id=?1",
+            &format!(
+                "SELECT t.title,{CLOUD_USE},r.state,
+                 EXISTS(SELECT 1 FROM runs a
+                        WHERE a.thread=t.id AND a.state='active' AND a.cloud=1)
+                 FROM threads t LEFT JOIN runs r
+                 ON r.id=(SELECT max(id) FROM runs WHERE thread=t.id AND cloud=1)
+                 WHERE t.id=?1"
+            ),
             [key(task)?],
             |row| {
                 let state: Option<String> = row.get(2)?;
@@ -353,9 +357,12 @@ impl Snapshot<'_> {
                     let found = sql(self
                         .0
                         .query_row(
-                            "SELECT snippet(events_fts,0,'','',' … ',24) FROM events_fts
-                         JOIN events e ON e.id=events_fts.rowid WHERE events_fts MATCH ?1
-                         AND e.id=?2 AND e.thread=?3 AND e.kind IN ('user','assistant_text')",
+                            &format!(
+                                "SELECT snippet(events_fts,0,'','',' … ',24) FROM events_fts
+                                 JOIN events e ON e.id=events_fts.rowid
+                                 WHERE events_fts MATCH ?1 AND e.id=?2 AND e.thread=?3
+                                 AND e.kind IN ('user','assistant_text') AND {CLOUD_EVENT}"
+                            ),
                             params![words(query)?, key(hits[at].event)?, key(task)?],
                             |row| row.get::<_, String>(0),
                         )

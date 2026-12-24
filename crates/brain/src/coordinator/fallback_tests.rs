@@ -525,9 +525,11 @@ fn a_message_moves_to_the_same_server_whatever_its_context_and_must_fit_it() {
     sending(&mut core, Some(MAIN));
     finish(&mut core, unreachable());
     stored(&mut core);
+    assert_eq!(core.local_slow_at(), None);
     let key = engine_key(&core, R);
     let built = build(&core, Err(Unbuilt::Unsized));
     let asked = core.handle(built).expect("current");
+    assert!(core.local_slow_at().is_some(), "from the local model on");
     assert!(asked.contains(&Effect::SizeLocal {
         key,
         local: unsized_yet
@@ -903,12 +905,15 @@ fn a_spoken_message_leaves_its_screenshot_behind() {
 }
 
 /// The peek names the model a message moved to, even when the local server went out or serves
-/// another one before the store answers. Mutation: name what's ready then.
+/// another one before the store answers. Its ten seconds without a word start with the local model,
+/// not with the cloud one. Mutations: name what's ready then;
+/// let the cloud model's failure end that wait before it starts.
 #[test]
 fn the_shell_hears_the_model_a_message_moved_to_whatever_is_ready_by_then() {
     for replaced in [false, true] {
         let mut core = core();
         sending(&mut core, Some(MAIN));
+        assert_eq!(core.local_slow_at(), None);
         finish(&mut core, unreachable());
         core.handle(Input::Engines(LOCAL, Availability::Finding))
             .expect("never stale");

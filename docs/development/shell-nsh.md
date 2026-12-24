@@ -1670,14 +1670,21 @@ geometry opens the peek (no Chat panel or drag preview), the pump owes one `Next
 While it stays open, a newly displayed completion or failure speaks. Completions and run
 failures use the connection and run identity, so two runs can both say “Done” or the same
 failure. A refresh, a change to the task title, model or Retry offer, or the return to an
-existing Needs you notice after a completion doesn't speak. The alert carries only the
-localized status, never the task title, and its `Debug` prints a length.
+existing Needs you notice after a completion doesn't speak. That alert carries only the
+localized status, never the task title.
+
+A hold's reply that nothing speaks is announced too, whole and once, when it's complete
+(`shell/reply.rs`): the peek's card shows only its newest lines. A reply that was stopped, came
+back empty, failed in a task or broke off is announced as that line. It names no opening, so it's
+said even after the peek closed, but not once Chat, a task or the window shows, a newer hold
+began or the shell is quitting. `Debug` prints an announcement's length, never its text.
 
 The adapter delivers in pump order and defers an alert during a nested native placement.
 On Windows, before raising it, the UI thread checks the opening read back as shown, the pump's live
 witness, and whether the link is quitting or restarting after an erase. Closing, replacing the
-peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued alert.
-This does not cancel speech Windows already accepted.
+peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued status.
+This does not cancel speech Windows already accepted, but an alert UI Automation still holds names
+nothing from then on.
 An announcement is polite where the platform has a polite level for a window without focus.
 There is no live region on the status sentence, where it would speak the title unasked. Chat
 takes focus as it opens, so Narrator reads its composer, whose accessible name is its placeholder.
@@ -1926,8 +1933,9 @@ The pop-out (`popout.rs`) owns the shared lifetime. `platform::Panels::popout_hi
 a hide, and `popout_restore` confirms a shortcut restore that is shown and in front. On Windows
 both read the window that `WINDOW_MARKER` binds. On the Mac the hide readback excludes the host,
 dock and typing panel, then weakly pins the exact window in the marker when neither visible nor
-minimized. The Mac's shortcut restore still answers `false`. Where no backend runs, both
-answer `false`. A restore that's never confirmed grants no tab.
+minimized. The Mac makes the app active and the window key in turns of its own, so its shortcut
+restore asks once, then reads the window until it is out of the Dock with the keyboard or `ANSWER` is
+up. Where no backend runs, both answer `false`. A restore that's never confirmed grants no tab.
 
 A withdrawal reserves the pop-out slot for its generation. Repeats for that generation do nothing,
 and a different opening is refused under its own generation, without clearing the old withdrawal.
@@ -2149,9 +2157,9 @@ but held Enter does not.
 The Latest slot still keeps its height while its control comes and goes, except where the footer
 is shared: there the slot lies over the list's end and takes no height, so Latest coming or going
 moves nothing. The list's end is blank under it: a settled message keeps Copy's height there, and
-under anything else, such as words still being written, the list adds as much itself. Further up,
-the rows end above Latest while it shows, and a strip under it takes the pointer, so nothing it hides
-can be pressed or hovered. The strip is Latest's height with its margins, which three lines are kept
+under anything else, such as words still being written or a slow turn's line, the list adds as much
+itself. Further up, the rows end above Latest while it shows, and a strip under it takes the pointer,
+so nothing it hides can be pressed or hovered. The strip is Latest's height with its margins, which three lines are kept
 beside. The list's top fade is off at that least height, so all three show at full strength. The
 strip isn't inside the list, so a wheel over it scrolls the page with the heading. It is also the
 list's `scrollbar_inset`, which the thumb and a control that Tab reaches keep clear of. A list too
@@ -2861,6 +2869,15 @@ screen, which is always so while `TYPED_SCREEN` is off.
   take it, then "I moved this one to Qwen3 8B on this computer.", which ends "on this computer, without
   your screenshot." when a spoken message lost its picture. shell-core's `fell_back_line` writes it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
+- **The line of a slow turn.** `LocalSlow` names a run that has waited ten seconds on the model on
+  this computer without a word ([engines.md](engines.md)). While that run is the conversation's newest and
+  has shown no words, `chat-local-slow` is under the last message; the shell never works out for
+  itself which model has a turn. The line goes at the first word and however the turn
+  ends. It isn't a row: its text stands empty in the list's footer, in a polite live region, and
+  only changes, so it is heard once, keeps a reader at the end there and moves no one above it. The
+  text stays, folded away, while older pages push the turn out, so coming back isn't heard again.
+  When the line goes, its room stays for a paused reader until they're back at the end. Chat opened
+  after the ten seconds shows the line without announcing it.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -4003,17 +4020,43 @@ applies each call's steps at once.
   there too.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
-  or `Done`) still releases its input there, but when its speech is bound on the open pair and
-  can sound, the turn stays with that run (`owner::answered_ending`): it ends `Spoken`, the
-  1.5 s linger, once the run is `Done` with its frontier `heard`; `Dropped` once its reply
-  shows with no speech announced before it (`Shown::speaks`, so a text- or drawing-only reply
-  ends the turn at its first text or step, as before), the run fails or stops, its speech stops
-  or can't sound, another run takes the pair's output, or the pair goes. A newer hold takes the turn
-  over without ending it. While Listening, Kumo listens and line one says
-  so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
+  or `Done`) still releases its input there, but the turn stays with that run
+  (`shell/reply.rs`). A reply announced as spoken (`Shown::speaks`) ends it as
+  `owner::answered_ending` says: `Spoken`, the 1.5 s linger, once the run is `Done` with its
+  frontier `heard`; `Dropped` once the run fails or stops, its speech stops or can't sound, another
+  run takes the pair's output, or the pair goes. A reply nothing speaks shows on the card in the
+  state's place, below. A newer hold takes the turn over without ending it. While Listening, Kumo
+  listens and line one says so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
   the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
   is failed and line one is the notice's sentence in the destructive colour. A cancel, or a hold
   refused because hold-to-talk is off, shows nothing more.
+- **An unspoken reply.** The card writes out the words after the run's last tool work, without
+  their Markdown, and shows the newest two lines, or one where large text leaves room for no
+  more. Once lines have rolled off, "Click for the rest in Chat" shows under them where it fits.
+  `voice::reply::Writing` keeps the pace and only a place in the reply's text: 35 letters a
+  second, eased faster when the reply is ahead, so the last word comes within about 10 seconds of
+  the reply's end. Words show whole; a run of more than 16 letters without a space shows as it's
+  written. It asks for a wake every 50 ms while letters wait and for none after. It lets go of old
+  text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
+  break or a space, where the lines can wrap anew once and the marks around the cut can show.
+  `ui/written.rs` is one wrapped text that eases up a line as each fills; with reduced motion
+  nothing eases and a line shows once it's whole. What the reply came to is its `Outcome`, which
+  names the line that takes the words' place and the time the card stays:
+
+  | Outcome | The card shows | It closes after |
+  | --- | --- | --- |
+  | `Said` in words | the newest words | 6 to 12 s from the last word written, by the reply's length |
+  | `Said` in drawings only | the state | at once |
+  | `Empty` | "No answer came back." | 6 s |
+  | `Stopped` | "Stopped" | 6 s |
+  | `Failed` | the failure's line, or "The reply failed." in a task | 6 s |
+  | `BrokeOff`: the pair went before the end | the connection's status over "The answer broke off." | 6 s |
+
+  The pointer keeps the card open past its time. Chat, Tasks, Settings or the window showing at any
+  time from the hold's start (`HoldOwner::covered`) keeps the reply off the card and unannounced
+  for good, and so does a newer hold. A reply that stops, fails or breaks off says so at once,
+  without waiting for the writing. The card takes no Esc: plain Esc stays with the app in front
+  unless a drawing or speech wants it. The text is never logged.
 - **Lost keys.** `KeysLost` cancels a pending hold, so its Esc goes back and its gate retires.
 
 ## Quit
@@ -4706,7 +4749,7 @@ file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
 starts; macOS registers none, so it refuses there. The
-shell asks only for an attached image ("The box's image"), so not while `ATTACH_IMAGES` is off.
+shell asks only for an attached image ("The box's image").
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running

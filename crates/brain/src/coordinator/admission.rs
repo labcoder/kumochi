@@ -511,7 +511,7 @@ impl Coordinator {
         current.finding = None;
         if bound.is_none() && route.kind == ConnectionKind::LocalChat {
             current.loading = true;
-            self.rearm(key.run, crate::connections::local::FIRST_OUTPUT, effects);
+            self.wait_for_local(key.run, effects);
         }
         // A local task is never summarized.
         if route.kind == ConnectionKind::LocalChat && made.is_err() {
@@ -537,7 +537,7 @@ impl Coordinator {
         if let Some(reason) = self.refusal(route) {
             return self.fail_with(key.run, Failure::Engine, reason, effects);
         }
-        self.rearm(key.run, crate::connections::local::FIRST_OUTPUT, effects);
+        self.wait_for_local(key.run, effects);
         effects.push(Effect::SizeLocal { key, local });
         Ok(())
     }

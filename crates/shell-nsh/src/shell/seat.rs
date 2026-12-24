@@ -3,7 +3,7 @@
 //! the pump between another app's window moving and his. How it works: docs/development/kumo.md,
 //! "The seat".
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -45,6 +45,8 @@ pub(crate) struct Pose {
     pub(crate) body: Body,
     /// The seat's revision it was worked out from; none in the hand or on the way home.
     pub(crate) seat: Option<u64>,
+    /// He is at rest on that seat, so a press may take him once it is served.
+    pub(crate) still: bool,
     /// Hears whether the window got there.
     pub(crate) told: async_channel::Sender<bool>,
 }
@@ -336,7 +338,7 @@ impl Hosts for System {
         let heard = heard.clone();
         let heard = move |watch, change| {
             heard.tell(watch, change);
-            settle();
+            SEAT.with(Seat::settle);
         };
         host::watch_host(id, w, heard).ok()
     }
@@ -374,10 +376,82 @@ fn name_app(host: HostId, seat: u64) {
     );
 }
 
-thread_local! {
-    static DESK: RefCell<Desk<System>> = RefCell::new(Desk::new(System, Notices::default()));
+/// The desk and what is asked of it, served in order.
+struct Seat<H: Hosts> {
+    desk: RefCell<Desk<H>>,
     /// What was asked and nobody has served yet: a native call can hear more from inside itself.
-    static ASKED: RefCell<VecDeque<Ask>> = const { RefCell::new(VecDeque::new()) };
+    asked: RefCell<VecDeque<Ask>>,
+    /// A still pose waits for its frame to be through. What is asked meanwhile waits behind it.
+    framing: Cell<bool>,
+}
+
+impl<H: Hosts> Seat<H> {
+    fn new(desk: Desk<H>) -> Self {
+        Self {
+            desk: RefCell::new(desk),
+            asked: RefCell::default(),
+            framing: Cell::new(false),
+        }
+    }
+
+    fn ask(&self, ask: Ask) {
+        self.asked.borrow_mut().push_back(ask);
+        self.settle();
+    }
+
+    /// Serves all that was asked and told, unless a still pose waits, or a call further up this
+    /// thread's stack is at it and will get to it.
+    fn settle(&self) {
+        while !self.framing.get() {
+            let Ok(mut desk) = self.desk.try_borrow_mut() else {
+                return;
+            };
+            let next = self.asked.borrow_mut().pop_front();
+            let told = match next {
+                Some(ask) => desk.answer(ask, now()),
+                None if desk.perch.waiting() => desk.look(now()),
+                None => return,
+            };
+            let unnamed = desk.unnamed.take();
+            drop(desk);
+            for event in told.into_iter().flatten() {
+                Os::tell(event);
+            }
+            // After the landing, which has to reach the pump before the name found for it.
+            if let Some((host, seat)) = unnamed {
+                name_app(host, seat);
+            }
+        }
+    }
+
+    /// Follows `pose` with its frame, or once `after_frame` has had `framed` called for the one that
+    /// has him at rest on his seat. That one orders windows, for the handle to come up, and nothing
+    /// asks for that again before his host changes.
+    fn pose(&self, pose: Pose, after_frame: impl FnOnce()) {
+        let still = pose.still;
+        if still {
+            self.framing.set(true);
+        }
+        self.ask(Ask::Pose(pose));
+        if still {
+            after_frame();
+        }
+    }
+
+    fn framed(&self) {
+        self.framing.set(false);
+        self.settle();
+    }
+
+    /// Not before what was asked already, which may end the seat.
+    fn lift(&self, stamp: u64, revision: u64) -> bool {
+        !self.framing.get()
+            && (self.desk.try_borrow_mut()).is_ok_and(|mut desk| desk.perch.lift(stamp, revision))
+    }
+}
+
+thread_local! {
+    static SEAT: Seat<System> = Seat::new(Desk::new(System, Notices::default()));
 }
 
 /// Tells the pump `event`; a pull's step goes by the seat first, which may answer it with a
@@ -400,16 +474,15 @@ pub(crate) fn shown(watch: WatchGen) {
 }
 
 pub(crate) fn pose(pose: Pose) {
-    ask(Ask::Pose(pose));
+    let framed = || SEAT.with(Seat::framed);
+    SEAT.with(|seat| seat.pose(pose, || Os::after_frame(framed)));
 }
 
 /// Takes him off his seat for the granted press `stamp`, made as he sat at `revision`; whether he
-/// was still there. Not while a call further up this thread's stack is at the seat.
+/// was still there. Not while a call further up this thread's stack is at the seat, or a pose waits
+/// for its frame.
 pub(crate) fn lift(stamp: u64, revision: u64) -> bool {
-    DESK.with(|desk| {
-        desk.try_borrow_mut()
-            .is_ok_and(|mut desk| desk.perch.lift(stamp, revision))
-    })
+    SEAT.with(|seat| seat.lift(stamp, revision))
 }
 
 /// The screen capture that covered his window is over: it stands where it belongs by now.
@@ -432,35 +505,7 @@ pub(crate) fn quit() {
 }
 
 fn ask(ask: Ask) {
-    ASKED.with_borrow_mut(|asked| asked.push_back(ask));
-    settle();
-}
-
-/// Serves all that was asked and told, unless a call further up this thread's stack is at it and
-/// will get to it.
-fn settle() {
-    DESK.with(|desk| {
-        loop {
-            let Ok(mut desk) = desk.try_borrow_mut() else {
-                return;
-            };
-            let next = ASKED.with_borrow_mut(VecDeque::pop_front);
-            let told = match next {
-                Some(ask) => desk.answer(ask, now()),
-                None if desk.perch.waiting() => desk.look(now()),
-                None => return,
-            };
-            let unnamed = desk.unnamed.take();
-            drop(desk);
-            for event in told.into_iter().flatten() {
-                Os::tell(event);
-            }
-            // After the landing, which has to reach the pump before the name found for it.
-            if let Some((host, seat)) = unnamed {
-                name_app(host, seat);
-            }
-        }
-    });
+    SEAT.with(|seat| seat.ask(ask));
 }
 
 #[cfg(test)]

@@ -675,11 +675,11 @@ pub const OLDEST_OLLAMA: &str = "0.18.0";
 // shortcut: dormant until the owner accepts typed screen (OSC-1105).
 pub const TYPED_SCREEN: bool = false;
 
-/// Whether a typed send may carry an image the user attached. Off: the shell offers no attach
-/// button and the brain refuses every attached turn in order, zeroing its upload; both sides flip
-/// together when it ships (OSC-857).
-// shortcut: dormant until the attached image reaches its run and the shell can pick one (OSC-857).
-pub const ATTACH_IMAGES: bool = false;
+/// Whether a typed send may carry an image the user attached. The shell offers one only where it
+/// can also cap the sealing worker's memory, Windows today. Off, it offers no picture button and
+/// the brain refuses every attached turn in order, holding none of its upload; both sides flip
+/// together (OSC-857).
+pub const ATTACH_IMAGES: bool = true;
 
 /// Whether a finished SVG or Mermaid flowchart in an answer shows as a picture. Off: every diagram
 /// stays its code block and no drawing worker starts. macOS has no contained worker yet, so

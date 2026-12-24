@@ -230,6 +230,24 @@ fn named_view(named: &'static Named) -> Option<Retained<NSView>> {
     named.with_borrow(|held| Some(held.as_ref()?.view.clone()))
 }
 
+pub(super) fn popout(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+    own(&POPOUT, mtm)
+}
+
+/// How `window` reads now.
+pub(super) fn sight(window: &NSWindow, mtm: MainThreadMarker) -> Sight {
+    let app = NSApplication::sharedApplication(mtm);
+    if window.isMiniaturized() {
+        Sight::Minimized
+    } else if app.isHidden() || !window.isVisible() {
+        Sight::Hidden
+    } else if app.isActive() && window.isKeyWindow() {
+        Sight::Focused
+    } else {
+        Sight::Visible
+    }
+}
+
 /// The hide readback can exclude the framework host while the Run's surface is current.
 pub(super) fn popout_hidden(mtm: MainThreadMarker) -> bool {
     let Some(view) = named_view(&POPOUT) else {
@@ -455,16 +473,7 @@ impl NamingMarker {
 
     fn popout_sight(&self, mtm: MainThreadMarker) -> Option<Sight> {
         let window = self.parked()?;
-        let app = NSApplication::sharedApplication(mtm);
-        let sight = if window.isMiniaturized() {
-            Sight::Minimized
-        } else if app.isHidden() || !window.isVisible() {
-            Sight::Hidden
-        } else if app.isActive() && window.isKeyWindow() {
-            Sight::Focused
-        } else {
-            Sight::Visible
-        };
+        let sight = sight(&window, mtm);
         self.parked()
             .is_some_and(|current| std::ptr::eq(&raw const *current, &raw const *window))
             .then_some(sight)

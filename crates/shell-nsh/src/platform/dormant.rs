@@ -245,8 +245,8 @@ impl<T: DormantPanels> Panels for T {
         false
     }
 
-    fn popout_restore(_current: impl Fn() -> bool) -> bool {
-        false
+    fn popout_restore(_asked: bool, _current: impl Fn() -> bool) -> Option<bool> {
+        Some(false)
     }
 
     fn dock_geometry(_opening: u64) -> Option<DockGeometry> {
@@ -323,7 +323,7 @@ mod tests {
             !Idle::popout_hidden(),
             "an unconfirmed hide takes the pop-out's close path"
         );
-        assert!(!Idle::popout_restore(|| true));
+        assert_eq!(Idle::popout_restore(false, || true), Some(false));
     }
 
     #[test]
