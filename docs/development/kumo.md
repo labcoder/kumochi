@@ -199,8 +199,9 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   him at his widest and only moves after that, once a commit, through its marker
   (`Dock::place_kumo`) in physical pixels. The peek goes on drawing him until this window is on
   screen, has drawn a frame, and has made a move to where he is that the system took. Then, in one
-  commit, the peek leaves his body out and this window shows it. He lands on the pixels the peek
-  draws him at and goes back the same way: one commit gives him to the peek and empties the window,
+  commit, the peek leaves his body out and this window shows it. The trail there fades as he goes,
+  and then the peek's empty picture rests where he does at home and changes with nothing he does, so
+  carrying him doesn't draw the dock again. He lands on the pixels the peek draws him at and goes back the same way: one commit gives him to the peek and empties the window,
   which closes two frames later. If it can't open, the peek draws him throughout, cut off at the
   dock's edge, and only the next pull asks again. The mount lasts while he is away, so his
   window outlives a peek that closes, and he then flies into the bar. The label for the window under
@@ -495,7 +496,8 @@ focus and sits directly under his (`Dock::place_puffs`).
   open no capture runs, because nothing leaves it out of one.
 - **When it draws.** Nothing shows until the window is on screen and the system took the latest move, under his window once that shows.
   Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
-  costs no shading. With nothing left to fade, no frame is asked for and nothing redraws.
+  costs no shading, and one with no puff in it isn't drawn again. With nothing left to fade, no
+  frame is asked for and nothing redraws.
 - **Another display.** The sheet moves there with a fresh trail, since what was out was left in the
   other display's points. Once he is let go the sheet stays where it is, so what is out fades there
   while he flies home.
