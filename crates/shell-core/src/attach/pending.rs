@@ -347,7 +347,7 @@ pub struct Attachments {
     picking: Option<Picking>,
     next: u64,
     #[cfg(any(test, feature = "test-support"))]
-    on: bool,
+    on: Option<bool>,
 }
 
 impl Attachments {
@@ -355,8 +355,8 @@ impl Attachments {
     /// memory can be capped.
     pub fn offered(&self) -> bool {
         #[cfg(any(test, feature = "test-support"))]
-        if self.on {
-            return true;
+        if let Some(on) = self.on {
+            return on;
         }
         ATTACH_IMAGES && crate::platform::CAPS_WORKERS
     }
@@ -364,7 +364,13 @@ impl Attachments {
     /// Switched on whatever the release and the system say.
     #[cfg(any(test, feature = "test-support"))]
     pub fn offer_for_tests(&mut self) {
-        self.on = true;
+        self.on = Some(true);
+    }
+
+    /// Switched off whatever the release and the system say.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refuse_for_tests(&mut self) {
+        self.on = Some(false);
     }
 
     fn at(&self, slot: SlotKey) -> Option<&Held> {

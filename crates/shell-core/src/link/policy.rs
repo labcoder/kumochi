@@ -38,6 +38,7 @@ impl LinkEvent {
             | Self::HoldScreen { generation, .. }
             | Self::DrawingNotice { generation, .. }
             | Self::MovedToLocal { generation, .. }
+            | Self::LocalSlow { generation, .. }
             | Self::ModelChoice { generation, .. }
             | Self::MainChatCleared { generation, .. }
             | Self::LinkPreview { generation, .. }

@@ -393,10 +393,16 @@ impl Holds {
         self.uploads.lock().expire(Instant::now());
     }
 
-    /// Lets this brain take attached images, as `ATTACH_IMAGES` will.
+    /// Lets this brain take attached images, whatever `ATTACH_IMAGES` says.
     #[cfg(test)]
     pub(super) fn attach_images(&mut self) {
-        self.uploads.lock().on = true;
+        self.uploads.lock().on = Some(true);
+    }
+
+    /// Makes this brain refuse attached images, as it does with `ATTACH_IMAGES` off.
+    #[cfg(test)]
+    pub(super) fn refuse_images(&mut self) {
+        self.uploads.lock().on = Some(false);
     }
 
     /// Whether a typed screen or attached turn waits for its read, so later turns wait behind it.

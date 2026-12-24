@@ -257,6 +257,7 @@ impl Presence {
                 | LinkEvent::HistoryCleanupPending { .. }
                 | LinkEvent::LinkPreview { .. }
                 | LinkEvent::MovedToLocal { .. }
+                | LinkEvent::LocalSlow { .. }
                 | LinkEvent::LocalServer { .. }
                 | LinkEvent::LocalModels { .. }
                 | LinkEvent::VoicePreview { .. }

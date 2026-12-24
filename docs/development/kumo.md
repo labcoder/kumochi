@@ -246,7 +246,8 @@ sequenceDiagram
 - **One watch.** The last window's watch ends before the next one's begins, and a window that can't
   be watched isn't offered.
 - **Always readable.** The label hangs under him, or goes over his head where the work area ends
-  too soon below, and it is cut to that work area at the sides (`hung` in `ui/kumo/away.rs`). So a
+  too soon below, and it is cut to that work area at the sides (`hung` in `ui/kumo/away.rs`). Its room
+  grows with the person's text size (`label_room`), read as his window opens. So a
   window whose label was drawn is one the person could read. A title bar that reaches onto another
   display takes him only on the part on the window's own (`seat_target`).
 - **Asked from inside.** A native call can deliver a watch's notice or a pointer message from
@@ -301,13 +302,18 @@ sequenceDiagram
   (`stands_above`), and loses them before the two are ordered again. A move changes no order, so it
   follows his host with them on, and is drawn again only for another shape. `AppKit` sends the
   whole drag to the panel that was pressed, so while he is pulled off his seat it stays, clear, and
-  goes as the pull ends. While Kumochi is hidden there is no handle and nothing is ordered, and he
+  goes as the pull ends. NativeShell runs the view's poses inside a transaction of its own, and the
+  system hears of no order made there until it ends. So the pose that has him at rest on his seat,
+  which brings the handle up, is served in the main queue's next turn (`Dock::after_frame`).
+  Whatever is asked of the seat meanwhile waits behind it, and no press takes him. While Kumochi is
+  hidden there is no handle and nothing is ordered, and he
   keeps his seat; the host's watch tells as it is shown again, and he is put there. shortcut: macOS
   tests a press by whole points (seen on 26.5), so on a display of two pixels to a point up to one
   pixel along his outline can go to him or to the app.
-- **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc or a lost
-  press gives it back where the host is by then, unless that window is gone or the dock is open. A
-  release that lands nowhere ends it, and he goes home.
+- **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc, a lost
+  press and a click (`PullInput::Clicked`, a press that never went past a tap) each give it back
+  where the host is by then, unless that window is gone or the dock is open. Any other release that
+  lands nowhere ends it, and he goes home.
 - **The end.** The host closing or being minimized, a title bar too small for him, and the dock
   opening its peek or its panel each end the seat (`Perched(None)`). He flies home from where he
   is, above every window again.

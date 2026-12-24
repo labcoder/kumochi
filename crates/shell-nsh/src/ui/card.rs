@@ -21,6 +21,7 @@ use crate::platform::shell::{DockGeometry, Hint, PeekCopy};
 use crate::ui::keycap::keycap;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Size, Tone, length};
+use crate::ui::written;
 use crate::words::catalog;
 
 /// `layer` placed on the reveal's bounds, with the system's glass behind it while `glass` says so:
@@ -182,7 +183,11 @@ fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
 
 fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
     let hint = computed(move || copy.with(|c| c.hint.clone()));
+    let reply = computed(move || copy.with(|c| c.reply.is_some()));
     dynamic(move || {
+        if reply.get() {
+            return written::lines(copy).into_element();
+        }
         hint.with(|hint| hint.as_ref().map(|hint| hint_line(hint, copy)))
             .map_or_else(
                 || state_line(copy).into_element(),

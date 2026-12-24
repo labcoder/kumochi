@@ -28,6 +28,9 @@ Otherwise, Esc does one thing at a time, in this order:
 4. Otherwise, it closes the focused typing box, Tasks or Settings panel, or the onboarding
    window until you next start Kumochi. After cancelling an edit, another Esc closes the panel.
 
+Esc doesn't close [an answer shown in the peek](voice.md#when-the-answer-isnt-read-aloud): it
+closes by itself, and Esc stays with your app.
+
 Switching to another window also hides the typing box and keeps your draft, without bringing
 the previous app back. Esc and the box's close request still return focus to the previous app
 only if the box still has it.
