@@ -3725,54 +3725,92 @@ fn a_page_the_older_button_asks_for_keeps_the_reader() {
     assert_kept(&m, FIRST_ROW, before);
 }
 
-/// A frame in which the list's own scrolls reach the wheel's host as they are mounted.
-fn frame_with_host(m: &mut Mounted, host: &ThumbHost) {
+/// Runs a frame and returns what it mounts on the list, for the wheel's host to apply.
+fn list_frame(m: &mut Mounted) -> Vec<MountItem> {
     let list = m.list();
-    m.flush(Frames::Hold);
-    m.core.run_frame(nsh_core::time::now());
-    m.flush_with_mounts(Frames::Hold, |item| match item {
-        MountItem::ScrollBy { id, dx, dy } if *id == list => {
-            scroll::scroll_by(host, point(*dx, *dy));
+    let mut mounts = Vec::new();
+    let mut keep = |item: &MountItem| match item {
+        MountItem::ScrollBy { id, .. }
+        | MountItem::Command { id, .. }
+        | MountItem::ScrollContent { id, .. }
+            if *id == list =>
+        {
+            mounts.push(item.clone());
         }
-        MountItem::Command { id, command } if *id == list => scroll::command(host, command),
-        MountItem::ScrollContent { id, size } if *id == list => scroll::content(host, *size),
         _ => {}
-    });
+    };
+    m.flush_with_mounts(Frames::Hold, &mut keep);
+    m.core.run_frame(nsh_core::time::now());
+    m.flush_with_mounts(Frames::Hold, &mut keep);
     while let Ok(input) = m.sent() {
         m.chat.fixture_input(&input);
     }
+    mounts
 }
 
-#[test]
-fn an_older_page_lets_a_turned_wheel_glide_on() {
+fn mount_on(host: &ThumbHost, mounts: Vec<MountItem>) {
+    for item in mounts {
+        match item {
+            MountItem::ScrollBy { dx, dy, .. } => scroll::scroll_by(host, point(dx, dy)),
+            MountItem::Command { command, .. } => scroll::command(host, &command),
+            MountItem::ScrollContent { size, .. } => scroll::content(host, size),
+            _ => unreachable!("only the list's scrolls are kept"),
+        }
+    }
+}
+
+/// Runs the wheel's frame at `ms` and reports where it took the list.
+fn glide(m: &mut Mounted, host: &ThumbHost, ms: f64) {
+    host.clock.set(ms);
+    scroll::frame(host, ms);
+    if let Some(y) = host.reader.take() {
+        let (list, applied) = (m.list(), host.state.borrow().applied);
+        let from = m.physical_sample().offset.y;
+        m.core.set_scroll_offset(list, point(px(0.0), y), applied);
+        if m.applied.get(&list).copied().unwrap_or_default() == applied {
+            let mut sample = m.physical_sample();
+            sample.delta.y = y - from;
+            m.native_reader(sample);
+        }
+    }
+}
+
+/// `late`: when the wheel has a frame between the page's commit and the host applying it.
+fn an_older_page_keeps_a_turned_wheels_way(late: Option<f64>) {
     let mut m = notched_to_the_top(480.0, 250);
     let before = seen_at(&m, FIRST_ROW);
     m.change(Change::Publish);
     apply_reader_inputs(&mut m);
     let host = scroll_host(&m.physical_sample());
+    host.state.borrow_mut().applied = m.applied[&m.list()];
     route_wheel(&mut m, 1.0);
     scroll::wheel_step(&host, point(px(0.0), px(55.0)));
-    // The page lands before the wheel's first frame.
     m.chat.fixture_update(|threads, _| {
         reply(threads, &older(Some(201)), 151..=200, Some(151));
     });
     m.changes.try_send(Change::Publish).expect("receiver");
-    frame_with_host(&mut m, &host);
+    let mut mounts = list_frame(&mut m);
     assert_eq!(m.window(), (151, 250), "one page more");
     assert_kept(&m, FIRST_ROW, before);
-    for frame in 0..40 {
-        host.clock.set(f64::from(frame) * 8.0);
-        scroll::frame(&host, host.clock.get());
-        if let Some(y) = host.reader.take() {
-            let from = m.physical_sample().offset.y;
-            m.move_to(y.0);
-            let mut sample = m.physical_sample();
-            sample.delta.y = y - from;
-            m.native_reader(sample);
-        }
-        frame_with_host(&mut m, &host);
+    if let Some(ms) = late {
+        glide(&mut m, &host, ms);
+        assert!(host.state.borrow().y > px(20.0), "the wheel has moved");
+        mounts.extend(list_frame(&mut m));
+    }
+    mount_on(&host, mounts);
+    for frame in 10..40 {
+        glide(&mut m, &host, f64::from(frame) * 8.0);
+        let mounts = list_frame(&mut m);
+        mount_on(&host, mounts);
     }
     assert_kept(&m, FIRST_ROW, before - 55.0);
+}
+
+#[test]
+fn an_older_page_lets_a_turned_wheel_glide_on() {
+    for late in [None, Some(75.0)] {
+        an_older_page_keeps_a_turned_wheels_way(late);
+    }
 }
 
 /// The numbers of the "Row N" messages in the list's view.

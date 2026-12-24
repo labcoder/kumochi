@@ -14744,17 +14744,7 @@ impl<M: TextEngine> Core<M> {
             let list = self.nodes[key as usize].list.as_mut().expect("list");
             let (pin, animated) = match *command {
                 Command::KeepIndex { index, from_top } => {
-                    // As an instant scroll to it, sent as the anchoring
-                    // `ScrollBy`: what the platform is doing goes on.
-                    let pin = PinTarget::Index {
-                        index,
-                        view_position: 0.0,
-                        view_offset: from_top.0,
-                    };
-                    let offset = list.target_offset(pin);
-                    anchor += offset - list.offset;
-                    list.pin(Some(pin), offset, false);
-                    list.jump(offset);
+                    anchor += list.keep_index(index, from_top.0);
                     retarget = None;
                     continue;
                 }

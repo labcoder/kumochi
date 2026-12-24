@@ -5385,9 +5385,11 @@ and only if every row down to it has been measured at this width. That place goe
 the same commit as the new rows: a list at its very start holds no row by itself. It goes as
 `ElementRef::keep_index`, which the `nsh-core` patch adds. Upstream's scrolls to a row are absolute,
 and the backends end a wheel's glide on one, so a notch turned just before the page landed was
-lost. `keep_index` sends the list's own relative scroll, which the glide moves along with. The space above
-a message depends on who wrote the row before it, so `Conversation::publish` corrects a held place
-when an older row changes that space. While the page loads, the loading line can be shorter than
+lost. `keep_index` sends the list's own relative scroll, which the glide moves along with. The wheel
+can also move the list after that commit and before the backend applies it. The held place moves by
+as much, so that part of the notch isn't taken back. The space above a message depends on who wrote
+the row before it, so `Conversation::publish` corrects a held place when an older row changes that
+space. While the page loads, the loading line can be shorter than
 the Older messages button it stands in for. The list can't scroll above its start, so the message
 sits higher by the difference until the page arrives.
 
