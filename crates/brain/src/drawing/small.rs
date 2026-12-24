@@ -193,13 +193,14 @@ enum Position {
 }
 
 impl Position {
-    fn at(self) -> [f32; 2] {
+    fn on(self, canvas: [f32; 2]) -> [f32; 2] {
+        let [x, y] = canvas.map(|side| side / 2.);
         match self {
-            Self::Center => [480., 300.],
-            Self::Left => [220., 300.],
-            Self::Right => [740., 300.],
-            Self::Top => [480., 140.],
-            Self::Bottom => [480., 460.],
+            Self::Center => [x, y],
+            Self::Left => [x - 260., y],
+            Self::Right => [x + 260., y],
+            Self::Top => [x, y - 160.],
+            Self::Bottom => [x, y + 160.],
         }
     }
 }
@@ -525,13 +526,13 @@ fn expand_inner<'a>(
                 return Err(SmallError::SameSpot);
             }
             let mut begin = begin(new_name, &alt, Others::Keep);
-            // Without a size the marks alone are fitted, which centers a mark asked for on one side.
-            begin["size"] = json!(DEFAULT_CANVAS);
-            (
-                vec![shape_puts(&shapes, &mut ids, &mut notes)?],
-                begin,
-                false,
-            )
+            let canvas = leaning_canvas(&shapes);
+            if let Some(size) = canvas {
+                begin["size"] = json!(size);
+            }
+            let canvas = canvas.unwrap_or(DEFAULT_CANVAS);
+            let put = shape_puts(&shapes, canvas, &mut ids, &mut notes)?;
+            (vec![put], begin, false)
         }
         (None, Some(_)) => return Err(SmallError::Target),
         (None, None) => return Err(SmallError::Empty),
@@ -581,6 +582,21 @@ fn lost(shapes: &[Shape], links: &[Link]) -> Vec<String> {
         }
     }
     lost
+}
+
+/// The canvas for marks that lean to one side, which fitting them alone would center. Where they're all
+/// in the middle one way, it only holds the largest that way, so they're drawn as large as they can be.
+fn leaning_canvas(shapes: &[Shape]) -> Option<[f32; 2]> {
+    use Position::{Bottom, Left, Right, Top};
+    let [left, right, top, bottom] =
+        [Left, Right, Top, Bottom].map(|at| shapes.iter().any(|shape| shape.position == at));
+    let largest = shapes.iter().map(|shape| shape.size.units().0);
+    let held = largest.fold(0., f32::max) + 48.;
+    let [width, height] = DEFAULT_CANVAS;
+    (left != right || top != bottom).then_some([
+        if left || right { width } else { held },
+        if top || bottom { height } else { held },
+    ])
 }
 
 /// Whether two marks, words aside, have one position and one size.
@@ -740,6 +756,7 @@ fn link_stages<'a>(
 
 fn shape_puts(
     shapes: &[Shape],
+    canvas: [f32; 2],
     ids: &mut Ids<'_>,
     notes: &mut Vec<&'static str>,
 ) -> Result<Vec<Value>, SmallError> {
@@ -768,7 +785,7 @@ fn shape_puts(
             return Err(SmallError::TooLarge);
         }
         let id = ids.fresh();
-        let [x, y] = shape.position.at();
+        let [x, y] = shape.position.on(canvas);
         let (width, font) = shape.size.units();
         let (kind, mut body) = match shape.kind {
             Kind::Text => ("text", json!({"id":id,"at":[x,y],"text":text,"size":font})),

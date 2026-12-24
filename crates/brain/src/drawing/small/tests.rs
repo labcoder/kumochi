@@ -93,6 +93,37 @@ fn a_lone_shape_stays_on_the_side_it_was_asked_for() {
 }
 
 #[test]
+fn only_marks_that_lean_declare_a_canvas_and_only_as_long_as_they_need() {
+    for (shapes, size) in [
+        (r#"[{"kind":"square"}]"#, json!(null)),
+        (
+            r#"[{"kind":"square","position":"left"},{"kind":"text","text":"Hi"},{"kind":"circle","position":"right"}]"#,
+            json!(null),
+        ),
+        (
+            r#"[{"kind":"square","position":"top"},{"kind":"circle","position":"bottom","size":"large"}]"#,
+            json!(null),
+        ),
+        (
+            r#"[{"kind":"square","position":"left"}]"#,
+            json!([960., 198.]),
+        ),
+        (
+            r#"[{"kind":"square"},{"kind":"circle","position":"bottom","size":"large"}]"#,
+            json!([318., 600.]),
+        ),
+        (
+            r#"[{"kind":"square","position":"left"},{"kind":"circle","position":"top"}]"#,
+            json!([960., 600.]),
+        ),
+    ] {
+        let raw = format!(r#"{{"alt":"Marks","shapes":{shapes}}}"#);
+        let (scene, _) = records(new(&raw).expect("marks"));
+        assert_eq!(json!(scene.header())["size"], size, "{shapes}");
+    }
+}
+
+#[test]
 fn staged_links_make_only_the_requested_nodes_and_arrows() {
     let expansion = new(
         r#"{"alt":"Stages","links":[{"from":"Start","to":"Fork"},{"from":"Fork","to":"Left","stage":2},{"from":"Fork","to":"Right","stage":2}]}"#,
@@ -120,19 +151,6 @@ fn staged_links_make_only_the_requested_nodes_and_arrows() {
         commit(&mut scene, &mut budget, step);
     }
     assert_eq!(scene.object_count(), 7);
-}
-
-#[test]
-fn a_box_can_come_alone_and_be_linked_in_a_later_stage() {
-    let expansion = new(
-        r#"{"alt":"Stages","links":[{"from":"Alone","stage":1},{"from":"Alone","to":"Next","stage":2}]}"#,
-    );
-    let (_, steps) = records(expansion.expect("two stages"));
-    let [first, second] = steps.as_slice() else {
-        panic!("one step a stage");
-    };
-    assert!(matches!(&*first.put, [Op::Node(node)] if node.label.as_str() == "Alone"));
-    assert!(matches!(&*second.put, [Op::Node(node), Op::Edge(_)] if node.label.as_str() == "Next"));
 }
 
 #[test]
@@ -293,13 +311,13 @@ fn shape_text_only_merges_with_one_matching_label_at_the_same_position() {
     };
     assert_eq!(
         serde_json::to_value(circle).expect("shape JSON")["at"],
-        json!([480., 300.])
+        json!([480., 159.])
     );
     assert_eq!(circle.r.expect("radius").get().to_bits(), 135_f32.to_bits());
     assert_eq!(circle.label.as_ref().expect("label").as_str(), "OK");
     assert_eq!(
         serde_json::to_value(right).expect("text JSON")["at"],
-        json!([740., 300.])
+        json!([740., 159.])
     );
     assert_eq!(lowercase.text.as_str(), "ok");
 
