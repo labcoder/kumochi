@@ -313,6 +313,7 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
             speech_input: PartState::Unloaded,
             spoken_replies: PartState::Ready,
             multilingual: None,
+            gpu: None,
         }
     ));
     let reload = state

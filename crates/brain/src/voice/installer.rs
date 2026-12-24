@@ -10,7 +10,7 @@ mod removal_tests;
 #[cfg(test)]
 mod tests;
 
-use kumochi_protocol::message::{ErrorKey, PartState, VoiceView};
+use kumochi_protocol::message::{CardVoice, ErrorKey, PartState, VoiceView};
 use kumochi_protocol::voice::VoicePart;
 
 use super::download::{DownloadError, FetchPhase, Progress};
@@ -167,6 +167,8 @@ struct Entry {
     retried: Option<u64>,
     /// The part's handle started; without it the part can't load until restart.
     available: bool,
+    /// The part has files on disk, whole or not, as the runtime last found it.
+    files: bool,
     /// An install waiting for a removal to finish.
     install_after: bool,
     /// Set only in `Phase::Intent`.
@@ -240,6 +242,7 @@ impl Installer {
                 retry_left: 1,
                 retried: None,
                 available: available[index],
+                files: false,
                 install_after: false,
                 intent: None,
                 models: Vec::new(),
@@ -287,14 +290,35 @@ impl Installer {
     }
 
     pub(crate) fn view(&self) -> VoiceView {
+        // A voice this brain never started has neither a handle nor a model it couldn't release.
         let multilingual = &self.parts[index(VoicePart::SpokenRepliesMultilingual)];
         VoiceView {
             speech_input: self.parts[index(VoicePart::SpeechInput)].state(),
             spoken_replies: self.parts[index(VoicePart::SpokenReplies)].state(),
-            // A voice this brain never started has neither a handle nor a model it couldn't release.
             multilingual: (multilingual.available || !multilingual.models.is_empty())
                 .then(|| multilingual.state()),
+            gpu: self.card_voice(),
         }
+    }
+
+    fn card_voice(&self) -> Option<CardVoice> {
+        let entry = &self.parts[index(VoicePart::SpokenRepliesGpu)];
+        let removing = matches!(
+            entry.phase,
+            Phase::Intent | Phase::Draining | Phase::Deleting | Phase::Clearing
+        );
+        let files = entry.files && !removing;
+        (entry.available || files || !entry.models.is_empty()).then(|| CardVoice {
+            state: entry.state(),
+            setup: entry.available,
+            files,
+        })
+    }
+
+    /// Whether `part` has files on disk now.
+    #[expect(clippy::fn_params_excessive_bools, reason = "what the disk says")]
+    pub(crate) fn found_files(&mut self, part: VoicePart, files: bool) {
+        self.parts[index(part)].files = files;
     }
 
     /// Whether the Activate write for `token` may still be made: a removal since takes it away.
@@ -827,6 +851,7 @@ impl Installer {
         }
         match folder {
             Folder::Missing => {
+                entry.files = false;
                 entry.phase = Phase::Clearing;
                 self.effects.push(Effect::Clear { part });
             }

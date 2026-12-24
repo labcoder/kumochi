@@ -903,8 +903,10 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   one with what the server at its address lists, or why that wasn't read.
   `SettingsOp::SetSpokenLanguage` appends tag 27, and `SettingsView.spoken_language` follows the help
   instructions. `VoiceView.multilingual` follows the two parts it had, and is empty where the brain
-  can't offer that voice. Recordings keep `VoiceView`'s payload, so their format is now `KTAP`
-  version 4, and `pipe-dump` refuses an older file at its header.
+  can't offer that voice. `VoiceView.gpu` follows it, with that voice's state, whether this computer can run it
+  and whether it has files to remove; it is empty where neither holds. Recordings
+  keep `VoiceView`'s payload, so their format is now `KTAP` version 5, and `pipe-dump` refuses an
+  older file at its header.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.

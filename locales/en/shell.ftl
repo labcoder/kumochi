@@ -750,6 +750,16 @@ voice-language-brazilian-portuguese = Português (Brasil)
 voice-other-languages = Talking back in other languages
 voice-other-languages-spoken = Spanish, French and Portuguese
 voice-supertonic-name = Supertonic 3 (int8)
+voice-graphics-card = Graphics card voice
+voice-graphics-card-does = A more natural voice
+voice-graphics-card-name = LFM3-Audio 2B (Q4_K_M)
+# The card is full, so the smaller voice speaks until there's room.
+voice-graphics-card-waiting = Installed · waiting for graphics memory
+voice-graphics-card-failed = Installed · not in use
+# The card that ran it is gone, but its files are still here to remove.
+voice-graphics-card-unfit = Can’t run on this graphics card
+voice-graphics-card-restart = Graphics card voice unavailable. Restart the app.
+voice-lfm3-audio = LFM3-Audio
 voice-play = Play
 voice-stop-preview = Stop
 voice-preview-failed = The voice preview could not play.
