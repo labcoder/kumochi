@@ -132,9 +132,7 @@ fn a_box_can_come_alone_and_be_linked_in_a_later_stage() {
         panic!("one step a stage");
     };
     assert!(matches!(&*first.put, [Op::Node(node)] if node.label.as_str() == "Alone"));
-    assert!(
-        matches!(&*second.put, [Op::Node(node), Op::Edge(_)] if node.label.as_str() == "Next")
-    );
+    assert!(matches!(&*second.put, [Op::Node(node), Op::Edge(_)] if node.label.as_str() == "Next"));
 }
 
 #[test]

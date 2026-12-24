@@ -744,9 +744,9 @@ fn marks_on_one_spot_are_refused_until_the_model_has_read_so_once_an_answer() {
         Some(super::super::small::SmallError::SameSpot.call_error()),
     );
     assert_eq!(call(1, 1, "one"), refused);
-    assert_eq!(call(1, 1, "beside it"), refused);
+    assert_eq!(call(1, 1, "beside"), refused);
     assert_eq!(call(1, 2, "meant"), (1, None));
-    assert_eq!(call(2, 1, "next answer"), refused);
+    assert_eq!(call(2, 1, "next"), refused);
 }
 
 #[test]
