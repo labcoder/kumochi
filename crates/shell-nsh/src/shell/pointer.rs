@@ -804,6 +804,10 @@ mod tests {
                 width: 32.0 * scale,
             };
             let app = Origin::App(Perched { revision: 1, body });
+            let quick = PeekPointer::default();
+            drop(quick.ask_kumo(7, app, far(0)));
+            let ended = step(quick.pulled(up(far(0))));
+            assert_eq!(ended, Some((7, PullInput::Aborted)), "before its grant");
             let ends = |origin, waiting: &[i32], held: &[i32], at: i32| {
                 let pointer = PeekPointer::default();
                 drop(pointer.ask_kumo(7, origin, far(0)));

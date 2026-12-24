@@ -384,6 +384,23 @@ fn a_pull_off_his_seat_gives_it_back_or_ends_it_before_the_pull_is_told() {
         panic!("a click leaves him seated: {told:?}");
     };
 
+    // A click let go before its grant never took him, and one let go inside the grant did.
+    let aborted = Told::Pull(PullInput::Aborted);
+    let mut rig = Rig::new();
+    let (_, seat) = rig.seated();
+    assert_eq!(rig.ask(Ask::Step(7, PullInput::Aborted)), [aborted]);
+    assert_eq!(rig.desk.perch.body(), Some(seat.body), "he never left");
+    assert!(rig.desk.perch.lift(8, seat.revision));
+    let (mut rig, _, _) = lifted();
+    let told = rig.ask(Ask::Step(7, PullInput::Aborted));
+    assert!(
+        matches!(
+            told[..],
+            [Told::Seat(Some(_)), Told::Pull(PullInput::Aborted)]
+        ),
+        "{told:?}"
+    );
+
     let (mut rig, watch, _) = lifted();
     assert_eq!(rig.changed(watch, Some(Reading::Covered)), []);
     assert_eq!(rig.ask(Ask::Step(7, PullInput::Escaped)), [escaped]);

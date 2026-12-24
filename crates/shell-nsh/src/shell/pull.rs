@@ -518,6 +518,14 @@ mod tests {
         );
 
         let pulls = taken();
+        pulls.step(PullInput::Aborted, later);
+        let off = pulls.sample(later, FULL).0.expect("on it at once");
+        assert_eq!(
+            (off.body, off.seat),
+            (seat(4, 500.0).body, Some(seat(4, 500.0)))
+        );
+
+        let pulls = taken();
         pulls.perched(None, later);
         pulls.step(PullInput::Up([900, 600]), later);
         assert!(
