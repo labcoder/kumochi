@@ -4036,8 +4036,9 @@ applies each call's steps at once.
   `voice::reply::Writing` keeps the pace and only a place in the reply's text: 35 letters a
   second, eased faster when the reply is ahead, so the last word comes within about 10 seconds of
   the reply's end. Words show whole; a run of more than 16 letters without a space shows as it's
-  written. It asks for a wake every 50 ms while letters wait and for none after. It lets go of old
-  text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
+  written. It asks for a wake every 50 ms while letters wait and for none after. A run of blank
+  lines is read as one, there and in the announcement, since the Markdown reader takes far longer
+  over a run than its length. It lets go of old text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
   break or a space, where the lines can wrap anew once and the marks around the cut can show.
   `ui/written.rs` is one wrapped text that eases up a line as each fills; with reduced motion
   nothing eases and a line shows once it's whole. What the reply came to is its `Outcome`, which

@@ -158,6 +158,18 @@ fn a_short_reply_shows_until_it_has_been_read() {
     assert!(later.wakes.is_empty() && later.copy.is_none(), "all quiet");
 }
 
+/// A run of blank lines is said as one, in code too. Mutation: read them all for the announcement.
+#[test]
+fn a_run_of_blank_lines_is_said_as_one() {
+    let now = Instant::now();
+    let (mut shell, _heard) = answering(now);
+    let run = "\n".repeat(100);
+    text(&mut shell, &format!("```\none{run}two\n```"));
+    end(&mut shell);
+    let done = at(&mut shell, Instant::now());
+    assert_eq!(done.said(), ["one\n\ntwo"]);
+}
+
 /// A long reply that comes at once is said whole when it's complete, written out to its last
 /// words, and closes after the time to read them. Nothing wakes the pump to write after that.
 /// Mutations: start the time at the reply's end; announce the written words; wake again; ask for a
