@@ -10,7 +10,7 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
     Accessible, AnyElement, BoxShadow, FontWeight, Interactive, IntoElement, Memo, ParentElement,
-    SharedString, Signal, Styled, View, cleanup, color, computed, dynamic, effect, px,
+    SharedString, Signal, Styled, View, cleanup, color, computed, dynamic, effect, font_scale, px,
     run_on_main_thread, text, view, when,
 };
 use nsh_core::{
@@ -196,7 +196,10 @@ fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
     })
 }
 
+/// The state, on one line. A failure with nothing under it takes as many lines as fit the card, and
+/// at larger text shrinks to fit them, to a caption's usual size at the least.
 fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
+    let alone = computed(move || copy.with(PeekCopy::failed_alone));
     let detail = text(move || copy.with(|c| c.first_parts().1.to_owned()))
         .font_weight(FontWeight::NORMAL)
         .text_color(|| theme().muted_foreground);
@@ -207,6 +210,22 @@ fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
         .right(px(12.0))
         .text_center()
         .truncate()
+        .number_of_lines(move || u32::from(!alone.get()))
+        .shrink_to_fit(move || {
+            if alone.get() {
+                let body = length(Size::TextBody, 14.0) * font_scale();
+                (length(Size::TextCaption, 12.0) / body).min(1.0)
+            } else {
+                1.0
+            }
+        })
+        .style_with(move |s| {
+            if alone.get() {
+                s.h(px(written::ROOM))
+            } else {
+                s
+            }
+        })
         .accessible(true)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
@@ -434,7 +453,7 @@ pub(crate) fn lines(
 pub(crate) mod tests {
     use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
     use nsh_core::element::{Component, NoEvent, Root, Scope, signal};
-    use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
+    use nsh_core::{ApproxTextEngine, AttributedText, Core, MountItem, Points, Size, TextEngine};
 
     use super::*;
     use crate::platform::shell::DockGeometry;
@@ -469,11 +488,92 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn mounted_glance(copy: PeekCopy, expected: &str) -> nsh_core::Bounds<Points> {
+    fn mounted(copy: PeekCopy, scale: f32) -> Core<ApproxTextEngine> {
         COPY.set(Some(copy));
-        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        let window = Size::new(Points(584.0), Points(656.0));
+        let mut core = Core::new(ApproxTextEngine, window);
         core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.set_font_scale(scale);
+        core.set_environment(nsh_core::element::Environment {
+            window,
+            font_scale: scale,
+            ..Default::default()
+        });
         core.mount_root(&Root::new::<Peek>(|| ()));
+        core
+    }
+
+    /// Every sentence a refused hold can end on.
+    const REFUSED: [Text; 22] = [
+        Text::TurnBusy,
+        Text::HoldUnavailable,
+        Text::HoldMicrophoneUnavailable,
+        Text::HoldUnconfirmed,
+        Text::HoldFailed,
+        Text::HoldNoConnection,
+        Text::HoldLocalNotAnswering,
+        Text::HoldLocalUnavailable,
+        Text::HoldEmpty,
+        Text::HoldLost,
+        Text::HoldLostRestored,
+        Text::HoldLostPictured,
+        Text::HoldLostRestoredPictured,
+        Text::VoiceInputUnsupported,
+        Text::VoiceStatusUnknown,
+        Text::VoiceNotInstalled,
+        Text::VoiceUnloaded,
+        Text::VoiceVerifying,
+        Text::VoiceDownloading,
+        Text::VoiceRestartRequired,
+        Text::VoiceInstalledFailed,
+        Text::VoiceNotInstalledFailed,
+    ];
+
+    /// A refused hold's whole sentence is on the card at any text size: over as many lines as it
+    /// needs, and smaller only when those don't fit, never under a caption's usual size.
+    /// Mutations: keep it to one line; give it no room of its own; never shrink it.
+    #[test]
+    fn a_refused_hold_s_whole_sentence_is_on_the_card() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+            for sentence in REFUSED {
+                let words = catalog().get(sentence);
+                let mut core = mounted(PeekCopy::refused_for_tests(sentence), scale);
+                let items = core.commit().expect("the peek mounted").items;
+                let (id, text, content) = items
+                    .into_iter()
+                    .find_map(|item| match item {
+                        MountItem::Text {
+                            id, text, content, ..
+                        } if text.text == words => Some((id, text, content)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{words:?} is on the peek"));
+                let engine = ApproxTextEngine;
+                let whole = AttributedText {
+                    max_lines: 0,
+                    ..(*text).clone()
+                };
+                let needs = engine.measure(&engine.prepare(&whole), Some(content.size.width));
+                let shown = match text.max_lines {
+                    0 => needs.height,
+                    _ => {
+                        engine
+                            .measure(&engine.prepare(&text), Some(content.size.width))
+                            .height
+                    }
+                };
+                assert_eq!(needs.height, shown, "{words:?} is cut at {scale}");
+                let frame = core.measure(id).expect("laid out").frame;
+                let bottom = frame.origin.y + content.origin.y + needs.height;
+                assert!(bottom.0 <= 88.5, "{words:?} ends at {bottom:?} at {scale}");
+                let size = text.spans[0].style.font_size.0;
+                assert!(size >= 12.0, "{words:?} is {size} at {scale}");
+            }
+        }
+    }
+
+    pub(crate) fn mounted_glance(copy: PeekCopy, expected: &str) -> nsh_core::Bounds<Points> {
+        let mut core = mounted(copy, 1.0);
         let items = core.commit().expect("the peek mounted").items;
         let id = items
             .iter()

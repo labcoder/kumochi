@@ -929,11 +929,19 @@ tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise, in 
 names (Control + Command on a Mac; see the composer below). It shows the live
 chord, a saved custom one or the default (`Binding::named`), and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
-is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
-model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
+is the glance row: the voice word, with a `primary` dot while voice is on, then the default model by
+the name Chat's button gives it (`Settings::default_model_name`), each its own reader stop; a long
+model name truncates. Until a catalog lists the model the row leaves it out, since a local model's slug
+is a tag of ours and not a name. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
+
+A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
+lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
+at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
+**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. A screen
+reader gets the whole of it either way.
 
 The root owns three values:
 
