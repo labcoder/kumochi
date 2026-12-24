@@ -6753,12 +6753,20 @@ fn older_work_going_into_an_activity_row_leaves_what_is_under_it_in_place() {
     }
 }
 
-/// The conversation from the middle of its run, read `inset` into the opened activity row, with the
-/// start of the run asked for.
-fn asked_in_open_work(newer: Vec<PageEvent>, inset: f32) -> Mounted {
+#[derive(Clone, Copy, PartialEq)]
+enum WorkRow {
+    Closed,
+    Opened,
+}
+
+/// The conversation from the middle of its run, read `inset` into the activity row, with the start
+/// of the run asked for.
+fn asked_in_work(newer: Vec<PageEvent>, inset: f32, row: WorkRow) -> Mounted {
     let mut m = Mounted::new(0);
     receive_day(&mut m, None, newer, Some(12));
-    open_work(&mut m, 1);
+    if row == WorkRow::Opened {
+        open_work(&mut m, 1);
+    }
     m.scroll(0.0);
     m.settle();
     m.press("Older messages");
@@ -6772,22 +6780,24 @@ fn asked_in_open_work(newer: Vec<PageEvent>, inset: f32) -> Mounted {
 /// message or the next day's line. Mutation: ask for the size of the row a place is held by.
 #[test]
 fn older_work_going_into_a_tall_activity_row_keeps_a_reader_in_a_narrower_panel() {
-    for midnight in [false, true] {
+    for (midnight, moved) in [(false, true), (true, true), (false, false)] {
         let (mut newer, before) = mid_run();
         if midnight {
             for event in newer.iter_mut().filter(|e| e.id >= EventId(19)) {
                 event.created_ms = 86_400_000;
             }
         }
-        let mut m = asked_in_open_work(newer, 8.0);
+        let mut m = asked_in_work(newer, 8.0, WorkRow::Opened);
         m.core.set_viewport(Size::new(Points(240.0), Points(120.0)));
         for _ in 0..3 {
             m.settle();
         }
-        let y = m.physical_sample().offset.y.0;
-        m.scroll(y + 6.0);
-        apply_reader_inputs(&mut m);
-        m.settle();
+        if moved {
+            let y = m.physical_sample().offset.y.0;
+            m.scroll(y + 6.0);
+            apply_reader_inputs(&mut m);
+            m.settle();
+        }
         let under = m.core.measure(m.word("Done.")).expect("the answer");
         assert!(
             under.frame.size.width > m.physical_sample().size.width,
@@ -6802,12 +6812,31 @@ fn older_work_going_into_a_tall_activity_row_keeps_a_reader_in_a_narrower_panel(
     }
 }
 
+/// A narrower panel moves a place in a closed activity row past its end, as the row's one line
+/// doesn't rewrap. The older page moves it no further. Mutation: estimate the place for the new width
+/// again.
+#[test]
+fn older_work_going_into_a_closed_activity_row_adds_nothing_to_a_narrower_panels_move() {
+    let (newer, before) = mid_run();
+    let mut m = asked_in_work(newer, 20.0, WorkRow::Closed);
+    m.core.set_viewport(Size::new(Points(240.0), Points(240.0)));
+    for _ in 0..3 {
+        m.settle();
+    }
+    let at = seen_at(&m, "Done.");
+    receive_day(&mut m, Some(12), before, None);
+    for _ in 0..3 {
+        m.settle();
+    }
+    assert_kept(&m, "Done.", at);
+}
+
 /// A list made again has measured nothing yet, so the row keeps its own place. Mutation: drop the
 /// place when the row isn't measured.
 #[test]
 fn older_work_arriving_while_chat_is_closed_keeps_the_reader_in_the_activity_row() {
     let (newer, before) = mid_run();
-    let mut m = asked_in_open_work(newer, 120.0);
+    let mut m = asked_in_work(newer, 120.0, WorkRow::Opened);
     let at = m.position();
     m.change(Change::Active(false));
     m.change(Change::Open(false));

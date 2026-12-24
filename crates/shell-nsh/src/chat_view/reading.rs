@@ -389,10 +389,12 @@ impl List {
             self.sizes.with(|sizes| {
                 for &(key, _) in p.rows.iter().skip_while(|(key, _)| *key != start) {
                     if holds(key) {
+                        // Told for this width, so it isn't estimated for it a second time.
                         return Some(RowPlace {
                             key,
+                            inset: place.inset,
+                            size: Size::new(width, place.size.height),
                             joined: false,
-                            ..place
                         });
                     }
                     let size = sizes.get(&key).filter(|s| s.width == width)?;
