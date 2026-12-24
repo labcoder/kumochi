@@ -123,7 +123,7 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
 struct Cell {
     key: RowKey,
     row: Row,
-    previous: Option<Row>,
+    gap: f32,
     older: bool,
     assistant: String,
 }
@@ -152,6 +152,15 @@ struct Page {
 impl Page {
     fn stored_key(&self, key: RowKey) -> RowKey {
         self.alias.as_ref().map_or(key, |alias| alias.stored(key))
+    }
+
+    /// The space at the top of row `at`, under the row before it.
+    fn gap(&self, at: usize) -> f32 {
+        match (at.checked_sub(1).map(|i| self.rows[i].1), self.rows[at].1) {
+            (None, _) => 0.0,
+            (Some(Row::Mine(_)), Row::Kumo(_)) | (Some(Row::Kumo(_)), Row::Mine(_)) => 20.0,
+            _ => 8.0,
+        }
     }
 }
 
@@ -387,7 +396,16 @@ impl Conversation {
                         }
                     });
                 }
+                // A row's place counts from its gap, which an older row above it can change.
+                let gap = |page: &Page, key| {
+                    let at = page.rows.iter().position(|(k, _)| *k == key);
+                    at.map_or(0.0, |at| page.gap(at))
+                };
+                let widened = |key| {
+                    gap(&page, page.stored_key(key)) - self.page.with_untracked(|old| gap(old, key))
+                };
                 if let Some(mut place) = self.known_end.get() {
+                    place.inset += px(widened(place.key));
                     place.key = page.stored_key(place.key);
                     self.known_end.replace(
                         page.rows
@@ -396,14 +414,15 @@ impl Conversation {
                             .then_some(place),
                     );
                 }
-                if let Reading::At(anchor) = self.reading.get_untracked()
-                    && !page
-                        .rows
-                        .iter()
-                        .any(|(key, _)| *key == RowKey::Event(anchor.event))
-                {
-                    self.reading.set(Reading::Paused);
-                    self.passage.replace(None);
+                if let Reading::At(mut anchor) = self.reading.get_untracked() {
+                    let key = RowKey::Event(anchor.event);
+                    anchor.offset = (anchor.offset + widened(key)).max(0.0);
+                    if page.rows.iter().any(|(k, _)| *k == key) {
+                        self.reading.set(Reading::At(anchor));
+                    } else {
+                        self.reading.set(Reading::Paused);
+                        self.passage.replace(None);
+                    }
                 }
             }
             self.page.set(page);
@@ -727,12 +746,17 @@ impl List {
             });
             let stamp = self.invalidate();
             if active && width.0 > 0.0 {
+                // With the new rows, not a frame later: at its very start the list holds no row.
+                let held =
+                    self.viewport.get() == visit.map(|v| (v, Viewport::Measured)) && self.hold();
                 request_animation_frame(move |_| {
                     if self.accepts(visit)
                         && self.width.get_untracked() == width
                         && self.height.get_untracked() == height
                         && conversation.page.with_untracked(|p| p.mapping) == mapping
                         && self.serial.get().0 == stamp
+                        // Rows about to change would renumber the row a scroll here names.
+                        && self.current_mapping() == Some(mapping)
                     {
                         let reading = conversation.reading.get_untracked();
                         match self
@@ -749,7 +773,9 @@ impl List {
                                 self.remeasure();
                             }
                             _ => {
-                                self.restore();
+                                if !held {
+                                    self.restore();
+                                }
                                 self.look();
                             }
                         }
@@ -785,7 +811,7 @@ impl List {
             Some(Cell {
                 key,
                 row,
-                previous: index.checked_sub(1).map(|i| p.rows[i].1),
+                gap: p.gap(index),
                 older: index == 0 && p.older,
                 assistant: p.assistant.clone(),
             })
@@ -802,15 +828,10 @@ impl List {
         let &Cell {
             key,
             row,
-            previous,
+            gap,
             older,
             ..
         } = cell;
-        let gap = match (previous, row) {
-            (None, _) => 0.0,
-            (Some(Row::Mine(_)), Row::Kumo(_)) | (Some(Row::Kumo(_)), Row::Mine(_)) => 20.0,
-            _ => 8.0,
-        };
         let mut view = view()
             .native_id(move || self.tag.with(|host| format!("{host}:{}", at.index())))
             .pt(px(gap))

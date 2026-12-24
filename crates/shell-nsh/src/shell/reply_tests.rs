@@ -158,6 +158,43 @@ fn a_short_reply_shows_until_it_has_been_read() {
     assert!(later.wakes.is_empty() && later.copy.is_none(), "all quiet");
 }
 
+/// The words that take the reply's place as the peek closes say it's closing, and the next hold's
+/// don't. Mutation: call no words closing.
+#[test]
+fn the_words_after_a_reply_say_the_card_is_closing() {
+    let now = Instant::now();
+    let (mut shell, _heard) = answering(now);
+    text(&mut shell, "Yes.");
+    end(&mut shell);
+    let (now, shown, _) = written(&mut shell, now);
+    let closing = |asked: Asked| asked.copy.map(|copy| (copy.reply.is_some(), copy.closing));
+    assert_eq!(closing(shown), Some((true, false)));
+    let closed = at(&mut shell, now + Duration::from_secs(7));
+    assert_eq!(closed.peek, [Some(Visibility::Rest)]);
+    assert_eq!(closing(closed), Some((false, true)));
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    assert_eq!(closing(at(&mut shell, now)), Some((false, false)));
+}
+
+/// So do the words that take Thinking's place when the answer is only in Chat.
+#[test]
+fn the_words_after_thinking_say_the_card_is_closing() {
+    let now = Instant::now();
+    let (mut shell, _heard) = released(now);
+    answer(&mut shell, Phase::Thinking);
+    let copy = at(&mut shell, now).copy.expect("the state's words change");
+    assert_eq!((&*copy.first, copy.closing), ("Thinking", false));
+    let (id, _) = open_chat(&mut shell, now);
+    close_chat(&mut shell, id, now);
+    assert_eq!(at(&mut shell, now).peek, [Some(Visibility::Open)]);
+    text(&mut shell, "Yes.");
+    end(&mut shell);
+    let closed = at(&mut shell, now);
+    assert_eq!(closed.peek, [Some(Visibility::Rest)]);
+    let copy = closed.copy.expect("they change again");
+    assert!(copy.closing && copy.first != "Thinking", "{}", copy.first);
+}
+
 /// A run of blank lines is said as one, in code too, and only what Markdown calls blank is: spaces
 /// and tabs, not a no-break space. Mutations: read them all for the announcement; call every
 /// Unicode space blank.

@@ -414,10 +414,12 @@ fn saved_line(field: Memo<NameDisplay>, visible: impl Fn() -> bool + 'static) ->
         }
     });
     dynamic(move || {
-        let ink = if confirmed.get() {
-            theme().foreground
-        } else {
-            theme().muted_foreground
+        let ink = move || {
+            if confirmed.get() {
+                theme().foreground
+            } else {
+                theme().muted_foreground
+            }
         };
         let words = field
             .with(|field| field.state)
@@ -740,7 +742,7 @@ mod tests {
 
     /// A save is confirmed until the next edit or until Settings is left. Text put back unsaved, a
     /// name changed from elsewhere, a refused save and one answered out of sight aren't. Mutations:
-    /// confirm any Saved; keep it through an edit; keep it out of sight.
+    /// confirm any Saved; keep it through an edit; keep it out of sight; keep the quiet color.
     #[test]
     fn a_saved_edit_is_confirmed_until_the_next_one() {
         use Text::{SettingsFieldSaved as Saved, SettingsFieldUnsaved as Unsaved};
@@ -751,6 +753,7 @@ mod tests {
         core.commit();
         core.run_component_tasks();
         let mut words = HashMap::new();
+        let mut quiet = None;
         for (step, value, state, saves, visible, confirmed) in [
             ("read", "Sam", Saved, 3, true, false),
             ("typed", "Max", Unsaved, 3, true, false),
@@ -780,13 +783,19 @@ mod tests {
             let items = core.commit().map_or_default(|batch| batch.items);
             for item in items {
                 if let MountItem::Text { id, text, .. } = item {
-                    words.insert(id, text.text.clone());
+                    words.insert(id, (text.text.clone(), text.spans[0].style.color));
                 }
             }
             let shown = words
                 .iter()
-                .any(|(id, word)| *word == "✓" && core.measure(*id).is_some());
+                .any(|(id, (word, _))| *word == "✓" && core.measure(*id).is_some());
             assert_eq!(shown, confirmed, "{step}");
+            for (id, (word, color)) in &words {
+                if core.measure(*id).is_some() {
+                    let quiet = *quiet.get_or_insert(*color);
+                    assert_eq!(*color != quiet, confirmed, "{step}: {word}");
+                }
+            }
         }
     }
 

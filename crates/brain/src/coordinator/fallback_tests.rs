@@ -2,8 +2,8 @@
 
 use kumochi_protocol::message::{
     AssistantName, ConnectionKind, ControlToShell, DataToShell, DeliveryProof, Effort, ErrorKey,
-    EventId, FallbackReason, GestureId, LocalModelId, ModelChoice, ModelInfo, ModelName, ModelSlug,
-    Phase, RunId, ThreadId, ThreadOp, UserError,
+    EventId, FallbackReason, GestureId, HistoryFailure, HistoryFailureCause, LocalModelId,
+    ModelChoice, ModelInfo, ModelName, ModelSlug, Phase, RunId, ThreadId, ThreadOp, UserError,
 };
 
 use super::super::fallback::{Proof, why};
@@ -1113,12 +1113,20 @@ fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
 #[test]
 fn a_run_the_local_model_fails_too_ends_there() {
     // The second failure is one that moves a run which hasn't moved.
-    for (failure, key) in [
+    for (failure, key, end) in [
         (
             EngineFailure::Local(Local::Unreachable),
             ErrorKey::LocalNotAnswering,
+            Failure::Connection(HistoryFailure {
+                cause: HistoryFailureCause::LocalNotAnswering,
+                delivery: DeliveryProof::NotSent,
+            }),
         ),
-        (unreachable(), ErrorKey::AnthropicUnreachable),
+        (
+            unreachable(),
+            ErrorKey::AnthropicUnreachable,
+            Failure::Engine,
+        ),
     ] {
         let mut core = core();
         sending(&mut core, Some(MAIN));
@@ -1129,7 +1137,7 @@ fn a_run_the_local_model_fails_too_ends_there() {
         grant(&mut core);
         let effects = finish(&mut core, failure);
         assert_eq!(error_of(&effects).map(|error| error.key()), Some(key));
-        assert_eq!(end_of(&effects), Some(RunEnd::Failed(Failure::Engine)));
+        assert_eq!(end_of(&effects), Some(RunEnd::Failed(end)));
     }
 
     let mut core = core();
