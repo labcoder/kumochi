@@ -568,7 +568,8 @@ without its own saved choice a typed run ends with `ModelUnavailable` and Open S
 `default_model` is never rewritten; remove the key to reset it.
 
 `local_server` is the model server on this computer the user saved. The brain checks it as it
-starts, after each save and when asked again, and never while `LOCAL_CHAT` is off (see
+starts, after each save, when asked again and when a turn comes to one that isn't ready, and never
+while `LOCAL_CHAT` is off (see
 [engines](engines.md#the-local-servers-check)). Nothing else names the server: choices and tasks
 carry a name worked out from that endpoint and model, so changing either one, here or by hand, makes
 it another server, and changing it back makes it the same one again.
