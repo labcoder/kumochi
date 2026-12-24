@@ -3030,7 +3030,8 @@ fn follow_scrolls(core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, from:
             let end = recovery_scroll_chain(items, &[id])
                 .first()
                 .map_or(y, |&(_, end)| end);
-            core.set_scroll_offset(id, point(px(0.0), y.min(end)), 0);
+            // Reported as applied, as a window does, or the core still counts the scroll as on its way.
+            core.set_scroll_offset(id, point(px(0.0), y.min(end)), u32::MAX);
         }
         items.extend(settle_recovery_panel(core));
     }
@@ -3256,7 +3257,7 @@ fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
         let hidden = visible_frame(&core, page).top() - visible_frame(&core, rename).top();
         if scrolled {
             let end = shared_parts(&items, title).page.1;
-            core.set_scroll_offset(page, point(px(0.0), end - hidden), 0);
+            core.set_scroll_offset(page, point(px(0.0), end - hidden), u32::MAX);
             items.extend(settle_recovery_panel(&mut core));
         }
         let pressed = items.len();
