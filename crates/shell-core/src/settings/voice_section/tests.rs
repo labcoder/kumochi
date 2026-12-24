@@ -701,6 +701,85 @@ fn the_graphics_cards_voice_says_why_it_isnt_speaking() {
     }
 }
 
+/// Until the brain answers, the pressed model's line says what it's doing, and no other line changes.
+#[test]
+fn a_pressed_model_says_what_it_is_doing_until_the_answer() {
+    let downloading = PartState::Downloading { done: 1, total: 2 };
+    let failed = PartState::Failed {
+        key: ErrorKey::VoiceDownload,
+        installed: false,
+    };
+    for (observed, waiting) in [
+        (PartState::NotInstalled, Text::VoiceStarting),
+        (failed, Text::VoiceStarting),
+        (downloading, Text::VoiceCancelling),
+        (PartState::Ready, Text::VoiceRemoving),
+    ] {
+        for part in [SpeechInput, SpokenReplies, SpokenRepliesGpu] {
+            let mut state = connected();
+            let mut view = VoiceView {
+                speech_input: PartState::Unloaded,
+                spoken_replies: PartState::Ready,
+                multilingual: None,
+                gpu: Some(card(PartState::Unloaded)),
+            };
+            match part {
+                SpeechInput => view.speech_input = observed,
+                SpokenReplies => view.spoken_replies = observed,
+                _ => view.gpu = Some(card(observed)),
+            }
+            assert!(state.receive_voice(Some(7), 7, view));
+            let lines = |state: &Settings| {
+                [SpeechInput, SpokenReplies, SpokenRepliesGpu]
+                    .map(|part| state.voice_model(part, ONLINE).line_status)
+            };
+            let before = lines(&state);
+            let row = state.voice_model(part, ONLINE);
+            let intent = row.setup.or(row.remove).expect("something to press");
+            assert!(state.send_voice_setup(intent, Some(7), |_| true));
+            let mut expected = before;
+            expected[index(part)] = waiting;
+            assert_eq!(lines(&state), expected, "{part:?} {observed:?}");
+
+            state.set_view(saved(SttUnload::Kept), Update::Answer);
+            assert_eq!(lines(&state), before, "{part:?} {observed:?}");
+        }
+    }
+
+    let mut state = connected();
+    receive(&mut state, SpeechInput, PartState::Unloaded);
+    let reload = model(&state, SpeechInput, ONLINE).setup.expect("reload");
+    let load = SettingsOp::LoadSpeechInput;
+    send(&mut state, reload, VoiceAction::Reload, load);
+    let status = model(&state, SpeechInput, ONLINE).line_status;
+    assert_eq!(status, Text::VoiceReloading);
+}
+
+fn index(part: VoicePart) -> usize {
+    match part {
+        SpeechInput => 0,
+        SpokenReplies => 1,
+        SpokenRepliesGpu | SpokenRepliesMultilingual => 2,
+    }
+}
+
+/// A worker that wouldn't stop leaves the voice out until a restart, which isn't the card's fault.
+#[test]
+fn a_stuck_graphics_cards_voice_asks_for_a_restart() {
+    let mut state = connected();
+    for english in [PartState::Ready, PartState::NotInstalled] {
+        let stuck = CardVoice {
+            state: PartState::Unavailable,
+            setup: false,
+            files: true,
+        };
+        receive_graphics_card(&mut state, english, Some(stuck));
+        let row = state.voice_section(ONLINE).graphics_card.expect("shown");
+        assert_eq!(row.line_status, Text::VoiceGraphicsCardRestart);
+        assert_eq!((row.setup, row.remove), (None, None));
+    }
+}
+
 /// Files can be removed whether or not the voice could be set up, and a card that can't run it is
 /// never offered a download.
 #[test]
