@@ -915,8 +915,8 @@ fn kept_nothing(scratch: &Scratch) {
     assert_eq!(rows, (0, 0, 0));
 }
 
-/// A saved server that wasn't running as the brain started is told as one to start, not as a build
-/// that can't answer.
+/// A saved server that isn't running as the brain starts is told as one to start, not as a build that
+/// can't answer, and the message is kept with that reason, as for a server that stops later.
 #[tokio::test]
 async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() {
     let scratch = Scratch::new("local-turn-down");
@@ -924,23 +924,138 @@ async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() 
     let mut brain = started(&scratch, server, ["m", "m"], "");
     brain.local.endpoint = LoopbackEndpoint::switched_on;
     brain.check_saved_server(None).expect("checking");
+    checked(&mut brain).await;
+    assert_eq!(
+        Box::pin(refused(brain, Some(TASK))).await,
+        (Some(ErrorKey::LocalNotAnswering), false)
+    );
+    assert_eq!(
+        saved_reason(&scratch),
+        "connection/local_not_answering/not_sent"
+    );
+}
+
+/// Runs `brain` until `count` runs have ended as `state`.
+async fn ends(brain: &mut Brain, scratch: &Scratch, state: &str, runs: i64) {
+    let ended = format!("SELECT count(*) FROM runs WHERE state = '{state}'");
     timeout(PATIENCE, async {
-        loop {
-            let event = brain.account.next().await;
-            let checked = matches!(event, Event::LocalChecked { .. });
-            brain.account_input(event, None).expect("handled");
-            if checked {
-                return;
-            }
+        while count(scratch, &ended) < runs {
+            let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
+            settling.await.expect_err("idle never ends");
         }
     })
     .await
-    .expect("the check answered");
-    assert_eq!(
-        Box::pin(refused(brain, Some(TASK))).await,
-        (Some(ErrorKey::LocalNotAnswering), true)
-    );
-    kept_nothing(&scratch);
+    .unwrap_or_else(|_| panic!("{runs} {state}"));
+}
+
+/// A server started after the brain found it down answers the next message, and the one it never got
+/// once that is tried again. A message that comes while the first check is still out waits for it.
+/// Mutations: refuse a turn whose server isn't ready; ask it without checking it; check it twice.
+#[tokio::test]
+async fn a_server_started_after_the_brain_answers_the_next_message() {
+    for (name, down, tried) in [
+        ("tried-again", true, true),
+        ("next", true, false),
+        ("checking", false, false),
+    ] {
+        let scratch = Scratch::new(&format!("local-turn-later-{name}"));
+        let (held, server) = crate::connections::local::tests::unheard();
+        let mut brain = started(&scratch, server, ["m", "m"], "");
+        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        let turn = || Input::Turn {
+            turn: 1,
+            thread: Some(TASK),
+            text: "are you there".into(),
+        };
+        if down {
+            brain.check_saved_server(None).expect("checking");
+            checked(&mut brain).await;
+        }
+        if tried {
+            brain.offline(turn());
+            ends(&mut brain, &scratch, "failed", 1).await;
+        }
+        let listener = held.listen(16).expect("started");
+        let asked = ollama(listener, 4_096, [r#"{"id":"m"}"#, r#"{"model":"m"}"#]);
+        if !down {
+            brain.check_saved_server(None).expect("checking");
+        }
+        let input = if tried {
+            let store = Store::open(&scratch.db()).expect("reopen");
+            let (rows, _) = store.pages().events_page(TASK, None, 9).expect("page");
+            let user = rows.iter().find(|row| row.run == Some(RunId(1)));
+            Input::Repeat {
+                turn: 2,
+                thread: TASK,
+                event: user.expect("the message is kept").id,
+                how: RepeatHow::TryAgain,
+                working: None,
+                sent_on: None,
+            }
+        } else {
+            turn()
+        };
+        taken(&mut brain, &scratch, input).await;
+        let sent = turns(&asked);
+        assert_eq!(sent.len(), 1, "{name}");
+        assert!(sent[0].contains("are you there"), "{name}");
+        let listed = asked.asked.lock().expect("kept").clone();
+        let listed = listed.iter().filter(|it| it.starts_with("GET /v1/models "));
+        assert_eq!(listed.count(), 1, "{name}");
+        brain.close().await;
+    }
+}
+
+/// A turn that waits for its server's check ends as moved when that server is removed, and goes no
+/// further. Mutation: leave it waiting.
+#[tokio::test]
+async fn a_turn_waiting_for_a_check_ends_with_its_server() {
+    let scratch = Scratch::new("local-turn-check-removed");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    let mut brain = started(&scratch, server, ["m", "m"], "");
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.check_saved_server(None).expect("checking");
+    brain.offline(Input::Turn {
+        turn: 1,
+        thread: Some(TASK),
+        text: "words".into(),
+    });
+    timeout(PATIENCE, async {
+        while brain.round.is_none() {
+            let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
+            settling.await.expect_err("idle never ends");
+        }
+    })
+    .await
+    .expect("the turn waits");
+    brain.check_local_server(None, None).expect("removed");
+    ends(&mut brain, &scratch, "failed", 1).await;
+    assert_eq!(saved_reason(&scratch), "connection/local_moved/not_sent");
+    brain.close().await;
+}
+
+/// A message to a cloud model neither waits for a server that is down nor asks it anything.
+/// Mutation: check the saved server for any turn.
+#[tokio::test]
+async fn a_cloud_turn_asks_nothing_of_a_server_that_is_down() {
+    let scratch = Scratch::new("local-turn-cloud");
+    let (_held, server) = crate::connections::local::tests::unheard();
+    let cloud = "[default_model]\nconnection = \"ChatGpt\"\nmodel = \"cloud\"\neffort = \"Low\"\n";
+    let mut brain = started(&scratch, server, ["m", "m"], cloud);
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.check_saved_server(None).expect("checking");
+    checked(&mut brain).await;
+    let checks = brain.local.checks();
+    let turn = Input::Turn {
+        turn: 1,
+        thread: None,
+        text: "words".into(),
+    };
+    taken(&mut brain, &scratch, turn).await;
+    assert_eq!(brain.local.checks(), checks);
+    brain.close().await;
 }
 
 /// A task set to one model and never used, then a restart with another behind the same address,

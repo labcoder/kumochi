@@ -152,8 +152,8 @@ fn serve(core: &mut Coordinator, model: &str) {
         .expect("never stale");
 }
 
+/// It stays the saved server, and a turn may arrive under it.
 fn stop_serving(core: &mut Coordinator) {
-    core.set_local_arrival(None);
     core.handle(Input::Engines(
         LOCAL,
         Availability::Unavailable(ErrorKey::LocalNotAnswering.into()),

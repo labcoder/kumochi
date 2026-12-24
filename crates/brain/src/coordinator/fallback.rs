@@ -156,8 +156,8 @@ impl Coordinator {
     /// it still is.
     fn local_ready(&self, arrived: &Arrived) -> Option<LocalArrival> {
         arrived.local().filter(|local| {
-            let now = self.local_arrival.as_ref();
-            now.is_some_and(|now| now.same_server(local))
+            arrived.get(ConnectionKind::LocalChat).is_some()
+                && self.local_saved(local)
                 && matches!(
                     self.availability_of(ConnectionKind::LocalChat),
                     Availability::Ready(_)

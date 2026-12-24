@@ -2315,7 +2315,14 @@ impl Brain {
                     self.round = Some((run, cancel));
                 }
                 Effect::SizeLocal { key, local } => {
-                    self.round = Some((key.run, self.size_local(key, &local)));
+                    let sized = self.size_local(key, local, link.as_deref_mut());
+                    match sized {
+                        Ok(asking) => self.round = Some((key.run, asking)),
+                        Err(Full) => {
+                            full = true;
+                            link = None;
+                        }
+                    }
                 }
                 Effect::StartJob { job, kind, request } => self.start_job(job, kind, request),
                 Effect::CancelJob(job) => drop(self.job.take_if(|(held, _)| *held == job)),

@@ -1275,11 +1275,14 @@ sequenceDiagram
   - An unlisted model (`LocalModelGone`) or a failed probe (its `Failure`'s
     error) retires the server.
   - `quit` and `close` end a check that hasn't answered.
-- **A turn with no server ready.** It arrives with no local server, so its store write refuses it
-  with nothing kept and the route's own reason: `LocalNotAnswering` for a server that wasn't running
-  or is still being checked, `LocalModelGone` for one that doesn't list the model, the failed
-  probe's error, or `LocalOff` while the switch is off or no server is saved. The shell gives the
-  words back for each ([runs](runs.md)).
+- **A turn to a server that isn't Ready.** The server may have started since its last check, so the
+  turn asks again. It arrives under the saved server's identity, Ready or not, and is stored like any
+  other. Its question about the context size then waits for a check: the one still out, or a new one.
+  A server that answers becomes Ready and gets the turn. Otherwise the run ends with the check's
+  reason, saved with the message as never sent, and **Try again** asks once more. A turn to another
+  model asks this server nothing. Removing the server, or saving another, ends the wait as
+  `LocalMoved`. With the switch off or no server saved, the store write refuses the turn as
+  `LocalOff` with nothing kept, and the shell gives the words back ([runs](runs.md)).
 
 The fixtures `llama-server-b12774-models.http` and `ollama-0.40.19-models.http` are each server's
 recorded answer, head and body. A check, failure or removal never rewrites a task's binding.

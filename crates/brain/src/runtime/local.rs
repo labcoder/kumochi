@@ -1,8 +1,8 @@
 //! The model server on this computer the local route answers on: its endpoint, model and
 //! generation tag, whether its model takes pictures, and the fence every engine built for it
 //! holds. A check makes it Ready: a bounded `/v1/models` read that must list the saved model. One
-//! starts for the saved server as the brain starts, as its settings change and when the user asks,
-//! and none while [`LOCAL_CHAT`] is off (docs/development/engines.md, "The local server's check").
+//! starts for the saved server as the brain starts, as its settings change, when the user asks and
+//! when a turn comes to one that isn't Ready, and none while [`LOCAL_CHAT`] is off (docs/development/engines.md, "The local server's check").
 //!
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
@@ -14,6 +14,7 @@ use kumochi_protocol::message::{
     ConnectionKind, ControlToShell, ErrorKey, LocalModelId, LocalModelList, LocalModelRow,
     LocalServerState, LocalServerView, LoopbackAddress, ModelInfo, ModelSlug, UserError,
 };
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use super::account::Event;
@@ -53,15 +54,8 @@ impl LocalServer {
         self.arrival().same_server(local)
     }
 
-    /// What a turn that arrives now carries of it.
     fn arrival(&self) -> LocalArrival {
-        LocalArrival {
-            tag: self.name().tag.0,
-            endpoint: self.endpoint,
-            model: self.model.clone(),
-            screen: false,
-            served: None,
-        }
+        arrival(self.endpoint, &self.model)
     }
 
     fn name(&self) -> Named {
@@ -78,6 +72,17 @@ impl LocalServer {
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
         }
+    }
+}
+
+/// What a turn that arrives while the server at `endpoint` is saved with `model` carries of it.
+fn arrival(endpoint: LoopbackEndpoint, model: &LocalModelId) -> LocalArrival {
+    LocalArrival {
+        tag: named(endpoint, model).tag.0,
+        endpoint,
+        model: model.clone(),
+        screen: false,
+        served: None,
     }
 }
 
@@ -124,6 +129,16 @@ struct ListRead {
     _reading: Cancel,
 }
 
+/// Where and under which fence a turn may ask the server, with the context size its list gave.
+type Asked = Result<(LoopbackEndpoint, Fence, Option<u32>), UserError>;
+
+/// A turn whose server isn't Ready: the server it arrived under, and where its question waits.
+#[derive(Debug)]
+struct Waiting {
+    local: LocalArrival,
+    asked: oneshot::Sender<Asked>,
+}
+
 /// The local server, if one is Ready, and the check that hasn't answered, if any.
 #[derive(Debug)]
 pub(super) struct Local {
@@ -134,6 +149,8 @@ pub(super) struct Local {
     /// The model the shell was last told stands in for a default none is saved for.
     pub(super) implied: Option<ModelSlug>,
     check: Option<LocalCheck>,
+    /// The turn's question that waits for the check, answered by how the check ends.
+    waiting: Option<Waiting>,
     list: Option<ListRead>,
     /// Numbers the checks and list reads, so an answer counts only for the one still out.
     generation: u64,
@@ -150,6 +167,7 @@ impl Default for Local {
             slug: None,
             implied: None,
             check: None,
+            waiting: None,
             list: None,
             saving: false,
             generation: 0,
@@ -323,6 +341,8 @@ impl Brain {
             Err(failure) => {
                 let failure: Failure = failure;
                 self.local.slug = None;
+                self.local.waiting = None;
+                self.coordinator.set_local_arrival(None);
                 self.report_local(
                     Availability::Unavailable(failure.user_error()),
                     link.as_deref_mut(),
@@ -396,7 +416,11 @@ impl Brain {
         self.local.slug = saved
             .as_ref()
             .map(|saved| named(saved.endpoint, &saved.model).slug);
+        let now = saved.as_ref();
+        let now = now.map(|saved| arrival(saved.endpoint, &saved.model));
+        self.coordinator.set_local_arrival(now);
         let Some(saved) = saved else {
+            self.local.waiting = None;
             self.local.retire();
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), link);
         };
@@ -453,6 +477,9 @@ impl Brain {
             return Ok(());
         };
         self.settle_check(check, result, link.as_deref_mut())?;
+        if let Some(Waiting { local, asked }) = self.local.waiting.take() {
+            asked.send(self.asked(&local)).ok();
+        }
         self.tell_local(link)
     }
 
@@ -497,28 +524,59 @@ impl Brain {
         self.report_local(Availability::Unavailable(reason), link)
     }
 
+    /// Where `local`'s server may be asked now, or why it can't be.
+    fn asked(&self, local: &LocalArrival) -> Asked {
+        if let Some(server) = self.local.server.as_ref()
+            && server.matches(local)
+        {
+            return Ok((server.endpoint, server.fence.clone(), server.context));
+        }
+        match self.coordinator.availability_of(ConnectionKind::LocalChat) {
+            Availability::Unavailable(reason) => Err(reason.clone()),
+            Availability::Ready(_) | Availability::Finding => Err(ErrorKey::LocalMoved.into()),
+        }
+    }
+
     /// Asks the server `local` names whether its model runs on this computer and how large its context
-    /// is, for the build `key`, and answers [`Input::LocalSized`]. Dropping the [`Cancel`] ends the
-    /// question and closes its connection.
-    pub(super) fn size_local(&self, key: BuildKey, local: &LocalArrival) -> Cancel {
-        let server = self.local.server.as_ref();
-        let server = server.filter(|server| server.matches(local));
-        let asked = server.map(|server| (server.endpoint, server.fence.clone(), server.context));
+    /// is, for the build `key`, and answers [`Input::LocalSized`]. One that isn't Ready is checked
+    /// first, since it may have started since its last check. Dropping the [`Cancel`] ends the question
+    /// and closes its connection.
+    pub(super) fn size_local(
+        &mut self,
+        key: BuildKey,
+        local: LocalArrival,
+        link: Option<&mut Link<'_, '_>>,
+    ) -> Result<Cancel, Full> {
         let (model, inputs) = (local.model.clone(), self.inputs_tx.clone());
-        Cancel::spawn(None, async move {
-            let said = match asked {
-                Some((endpoint, fence, listed)) => {
-                    catalog::sized(endpoint, &fence, &Budget::default(), &model, listed).await
+        let (answer, asked) = oneshot::channel();
+        if self.local.server.is_some() {
+            answer.send(self.asked(&local)).ok();
+        } else {
+            self.local.waiting = Some(Waiting {
+                local,
+                asked: answer,
+            });
+        }
+        let question = Cancel::spawn(None, async move {
+            let said = match asked.await {
+                Ok(Ok((endpoint, fence, listed))) => {
+                    let budget = Budget::default();
+                    let said = catalog::sized(endpoint, &fence, &budget, &model, listed).await;
+                    said.map_err(Failure::user_error)
                 }
-                None => Err(Failure::Retired),
+                Ok(Err(reason)) => Err(reason),
+                Err(_) => Err(ErrorKey::LocalMoved.into()),
             };
-            let said = said.map(|(name, size)| Served {
+            let served = said.map(|(name, size)| Served {
                 name,
                 window: Window::of(size),
             });
-            let said = said.map_err(Failure::user_error);
-            inputs.send(Input::LocalSized { key, served: said }).ok();
-        })
+            inputs.send(Input::LocalSized { key, served }).ok();
+        });
+        if self.local.waiting.is_some() && self.local.check.is_none() {
+            self.check_saved_server(link)?;
+        }
+        Ok(question)
     }
 
     /// Tells the coordinator what the local route can do now, its hold fence applied first.
@@ -527,11 +585,6 @@ impl Brain {
         now: Availability,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
-        let arrival = match (&now, self.local.server.as_ref()) {
-            (Availability::Ready(_), Some(server)) => Some(server.arrival()),
-            _ => None,
-        };
-        self.coordinator.set_local_arrival(arrival);
         let input = Input::Engines(ConnectionKind::LocalChat, now);
         self.hold_fence(&input);
         let effects = self
@@ -544,6 +597,14 @@ impl Brain {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl Local {
+    /// How many checks and list reads have started.
+    pub(super) fn checks(&self) -> u64 {
+        self.generation
+    }
+}
 
 #[cfg(test)]
 impl Brain {
@@ -568,6 +629,8 @@ impl Brain {
             .as_ref()
             .map(|(endpoint, model)| named(*endpoint, model).slug);
         let Some((endpoint, model)) = server else {
+            self.local.waiting = None;
+            self.coordinator.set_local_arrival(None);
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), None);
         };
         let ready = self
