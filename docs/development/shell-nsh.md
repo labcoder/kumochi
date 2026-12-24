@@ -5423,7 +5423,7 @@ was unavailable, or the sample's mapping or viewport size is stale, Chat measure
 viewport afresh instead of trusting the sample.
 The ordinary coalesced `on_scroll` is unchanged.
 
-Chat's list never decides to load history. It tells the shell two things, and
+Chat's list never decides to load history. It tells the shell three things, and
 `Wants::look` in `shell-core` (see [chat rows](chat-rows.md#asking-for-a-page)) is the one
 place a page is asked for:
 
@@ -5436,6 +5436,14 @@ place a page is asked for:
   frame after a notch that no sample followed. A look is dropped if the visit, mapping,
   viewport or reader moved while it was measured. Older messages is a look from the start of
   the list, where the button is drawn.
+- `Input::Nearing`: a reader sample that has just come within `AHEAD`, 600 points, of an edge. It
+  counts as a look with that edge in view, so a flick or a steady wheel carries on into the page
+  instead of stopping for it. In 30 ms, about the longest a page took, the hardest flick logged on
+  a Mac covered 512 points.
+
+One approach asks once: `Nearing` is sent only by the sample that crosses the line. A list with
+less than that to scroll, or an approach made while another read is in flight, asks at the edge
+itself, as a page key does.
 
 An edge is in view from half a point short of its clamp, for a sample and for a measured look
 alike: the engine moves a list no nearer than that, so a notch from there moves nothing.
@@ -5453,7 +5461,7 @@ the top of the list holds its own place, by its anchor. When a day's line or the
 there instead, `List::keep_row` holds the first other row under it, as far from the top as it was,
 and only if every row above that one has been measured at this width. If the page adds work to the
 top of the activity row held, the row under that one is held instead. That place goes to the
-list in the same commit as the new rows: a list at its very start holds no row by itself. It goes as
+list in the same commit as the new rows: the row the list holds by itself can be another. It goes as
 `ElementRef::keep_index`, which the `nsh-core` patch adds. Upstream's scrolls to a row are absolute,
 and the backends end a wheel's glide on one, so a notch turned just before the page landed was
 lost. `keep_index` sends the list's own relative scroll, which the glide moves along with. The wheel
