@@ -140,9 +140,8 @@ impl Store {
     /// uses the global default, and advances its revision in the same transaction. Kumo's main
     /// chat takes this write like any task, and a change leaves a line in it. Answers what was
     /// committed: `Missing` for a missing, hidden or unrepresentable thread, and `Failed` with
-    /// nothing written once the revision can't advance, or for a task holding a turn that wasn't
-    /// for the cloud: it stays with the model on this computer that has its words. Kumo's chat
-    /// may always change, since its requests leave such turns out.
+    /// nothing written once the revision can't advance. The turns the thread holds don't matter: a
+    /// request leaves out the ones its model may not read.
     ///
     /// # Errors
     /// Fails when SQLite fails.

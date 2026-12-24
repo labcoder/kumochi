@@ -295,7 +295,7 @@ pub(crate) fn model_unavailable() -> UserError {
     .expect("one action is within the limit")
 }
 
-/// The reason a local run gets when the server it was bound to is gone or replaced: a task never
+/// The reason a local run gets when the server it was bound to is gone or replaced: a run never
 /// moves to another server.
 pub(crate) fn local_moved() -> UserError {
     ErrorKey::LocalMoved.into()

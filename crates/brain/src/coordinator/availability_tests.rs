@@ -1337,6 +1337,74 @@ fn a_model_change_waits_for_a_turn_sent_on_by_name() {
     }
 }
 
+/// A message sent after a change of its chat's model goes to the store after that change, so it never
+/// goes to the model it replaced, however long the first one waits for Claude Code; a repeat in another
+/// chat goes at once. Mutations: let a later message hold the change back; or store it first.
+#[test]
+fn a_message_sent_after_a_model_change_never_goes_to_the_old_model() {
+    use kumochi_protocol::message::{EventId, RepeatHow, ThreadOp, WorkingTask};
+    let written = |effects: &[Effect]| {
+        let name = |effect: &Effect| match effect {
+            Effect::Store(StoreOp::SetModel { .. }) => Some("change"),
+            Effect::Store(StoreOp::BeginTurn { .. } | StoreOp::BeginRepeat { .. }) => {
+                Some("message")
+            }
+            _ => None,
+        };
+        effects.iter().filter_map(name).collect::<Vec<_>>()
+    };
+    let main = ThreadId(1);
+    for (thread, repeat, at_once) in [
+        (T, false, vec!["change", "message"]),
+        (main, false, vec!["change", "message"]),
+        (main, true, vec!["message"]),
+    ] {
+        let mut core = Coordinator::new(main, T, RunId(9), Vec::new());
+        core.set_local_arrival(Some(local_server()));
+        core.handle(chatgpt_signed_out()).expect("current");
+        core.handle(claude(Availability::Finding)).expect("current");
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: Some(T),
+            text: "before".into(),
+        })
+        .expect("a turn");
+        core.handle(Input::TurnStored { run: R }).expect("current");
+        let change = core.handle(Input::ThreadOp(ThreadOp::SetModel {
+            request: 1,
+            thread: T,
+            choice: None,
+        }));
+        assert_eq!(change, Ok(Vec::new()), "it waits for the first message");
+        let working = (thread == main).then_some(WorkingTask { thread: T, run: R });
+        let after = if repeat {
+            Input::Repeat {
+                turn: 2,
+                thread,
+                event: EventId(5),
+                how: RepeatHow::TryAgain,
+                working,
+                sent_on: None,
+            }
+        } else {
+            Input::LocalTurn {
+                turn: 2,
+                thread: Some(thread),
+                working,
+                sent_on: None,
+                text: "after".into(),
+            }
+        };
+        let sent = core.handle(after).expect("a message");
+        assert_eq!(written(&sent), at_once, "{thread:?} {repeat}");
+        if repeat {
+            core.handle(claude_ready(5)).expect("current");
+            let read = core.handle(built_on(CLAUDE, "haiku")).expect("current");
+            assert_eq!(written(&read), ["change"], "the first message is read");
+        }
+    }
+}
+
 /// Asking a local server its context size may load the model, for minutes. A change of the model waits
 /// only for the first build to read the turn's own, so it's stored before that question is answered, and
 /// the build after the answer keeps the model read. Mutation: wait for the request to be built.

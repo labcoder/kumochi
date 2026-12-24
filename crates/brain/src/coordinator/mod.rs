@@ -2433,22 +2433,25 @@ impl Coordinator {
         }
     }
 
-    /// Whether a change of `thread`'s model waits: for a turn held back from the store, or for one
-    /// whose first build hasn't read its model yet, the one its turn was stored for. That one is
-    /// waited for when the user sent it on to a cloud model by name, or when a local server was ready
-    /// as it arrived, since the change may then cross between the two. Later builds keep what was read.
-    fn turn_waits(&self, thread: ThreadId) -> bool {
+    /// Whether a change of `thread`'s model, asked for when `newest` was the newest run, waits: for a
+    /// turn held back from the store, or for one whose first build hasn't read its model yet, the one
+    /// its turn was stored for. That one is waited for when the user sent it on to a cloud model by
+    /// name, or when a local server was ready as it arrived, since the change may then cross between
+    /// the two. Later builds keep what was read. A turn newer than the change never holds it back.
+    fn turn_waits(&self, thread: ThreadId, newest: RunId) -> bool {
         (self.current.live()).is_some_and(|run| {
             run.thread == thread
+                && run.id <= newest
                 && run.snapshot.is_none()
                 && (run.sent_on.is_some() || run.arrived.local().is_some())
         }) || self
             .ending
             .iter()
             .chain(self.current.owned())
-            .any(|run| run.thread == thread && run.begin.is_some())
+            .any(|run| run.thread == thread && run.id <= newest && run.begin.is_some())
             || self.current.repeat().is_some_and(|repeat| {
                 repeat.thread == thread
+                    && repeat.run <= newest
                     && (repeat.begin.is_some()
                         || repeat.sent_on.is_some()
                         || repeat.local.is_some())
@@ -2457,8 +2460,9 @@ impl Coordinator {
 
     /// Queues held turns whose older runs all have their outcomes queued, so the store keeps a
     /// thread's events in run order and a replacement's engine starts only after its predecessor
-    /// is stored.
+    /// is stored. A turn goes after every change of its thread's model asked for before it.
     fn begin_turns(&mut self, effects: &mut Vec<Effect>) {
+        self.release_model_sets(effects);
         let oldest_unwritten = self
             .ending
             .iter()

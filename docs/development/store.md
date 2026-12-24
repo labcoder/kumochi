@@ -382,7 +382,8 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
 - **A turn keeps its model.** A change of the thread's choice doesn't touch a run under way, whose later
   requests keep the model it started on. While the first build of a turn that arrived with a local
   server ready hasn't read its model, the change waits for that (`Coordinator::turn_waits`), so the turn
-  isn't read as another model's. It never waits for the server to load that model.
+  isn't read as another model's. It never waits for the server to load that model. A turn sent after the
+  change is stored after it, so it goes to the new model.
 - **What Kumo's cloud requests are told of a task**, by search, `read_history`, the task list and
   quoted results, is worked out from its cloud runs alone (`CLOUD_EVENT`, `CLOUD_USE`): the hits and
   whether there are more, the events and where a range goes on, the last use and so the list's order,
