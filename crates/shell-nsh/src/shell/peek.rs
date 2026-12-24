@@ -561,6 +561,14 @@ impl Shell {
         self.surface_from_shortcut(event, now, None);
     }
 
+    /// Shows the stopped link's line again for a press; a press that comes once a quit is accepted
+    /// shows nothing.
+    pub(super) fn show_stopped(&mut self, now: Instant) {
+        if !self.quitting_or_restarting() {
+            self.surface(Event::Peek(PeekEvent::Failed(now)), now);
+        }
+    }
+
     /// This start's profile is open: its link is up, so it owns the instance, an ordinary settings
     /// view came, and no erase is owed or asked.
     pub(super) fn profile_open(&self) -> bool {
@@ -613,7 +621,7 @@ impl Shell {
         let asks_for_chat = asks_for_chat(event);
         // A stopped link arms only Retry and Quit: any open shows the failure's line again.
         if self.link_stopped() && (asks_for_chat || matches!(event, Event::OpenWindow(_))) {
-            self.surface(Event::Peek(PeekEvent::Failed(now)), now);
+            self.show_stopped(now);
             return;
         }
         // The file window belongs to the host it opened over, so that host stays until it closes.
