@@ -83,6 +83,8 @@ fn prefix(text: &str, fits: impl Fn(&str) -> bool) -> usize {
 }
 
 impl Snapshot<'_> {
+    /// Whether `origin` may read `task`. A task kept from cloud models whole answers as an id with no
+    /// task does, so asking for one never tells that it exists.
     fn live_task(&self, task: u64, origin: Origin) -> Result<bool, Error> {
         if own(origin).is_some_and(|own| own != task) {
             return Err(Error::NotHere);
@@ -90,11 +92,18 @@ impl Snapshot<'_> {
         let source = self.source(ThreadId(task)).map_err(|_| Error::Read)?;
         if source
             .as_ref()
-            .is_some_and(|source| source.kind == ThreadKind::Main || source.local)
+            .is_some_and(|source| source.kind == ThreadKind::Main)
         {
             return Err(Error::NotHere);
         }
-        Ok(source.is_some_and(|source| source.live && source.kind == ThreadKind::Thread))
+        Ok(source.is_some_and(|source| source.live && !source.local))
+    }
+
+    /// What stands for a task chosen while it could be read: a hidden one isn't said to be deleted.
+    fn why_unread(&self, task: u64) -> Result<&'static str, Error> {
+        let source = self.source(ThreadId(task)).map_err(|_| Error::Read)?;
+        let hidden = source.is_some_and(|source| source.live && source.local);
+        Ok(if hidden { UNAVAILABLE } else { REMOVED })
     }
 
     fn recall_events(
@@ -349,7 +358,7 @@ impl Snapshot<'_> {
                 continue;
             }
             if !available? {
-                quoted.push(json!({"task":task,"note":REMOVED}));
+                quoted.push(json!({"task":task,"note":self.why_unread(task)?}));
                 continue;
             }
             let mut value = match selection {

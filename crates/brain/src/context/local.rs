@@ -17,9 +17,8 @@ use super::{
 };
 use crate::context::window::Limits;
 use crate::drawing::Digest;
-use crate::store::choice::StoredChoice;
+use crate::store::Reader;
 use crate::store::context::Snapshot;
-use crate::store::{Reader, StoreError};
 
 /// Stands in the request for the words of an older turn that ended without any. Some models' own
 /// templates refuse a user's message that doesn't follow the assistant's words.
@@ -37,7 +36,6 @@ const REFUSED_DRAWS: u32 = 4;
 /// its refusals no longer fit beside the tool, the model answers in words.
 ///
 /// # Errors
-/// [`BuildError::Unbound`] for a task whose own saved route isn't local and bound to this server;
 /// [`BuildError::NoTurn`] when `current` wasn't stored for this server;
 /// [`BuildError::LocalContent`] when one of the server's runs holds what it can't: a history call
 /// or result, a recall, a note, or a stored round from another route; `TooLarge` with no room when
@@ -94,18 +92,6 @@ fn assemble(
     };
     if !owns {
         return Err(BuildError::Origin);
-    }
-    let kept = || -> Result<bool, StoreError> {
-        Ok(matches!(
-            snapshot.stored_choice(thread)?,
-            StoredChoice::Valid {
-                connection: ConnectionKind::LocalChat,
-                ..
-            }
-        ) && snapshot.bound_to(thread, run.connection)?)
-    };
-    if source.kind == ThreadKind::Thread && !kept()? {
-        return Err(BuildError::Unbound);
     }
     if !snapshot.stored_for(current, run.connection)? {
         return Err(BuildError::NoTurn);

@@ -450,6 +450,8 @@ pub(crate) enum KeyEffect {
     /// A hold took its chord Esc; with no microphone here, it collects nothing.
     Recognized(GestureId),
     CheckedHold(ShortcutLease, GestureId),
+    /// A hold was recognized with no connection ready for it: no Esc, microphone or gesture.
+    HoldUnheard,
     /// A hold ended, released or cancelled.
     Ended(GestureId),
     /// Plain Esc, held for a drawing, was pressed; `Panel` when the typing panel was in front.
@@ -1363,7 +1365,8 @@ impl Shell {
                         effect: KeyEffect::OpenInput
                             | KeyEffect::CheckedOpen(_)
                             | KeyEffect::Recognized(_)
-                            | KeyEffect::CheckedHold(..),
+                            | KeyEffect::CheckedHold(..)
+                            | KeyEffect::HoldUnheard,
                         ..
                     }
             )
@@ -2124,7 +2127,11 @@ impl Shell {
                 self.keys.current = None;
             }
             KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.plain_escaped(effect, now),
-            KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
+            KeyEffect::HoldUnheard if self.link_stopped() => self.show_stopped(now),
+            KeyEffect::Ended(_)
+            | KeyEffect::CheckedOpen(_)
+            | KeyEffect::CheckedHold(..)
+            | KeyEffect::HoldUnheard => {}
         }
     }
 
@@ -2204,8 +2211,8 @@ impl Shell {
     }
 
     fn publish_shortcut(&mut self) {
-        if self.inert() || self.quit {
-            self.prefs.shortcut.disconnected();
+        if self.inert() || self.quitting_or_restarting() {
+            self.prefs.shortcut.close();
         } else if !self.keys.heard() && self.prefs.shortcut.route().target.live() {
             let serial = self.prefs.shortcut.route().serial;
             self.prefs
@@ -3277,7 +3284,7 @@ impl Shell {
         );
         self.offer = Offer::None;
         self.attention.disconnected();
-        self.prefs.shortcut.disconnected();
+        self.prefs.shortcut.close();
         self.publish_shortcut();
         (!std::mem::replace(&mut self.quit, true)).then_some(act)
     }

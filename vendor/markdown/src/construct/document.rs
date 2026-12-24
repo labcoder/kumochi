@@ -1,3 +1,4 @@
+// Modified for Kumochi: open no more than `CONTAINER_DEPTH_MAX` containers in one another.
 //! The document content type.
 //!
 //! **Document** represents the containers, such as block quotes, list items,
@@ -16,6 +17,10 @@ use crate::subtokenize::divide_events;
 use crate::tokenizer::{Container, ContainerState, Tokenizer};
 use crate::util::skip;
 use alloc::{boxed::Box, vec::Vec};
+
+/// How many quotes, list items and footnotes open in one another. Deeper markers are text, since
+/// Kumochi's Chat draws no deeper and the time taken grows with the square of the depth.
+const CONTAINER_DEPTH_MAX: usize = 32;
 
 /// Phases where we can exit containers.
 #[derive(Debug, PartialEq)]
@@ -153,6 +158,11 @@ pub fn container_new_before(tokenizer: &mut Tokenizer) -> State {
         if child.concrete {
             return State::Retry(StateName::DocumentContainersAfter);
         }
+    }
+
+    // Past the limit, more markers are text.
+    if tokenizer.tokenize_state.document_continued >= CONTAINER_DEPTH_MAX {
+        return State::Retry(StateName::DocumentContainersAfter);
     }
 
     // Check for a new container.

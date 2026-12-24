@@ -387,8 +387,8 @@ pub enum Input {
         /// The conversation it landed in.
         thread: ThreadId,
     },
-    /// A committed turn tied this task to its local model, so its choice can't change again.
-    TaskTied {
+    /// A committed turn set this task to the local default it followed.
+    TaskSet {
         /// The task.
         thread: ThreadId,
     },
@@ -487,6 +487,8 @@ pub enum Input {
     },
     /// The store answered [`StoreOp::FallBack`].
     FellBack {
+        /// The run's conversation.
+        thread: ThreadId,
         /// The run.
         run: RunId,
         /// Whether it's the local server's now; nothing changed otherwise.
@@ -1675,7 +1677,7 @@ impl Coordinator {
                 thread,
                 result,
             } => self.model_set(session, request, thread, result, &mut effects),
-            Input::LineNoted { thread } | Input::TaskTied { thread } => {
+            Input::LineNoted { thread } | Input::TaskSet { thread } => {
                 effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
             }
             Input::ReadModel { request, thread } => self.read_model(request, thread, &mut effects),
@@ -1713,8 +1715,14 @@ impl Coordinator {
                 }
                 self.store_failed(run, Some(reason), &mut effects)?;
             }
-            Input::FellBack { run, stored: true } => self.fell_back(run, &mut effects)?,
-            Input::FellBack { run, stored: false } => self.not_moved(run, &mut effects)?,
+            Input::FellBack {
+                thread,
+                run,
+                stored: true,
+            } => self.fell_back(thread, run, &mut effects)?,
+            Input::FellBack {
+                run, stored: false, ..
+            } => self.not_moved(run, &mut effects)?,
             Input::ShellLost => {
                 self.drawing_input(crate::drawing::Input::RedrawDisconnected, &mut effects)?;
                 self.preview_lost(&mut effects);
@@ -2009,7 +2017,7 @@ impl Coordinator {
             (*self.claude_code() == Availability::Finding).then_some(availability::Finding::Due);
         let mut arrived = self.arrived_now();
         // The store bound the thread to the tag the begin carried, so the run reads that one.
-        arrived.set_local(repeat.local.clone());
+        arrived.set_local(repeat.local.clone(), repeat.local_ready);
         let run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
@@ -2037,7 +2045,7 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) {
         let mut arrived = self.arrived_now();
-        arrived.set_local(repeat.local.clone());
+        arrived.set_local(repeat.local.clone(), repeat.local_ready);
         let mut run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
@@ -2436,25 +2444,36 @@ impl Coordinator {
         }
     }
 
-    /// Whether a change of `thread`'s model waits: for a turn held back from the store, or for one
-    /// the user sent on to a cloud model by name to take that model.
-    fn turn_waits(&self, thread: ThreadId) -> bool {
-        (self.current.live())
-            .is_some_and(|run| run.thread == thread && run.sent_on.is_some() && run.route.is_none())
-            || self
-                .ending
-                .iter()
-                .chain(self.current.owned())
-                .any(|run| run.thread == thread && run.begin.is_some())
+    /// Whether a change of `thread`'s model, asked for when `newest` was the newest run, waits: for a
+    /// turn held back from the store, or for one whose first build hasn't read its model yet, the one
+    /// its turn was stored for. That one is waited for when the user sent it on to a cloud model by
+    /// name, or when a local server was saved as it arrived, since the change may then cross between
+    /// the two. Later builds keep what was read. A turn newer than the change never holds it back.
+    fn turn_waits(&self, thread: ThreadId, newest: RunId) -> bool {
+        (self.current.live()).is_some_and(|run| {
+            run.thread == thread
+                && run.id <= newest
+                && run.snapshot.is_none()
+                && (run.sent_on.is_some() || run.arrived.local().is_some())
+        }) || self
+            .ending
+            .iter()
+            .chain(self.current.owned())
+            .any(|run| run.thread == thread && run.id <= newest && run.begin.is_some())
             || self.current.repeat().is_some_and(|repeat| {
-                repeat.thread == thread && (repeat.begin.is_some() || repeat.sent_on.is_some())
+                repeat.thread == thread
+                    && repeat.run <= newest
+                    && (repeat.begin.is_some()
+                        || repeat.sent_on.is_some()
+                        || repeat.local.is_some())
             })
     }
 
     /// Queues held turns whose older runs all have their outcomes queued, so the store keeps a
     /// thread's events in run order and a replacement's engine starts only after its predecessor
-    /// is stored.
+    /// is stored. A turn goes after every change of its thread's model asked for before it.
     fn begin_turns(&mut self, effects: &mut Vec<Effect>) {
+        self.release_model_sets(effects);
         let oldest_unwritten = self
             .ending
             .iter()

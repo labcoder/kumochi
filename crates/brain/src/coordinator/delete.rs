@@ -325,6 +325,7 @@ impl Coordinator {
                     default: None,
                     sent_on,
                     local: arrived.local(),
+                    local_ready: arrived.get(kumochi_protocol::message::ConnectionKind::LocalChat),
                     stored: false,
                     doomed: false,
                     stopped,

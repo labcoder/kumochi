@@ -537,10 +537,9 @@ the turn's. Known limits:
 |---|---|
 | `Deleting` | The run's thread is being deleted or is gone. |
 | `Origin` | The origin doesn't match the thread. |
-| `NoTurn` | The run's turn isn't stored. |
+| `NoTurn` | The run's turn isn't stored, or a local build's wasn't stored for the run's local server. |
 | `InvalidCut` | A tool call is apart from its result, or an item repeats. |
 | `TooLarge { room }` | The parts that can't be dropped are over the bound; `room` is what's left for a summary when the current run fits without one. |
-| `Unbound` | A local build's thread is a task whose own saved route isn't local and bound to the run's local server. |
 | `LocalContent` | One of a local server's own runs holds what its request can't carry: a repair note, a history call or result (a stored round's history result included), a recall, or another route's or server's stored round. |
 | `Store` | The read failed. |
 
@@ -696,8 +695,9 @@ carries it. Its types hold what the wire can say: tool calls and one picture as 
 [local engine](#the-local-engine) sends text, stored rounds and its tool offer, runs the calls a
 round makes, and sends the screen only to a server whose model takes pictures.
 
-**The body.** `ChatBody::new(model, messages, tools)` writes `model`, `messages`, `tools` and
-`stream: true`, and is the only way a body is made. A `Message` is one of four kinds:
+**The body.** `ChatBody::new` writes `model`, `messages`, `tools`, `max_tokens` and `stream: true`,
+plus `reasoning_effort: "none"` [for Ollama](#the-local-servers-check), and is the only way a body is
+made. A `Message` is one of four kinds:
 
 | `Message` | On the wire |
 |---|---|
@@ -712,8 +712,8 @@ there are none. `max_tokens` is `MAX_OUTPUT_TOKENS` (4,096, thinking included): 
 recorded drawing took 1,128 output tokens and the longest recorded thinking before one 1,966, both
 on cloud models, while one recorded Ollama round with no limit thought for 213 s. A round that
 reaches it ends `length`, which keeps the text so far and says the answer was cut short. Nothing
-else is sent: no `tool_choice` (Ollama doesn't take it), `parallel_tool_calls`, `stream_options`,
-`temperature` or reasoning effort.
+else is sent: no `tool_choice` (Ollama doesn't take it), `parallel_tool_calls`, `stream_options` or
+`temperature`.
 `ChatBody::new` refuses, before anything connects:
 
 - **Unpaired calls.** Each assistant message's calls are answered exactly once, in order, by the
@@ -930,8 +930,8 @@ flowchart LR
 On a run's first build admission doesn't know the route yet, so the key results it gathered are
 dropped unsent; once the run is bound to a local route, its rebuilds gather none. The read runs under the reader's scope: its queries stop when it's cancelled or past its
 deadline, and grouping the history into runs checks the same scope every 256 items and at its end. It accepts Kumo's
-own chat, and a live task whose saved route is `local_chat` and that is bound to the server the run
-arrived under (`Unbound` otherwise). It reads the runs stored for that server, and the messages of
+own chat and any live task, whatever their choice is by then, when the run's turn was stored for the
+server it arrived under (`NoTurn` otherwise). It reads the runs stored for that server, and the messages of
 cloud ones ([who a run is for](store.md#who-a-run-is-for)). In the server's own runs a repair note, a
 history call or result, a recall, or a stored round from another kind or server fails the build as
 `LocalContent`. A stored round's history result reads
@@ -1053,7 +1053,7 @@ names](#the-local-servers-check)). The tag is the local route's `ConnectionTag`,
 pinned to it at arrival like any route, and a new endpoint or model is a new server under another
 tag. Replacing or removing the server revokes the old fence first, then reports the
 new availability: `Coordinator::available` ends a run bound to the old tag with
-`ErrorKey::LocalMoved`, since a task never moves to another server, a grant under it is
+`ErrorKey::LocalMoved`, since a run never moves to another server, a grant under it is
 refused, and a model the server no longer offers takes no send even under the same tag. The
 dispatcher builds a `LocalEngine` only for the server that matches the identity frozen at the
 run's arrival - tag, endpoint and model - so an engine built after a replacement never carries an
@@ -1061,7 +1061,7 @@ old task to the new endpoint, even under the same tag. Inside the
 round, the connect, every read and write poll and the whole round run inside the fence: once it's
 revoked nothing more is connected, written or read, the connection closes, and the round ends as
 `Retired` with its pending events dropped. A write polled before the revocation counts as written;
-none starts after it. A task is bound durably by its first stored turn (see [store](store.md)).
+none starts after it. Each stored turn names its server durably (see [store](store.md)).
 
 **How it ends.** Events go to the round's channel only once there's room for each, so the pump
 sets the pace. Each read's wait ends at the earlier of its own cutoff and the round's deadline,
@@ -1100,7 +1100,7 @@ As the brain starts, `Brain::check_saved_server` starts one for the server in
 `LOCAL_CHAT` is off `LoopbackEndpoint::configured` refuses its address, so the route reads
 `LocalOff` and nothing is contacted. Saving, changing or removing the server in
 [settings](settings.md#config-keys) starts a check at once, and `CheckLocalServer` starts another for
-a server that wasn't running. Nothing checks again on its own.
+a server that wasn't running. So does a turn to one that isn't Ready; nothing else checks again.
 
 The shell follows it in `ControlToShell::LocalServer`: the saved address, model id and pictures
 answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. It's sent on connect
@@ -1229,6 +1229,23 @@ sequenceDiagram
     (March 2026). Older versions refuse any such name as invalid with a 400 before they look a model up,
     so local chat needs v0.18.0 or later. `Served::name` carries the name through the run. Any other
     server is asked by the model's own id.
+  - **A model that can answer without thinking first is told to.** Ollama lets a model think unless
+    told not to, and a round's thinking counts against its answer. On `llama-server` with a 4,096-token
+    context, Gemma 4 12B ended 14 of 50 made-up drawing requests with its 1,024 tokens spent and
+    nothing said. Told not to think, it ended none that way, and got 46 of the 50 right against 35.
+    Telling it only after a drawing's result didn't help.
+    - Each run's last question is `POST /api/show`, whose `thinking.values` lists what the model takes.
+      When `false` is among them, every round of the run says `"reasoning_effort":"none"`
+      (`Served::thinking`), in ordinary chat as much as before or after a drawing.
+    - Otherwise nothing is said, and the model does as it would. `lfm2.5-thinking:1.2b` can't stop:
+      told to on v0.18.0, v0.20.3, v0.34.2 and v0.34.3, it answered with its thoughts in the text. An
+      answer to the question that is refused or can't be read counts as nothing said.
+    - Known limit: Ollama gives `thinking` from v0.34.3 on. On an older one Gemma still thinks first,
+      and so draws less well.
+    - Known limit: no other server is told, since one may refuse a field it doesn't know. `llama-server`
+      b12774 does take it.
+    - What it costs an ordinary answer: on 20 made-up questions, once each on v0.40.25, Ollama's own
+      `gemma4:12b` got 18 right told not to think and 19 left alone, at a median of 1.4 s and 4.3 s.
   - **The context size** is the one the server's list gave at its last check. Ollama's list has none, so
     it's the loaded model's `context_length` in [`GET /api/ps`](https://docs.ollama.com/api/ps).
   - Known limits: nothing here can tell what any other program on a loopback address passes on, or that
@@ -1275,14 +1292,17 @@ sequenceDiagram
   - An unlisted model (`LocalModelGone`) or a failed probe (its `Failure`'s
     error) retires the server.
   - `quit` and `close` end a check that hasn't answered.
-- **A turn with no server ready.** It arrives with no local server, so its store write refuses it
-  with nothing kept and the route's own reason: `LocalNotAnswering` for a server that wasn't running
-  or is still being checked, `LocalModelGone` for one that doesn't list the model, the failed
-  probe's error, or `LocalOff` while the switch is off or no server is saved. The shell gives the
-  words back for each ([runs](runs.md)).
+- **A turn to a server that isn't Ready.** The server may have started since its last check, so the
+  turn asks again. It arrives under the saved server's identity, Ready or not, and is stored like any
+  other. Its question about the context size then waits for a check: the one still out, or a new one.
+  A server that answers becomes Ready and gets the turn. Otherwise the run ends with the check's
+  reason, saved with the message as never sent, and **Try again** asks once more. A turn to another
+  model asks this server nothing. Removing the server, or saving another, ends the wait as
+  `LocalMoved`. With the switch off or no server saved, the store write refuses the turn as
+  `LocalOff` with nothing kept, and the shell gives the words back ([runs](runs.md)).
 
 The fixtures `llama-server-b12774-models.http` and `ollama-0.40.19-models.http` are each server's
-recorded answer, head and body. A check, failure or removal never rewrites a task's binding.
+recorded answer, head and body. A check, failure or removal never rewrites whose a stored turn is.
 
 **Trusting a server the user configured.** Loopback proves where Kumochi sends, and a listed
 model proves what the server answers, not which process listens or what it forwards. So a server

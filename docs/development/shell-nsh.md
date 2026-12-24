@@ -2338,8 +2338,11 @@ leaves a row alone doesn't rebuild its text view.
 The workspace uses the vendored `markdown` 1.0.0 reader for NativeShell, GPUI Kit and brain
 task snippets. Its `patch.diff` keeps adjacent list items separate after an unclosed fence,
 and uses the moved opening event when a stray Setext underline becomes part of another heading.
-Both fixes keep the parsed text instead of dropping it or changing the saved answer. Remove the
-pin when a release contains both fixes and the answer regressions pass against it.
+Both fixes keep the parsed text instead of dropping it or changing the saved answer. It also opens
+at most 32 quotes and list items in one another and reads the marks past them as text: Chat draws no
+deeper, and the reader's time grows with the square of the depth. A footnote it doesn't open is text
+too, not a link definition, which would hide its words. Remove the pin when a release contains both
+fixes and a nesting limit, and the answer regressions pass against it.
 
 ```mermaid
 flowchart LR
@@ -2421,12 +2424,20 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
-- **Larger** shows beside Show code under a picture a larger box would draw larger, going by the size
-  the SVG gives itself. It draws that one diagram in a box twice as wide and tall, still never over
-  the SVG's own size, and becomes Smaller. A picture wider than the card then scrolls sideways in its
-  plate, and Tab stops at it so the Left and Right keys can move it. Until the larger one lands the
-  usual one stays. If it can't be drawn the diagram goes back to its usual size and stays a picture,
-  and nothing else is given up on. The choice lasts as long as the conversation.
+- **Expand** shows beside Show code under every picture, and a press on the picture does the same. It
+  opens the picture over the dimmed chat (`chat_view/lightbox.rs`), in the panel or window it was
+  pressed in: a dialog, so Tab stays in it and the focus goes back to where it was. The picture is drawn
+  once more, in a box twice as wide and tall as the message's and still never over the SVG's own size.
+  Where it is larger than the room it scrolls both ways, and Tab stops at each way it scrolls. Until
+  that one lands, or if it can't be drawn, the view shows the message's picture, and nothing else is
+  given up on. The message keeps its own picture, so the chat doesn't move.
+- **It closes** on Close, Esc or a press beside the picture, and with the visit it was opened in, which
+  ends as the panel hides or a message is sent. `Chat::expanded` tells the pump one is open:
+  Esc's press closes it before it stops Kumo or clears a drawing, though after a pending hold.
+  Once its visit has ended or a message was sent, Esc passes it by, though the view may still show it.
+- **The focus goes back** to what had it: Expand, or the message box after a press on the picture. The
+  system then scrolls Expand 16 points clear of the list's edge, so the chat can move that far when
+  the mouse pressed it nearer.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title
@@ -2466,8 +2477,8 @@ flowchart LR
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
-- **A pressed button stays in view.** Show code, Larger and their opposites change the card's height,
-  Larger only once its picture lands. The list then scrolls just far enough to show the button and
+- **A pressed button stays in view.** Show code and Show picture change the card's height.
+  The list then scrolls just far enough to show the button and
   its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
   when they already show, after another press, when the reader or the rows have moved since, or while
   it follows its end. Show picture on code lists taller than its picture takes the card off
@@ -2857,8 +2868,8 @@ answer), or with `TYPED_SCREEN` off.
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
     default, and with no default, which may mean the brain couldn't read its settings, a chat's chip
-    shows its choice but can't be pressed. Neither can one the brain answered `Kept`, a task that
-    holds a turn of its local model; a task only set to one may still change. A chat's picker never
+    shows its choice but can't be pressed. Neither can one answered `Kept`, which no brain sends
+    now: a task set to a local model may change, whatever turns it holds. A chat's picker never
     lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
@@ -5216,9 +5227,13 @@ RichEdit can ignore a request to reveal the caret while Windows Settings has foc
 The field then limits the offset to where the last line meets the bottom of the box, because
 RichEdit itself accepts any offset up to the text's height. It does both again when the layout
 changes the box's size, which comes after the new text size.
+On Windows, Tab and Shift+Tab select the text of a one-line field they reach, as Windows' dialogs
+do. A field with several lines, such as the message box, keeps its caret and selection, so the next
+letter doesn't replace the draft.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
 switch, the typing position in a scrolled draft, a box filled to its last line after text or the
-box changes size, and the final metrics after a simulated composition.
+box changes size, the final metrics after a simulated composition, and the caret and selection
+after Tab leaves and returns.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`

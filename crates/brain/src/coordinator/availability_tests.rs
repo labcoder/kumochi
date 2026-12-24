@@ -1280,9 +1280,20 @@ fn a_choice_changed_during_the_wait_routes_as_the_new_choice() {
     );
 }
 
-/// A turn sent on to a cloud model by name keeps that model until its first build is routed: a
-/// change of its thread's model waits for that, even through the wait for Claude Code, and any
-/// other turn's doesn't. Mutation: let the change through once the turn is in the store.
+pub(super) fn local_server() -> crate::coordinator::LocalArrival {
+    crate::coordinator::LocalArrival {
+        tag: 7,
+        endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:1"),
+        model: kumochi_protocol::message::LocalModelId::new("m").expect("id"),
+        screen: false,
+        served: Some(crate::coordinator::Served::plain("m")),
+    }
+}
+
+/// A turn sent on to a cloud model by name, or that arrived with a local server ready, keeps the model
+/// it was stored for until its first build has read it: a change of its thread's model waits for that,
+/// even through the wait for Claude Code, and any other turn's doesn't. Mutations: let the change
+/// through once the turn is in the store; or wait for the named one alone.
 #[test]
 fn a_model_change_waits_for_a_turn_sent_on_by_name() {
     use kumochi_protocol::message::{ScreenRecipient, ThreadOp};
@@ -1297,8 +1308,9 @@ fn a_model_change_waits_for_a_turn_sent_on_by_name() {
             choice: None,
         })
     };
-    for named in [false, true] {
+    for (named, local) in [(false, false), (true, false), (false, true)] {
         let mut core = Coordinator::new(ThreadId(1), T, RunId(9), Vec::new());
+        core.set_local_arrival(local.then(local_server));
         core.handle(chatgpt_signed_out()).expect("current");
         core.handle(claude(Availability::Finding)).expect("current");
         core.handle(Input::LocalTurn {
@@ -1314,7 +1326,7 @@ fn a_model_change_waits_for_a_turn_sent_on_by_name() {
         .expect("a turn");
         core.handle(Input::TurnStored { run: R }).expect("current");
         let at = |effects: Vec<Effect>| sets(&effects);
-        let now = usize::from(!named);
+        let now = usize::from(!named && !local);
         assert_eq!(at(core.handle(change()).expect("a change")), now, "{named}");
         let waits = core.handle(built_on(CLAUDE, "haiku")).expect("current");
         assert_eq!(at(waits), 0, "{named}: it waits for Claude Code");
@@ -1326,6 +1338,129 @@ fn a_model_change_waits_for_a_turn_sent_on_by_name() {
         assert!(started(&routed));
         assert_eq!(at(routed), 1 - now, "{named}");
     }
+}
+
+/// A message sent after a change of its chat's model goes to the store after that change, so it never
+/// goes to the model it replaced, however long the first one waits for Claude Code; a repeat in another
+/// chat goes at once. Mutations: let a later message hold the change back; or store it first.
+#[test]
+fn a_message_sent_after_a_model_change_never_goes_to_the_old_model() {
+    use kumochi_protocol::message::{EventId, RepeatHow, ThreadOp, WorkingTask};
+    let written = |effects: &[Effect]| {
+        let name = |effect: &Effect| match effect {
+            Effect::Store(StoreOp::SetModel { .. }) => Some("change"),
+            Effect::Store(StoreOp::BeginTurn { .. } | StoreOp::BeginRepeat { .. }) => {
+                Some("message")
+            }
+            _ => None,
+        };
+        effects.iter().filter_map(name).collect::<Vec<_>>()
+    };
+    let main = ThreadId(1);
+    for (thread, repeat, at_once) in [
+        (T, false, vec!["change", "message"]),
+        (main, false, vec!["change", "message"]),
+        (main, true, vec!["message"]),
+    ] {
+        let mut core = Coordinator::new(main, T, RunId(9), Vec::new());
+        core.set_local_arrival(Some(local_server()));
+        core.handle(chatgpt_signed_out()).expect("current");
+        core.handle(claude(Availability::Finding)).expect("current");
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: Some(T),
+            text: "before".into(),
+        })
+        .expect("a turn");
+        core.handle(Input::TurnStored { run: R }).expect("current");
+        let change = core.handle(Input::ThreadOp(ThreadOp::SetModel {
+            request: 1,
+            thread: T,
+            choice: None,
+        }));
+        assert_eq!(change, Ok(Vec::new()), "it waits for the first message");
+        let working = (thread == main).then_some(WorkingTask { thread: T, run: R });
+        let after = if repeat {
+            Input::Repeat {
+                turn: 2,
+                thread,
+                event: EventId(5),
+                how: RepeatHow::TryAgain,
+                working,
+                sent_on: None,
+            }
+        } else {
+            Input::LocalTurn {
+                turn: 2,
+                thread: Some(thread),
+                working,
+                sent_on: None,
+                text: "after".into(),
+            }
+        };
+        let sent = core.handle(after).expect("a message");
+        assert_eq!(written(&sent), at_once, "{thread:?} {repeat}");
+        if repeat {
+            core.handle(claude_ready(5)).expect("current");
+            let read = core.handle(built_on(CLAUDE, "haiku")).expect("current");
+            assert_eq!(written(&read), ["change"], "the first message is read");
+        }
+    }
+}
+
+/// Asking a local server its context size may load the model, for minutes. A change of the model waits
+/// only for the first build to read the turn's own, so it's stored before that question is answered, and
+/// the build after the answer keeps the model read. Mutation: wait for the request to be built.
+#[test]
+fn a_model_change_never_waits_for_a_local_model_to_load() {
+    use kumochi_protocol::message::ThreadOp;
+    let local = ConnectionKind::LocalChat;
+    let mut core = Coordinator::new(ThreadId(1), T, RunId(9), Vec::new());
+    core.handle(kind_ready(local, 7)).expect("current");
+    core.handle(claude_ready(5)).expect("current");
+    core.set_local_arrival(Some(crate::coordinator::LocalArrival {
+        served: None,
+        ..local_server()
+    }));
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: Some(T),
+        text: "hi".into(),
+    })
+    .expect("a turn");
+    core.handle(Input::TurnStored { run: R }).expect("current");
+    let picked = core.handle(Input::ThreadOp(ThreadOp::SetModel {
+        request: 1,
+        thread: T,
+        choice: None,
+    }));
+    assert_eq!(picked, Ok(Vec::new()), "the turn's model isn't read yet");
+    let Input::ContextBuilt(read) = built_on(local, "haiku") else {
+        unreachable!("a build result");
+    };
+    let (key, model) = (read.key, read.snapshot.clone());
+    let asked = core
+        .handle(Input::ContextBuilt(ContextBuilt {
+            result: Err(crate::coordinator::Unbuilt::Unsized),
+            ..read
+        }))
+        .expect("current");
+    let has = |wanted: fn(&Effect) -> bool| asked.iter().any(wanted);
+    assert!(has(|effect| matches!(effect, Effect::SizeLocal { .. })));
+    assert!(has(|effect| matches!(
+        effect,
+        Effect::Store(StoreOp::SetModel { .. })
+    )));
+    let rebuilt = core
+        .handle(Input::LocalSized {
+            key,
+            served: Ok(crate::coordinator::Served::plain("m:local")),
+        })
+        .expect("current");
+    let [Effect::Store(StoreOp::BuildContext(build))] = rebuilt.as_slice() else {
+        panic!("the request is built: {rebuilt:?}");
+    };
+    assert_eq!((build.first, &build.snapshot), (false, &model));
 }
 
 /// A held question never goes to the model its chat had before a change that was already waiting when
@@ -1392,8 +1527,9 @@ fn a_hold_begun_behind_a_waiting_model_change_never_goes_to_the_old_model() {
 }
 
 /// A repeat sent on by name behind a running turn goes to the store with that name, and its thread's
-/// model changes only once its own first build is routed. Mutations: drop the name of a repeat that
-/// waits; let the change through while the store has the repeat.
+/// model changes only once its own first build has read it, as with a local server ready. Mutations:
+/// drop the name of a repeat that waits; let the change through while the store has the repeat; or
+/// wait for the named one alone.
 #[test]
 fn a_model_change_waits_for_a_repeat_sent_on_by_name_behind_a_run() {
     use kumochi_protocol::message::{EventId, RepeatHow, ScreenRecipient, ThreadOp};
@@ -1401,8 +1537,9 @@ fn a_model_change_waits_for_a_repeat_sent_on_by_name_behind_a_run() {
         let set = |effect: &&Effect| matches!(effect, Effect::Store(StoreOp::SetModel { .. }));
         effects.iter().filter(set).count()
     };
-    for named in [false, true] {
+    for (named, local) in [(false, false), (true, false), (false, true)] {
         let mut core = Coordinator::new(ThreadId(1), T, RunId(9), Vec::new());
+        core.set_local_arrival(local.then(local_server));
         core.handle(chatgpt_signed_out()).expect("current");
         core.handle(claude_ready(5)).expect("current");
         core.handle(Input::Turn {
@@ -1436,7 +1573,7 @@ fn a_model_change_waits_for_a_repeat_sent_on_by_name_behind_a_run() {
                 if *audience == goes),
             "{named}: {admitted:?}"
         );
-        let now = usize::from(!named);
+        let now = usize::from(!named && !local);
         let change = Input::ThreadOp(ThreadOp::SetModel {
             request: 1,
             thread: T,
@@ -1962,6 +2099,54 @@ async fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_contex
         None,
         "the next run asks for itself"
     );
+}
+
+/// A turn to a saved server that is down outlives the only cloud connection there was, lost before its
+/// first build or while it waits for the server. Mutation: end it once no kind it arrived with is ready.
+#[test]
+fn a_turn_waiting_for_its_local_server_outlives_an_unrelated_connection() {
+    use kumochi_protocol::message::ConnectionKind::{AnthropicKey, LocalChat};
+    for waiting in [false, true] {
+        let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+        note_local(&mut core, &kind_ready(LocalChat, 5));
+        core.handle(kind_ready(AnthropicKey, 6))
+            .expect("never stale");
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: None,
+            text: "hi".into(),
+        })
+        .expect("a turn is never stale");
+        core.handle(Input::TurnStored { run: R }).expect("current");
+        let Input::ContextBuilt(read) = built_on(LocalChat, "haiku") else {
+            unreachable!("a build result");
+        };
+        let key = read.key;
+        let asks = Input::ContextBuilt(ContextBuilt {
+            result: Err(crate::coordinator::Unbuilt::Unsized),
+            ..read
+        });
+        let gone = Input::Engines(
+            AnthropicKey,
+            Availability::Unavailable(ErrorKey::ModelUnavailable.into()),
+        );
+        let (first, second) = if waiting { (asks, gone) } else { (gone, asks) };
+        core.handle(first).expect("current");
+        core.handle(second).expect("the turn goes on");
+        let rebuilt = core
+            .handle(Input::LocalSized {
+                key,
+                served: Ok(crate::coordinator::Served::plain("m:local")),
+            })
+            .expect("the turn still waits");
+        assert!(
+            matches!(
+                rebuilt.as_slice(),
+                [Effect::Store(StoreOp::BuildContext(_))]
+            ),
+            "{rebuilt:?}"
+        );
+    }
 }
 
 /// A turn pinned to `ChatGPT` arrived while only the local server was ready. Retiring it before

@@ -3175,9 +3175,8 @@ next"
         assert_eq!(controls_of(&opened.controls), []);
     }
 
-    /// The brain refuses every write to a chat that holds turns of its local model, and to every
-    /// chat while no default is read. A chat only set to a local model may still change it, and a
-    /// local default leaves other chats alone. Mutations: read no default as writable; let a kept
+    /// No chat is written while no default is read, nor one said to be kept, which no brain says now.
+    /// A chat set to a local model may change it, and a local default leaves other chats alone. Mutations: read no default as writable; let a kept
     /// chat write; or hold every local choice.
     #[test]
     fn only_a_chat_the_brain_takes_no_write_for_shows_a_read_only_chip() {

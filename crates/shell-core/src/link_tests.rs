@@ -158,16 +158,19 @@ fn voice_status_crosses_the_real_control_pipe_with_its_connection_generation() {
             speech_input: PartState::Ready,
             spoken_replies: PartState::NotInstalled,
             multilingual: None,
+            gpu: None,
         },
         VoiceView {
             speech_input: PartState::Unloaded,
             spoken_replies: PartState::Downloading { done: 1, total: 2 },
             multilingual: None,
+            gpu: None,
         },
         VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
             multilingual: None,
+            gpu: None,
         },
     ] {
         frame::write(

@@ -6,13 +6,12 @@ use std::fmt;
 #[cfg(test)]
 use kumochi_protocol::message::ModelChoice;
 use kumochi_protocol::message::{
-    AppName, ChoiceRead, ChoiceRev, ConnectionKind, EventId, RunId, SavedChoice, ThreadId,
-    ThreadKind,
+    AppName, ChoiceRead, ChoiceRev, EventId, RunId, ThreadId, ThreadKind,
 };
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::choice::StoredChoice;
-use super::threads::{CLOUD_EVENT, HOLDS_LOCAL, LOCAL_THREAD, Reader, TIED, kind_of, local_tag};
+use super::threads::{CLOUD_EVENT, LOCAL_THREAD, Reader, kind_of, local_tag};
 use super::{Generation, StoreError, rounds, row_id, sql_id};
 use crate::config::tuning::ContextTuning;
 use crate::context::{Body, ConnectionTag, Item, Summary};
@@ -38,8 +37,6 @@ pub(crate) struct Source {
     pub(crate) title: String,
     /// No other thread's cloud request may read any of it, its title included.
     pub(crate) local: bool,
-    /// Its own requests go to a model on this computer alone.
-    pub(crate) tied: bool,
 }
 
 impl fmt::Debug for Source {
@@ -49,7 +46,6 @@ impl fmt::Debug for Source {
             .field("live", &self.live)
             .field("title_bytes", &self.title.len())
             .field("local", &self.local)
-            .field("tied", &self.tied)
             .finish()
     }
 }
@@ -198,7 +194,7 @@ impl Snapshot<'_> {
             .0
             .query_row(
                 &format!(
-                    "SELECT t.kind, t.state = 'live', t.title, {LOCAL_THREAD}, {TIED}
+                    "SELECT t.kind, t.state = 'live', t.title, {LOCAL_THREAD}
                      FROM threads t WHERE t.id = ?1"
                 ),
                 params![id],
@@ -208,7 +204,6 @@ impl Snapshot<'_> {
                         live: row.get(1)?,
                         title: row.get(2)?,
                         local: row.get(3)?,
-                        tied: row.get(4)?,
                     })
                 },
             )
@@ -585,8 +580,7 @@ impl Snapshot<'_> {
         self.stored_choice(thread)?.display().map_err(Into::into)
     }
 
-    /// `thread`'s committed model choice and its revision, by id; `Missing` unless it's live. A
-    /// local one [`Store::set_model`] would refuse to replace is `Kept`.
+    /// `thread`'s committed model choice and its revision, by id; `Missing` unless it's live.
     ///
     /// # Errors
     /// Fails when SQLite fails or the stored revision is negative.
@@ -597,10 +591,8 @@ impl Snapshot<'_> {
         let found = self
             .0
             .query_row(
-                &format!(
-                    "SELECT model, effort, connection, model_choice_rev, {HOLDS_LOCAL}
-                     FROM threads t WHERE id = ?1 AND state = 'live'"
-                ),
+                "SELECT model, effort, connection, model_choice_rev
+                 FROM threads WHERE id = ?1 AND state = 'live'",
                 params![id],
                 |row| {
                     Ok((
@@ -610,21 +602,15 @@ impl Snapshot<'_> {
                             row.get_ref(2)?.as_str_or_null()?,
                         ),
                         row.get::<_, i64>(3)?,
-                        row.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((choice, revision, kept)) = found else {
+        let Some((choice, revision)) = found else {
             return Ok(ChoiceRead::Missing);
         };
         Ok(ChoiceRead::Found {
-            choice: match choice.saved() {
-                SavedChoice::Chosen(own) if kept && own.connection == ConnectionKind::LocalChat => {
-                    SavedChoice::Kept(own)
-                }
-                choice => choice,
-            },
+            choice: choice.saved(),
             revision: ChoiceRev(u64::try_from(revision).map_err(|_| StoreError::Read)?),
         })
     }
@@ -648,30 +634,6 @@ impl Snapshot<'_> {
             )
             .optional()?;
         choice.ok_or(StoreError::NoThread)
-    }
-
-    /// Whether live task `thread` is bound to the local server `tag` names; false for an
-    /// unbound task and for the zero tag.
-    ///
-    /// # Errors
-    /// Fails when SQLite fails.
-    pub(crate) fn bound_to(
-        &self,
-        thread: ThreadId,
-        tag: ConnectionTag,
-    ) -> Result<bool, StoreError> {
-        let (Ok(id), Some(tag)) = (sql_id(thread.0, StoreError::NoThread), local_tag(tag)) else {
-            return Ok(false);
-        };
-        let bound = self
-            .0
-            .query_row(
-                "SELECT 1 FROM threads WHERE id = ?1 AND state = 'live' AND local_tag = ?2",
-                params![id, tag],
-                |_| Ok(()),
-            )
-            .optional()?;
-        Ok(bound.is_some())
     }
 
     /// Whether `run`'s turn was stored for the local server `tag` names. What answers a run is

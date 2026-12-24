@@ -51,7 +51,7 @@ fn request(input: Vec<InputItem>) -> ModelRequest {
 }
 
 fn encoded(input: Vec<InputItem>) -> Result<String, Refused> {
-    encode(&model(), &request(input), 4_096)
+    encode(&model(), &request(input), 4_096, Thinking::Unsaid)
         .map(|body| String::from_utf8(body.json().to_vec()).expect("utf-8"))
 }
 

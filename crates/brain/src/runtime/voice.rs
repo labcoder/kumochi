@@ -286,6 +286,17 @@ pub(super) fn after_delete(
     }
 }
 
+/// `part`'s folder under `models` as it is now.
+fn folder(models: &Path, part: VoicePart) -> Folder {
+    match platform::validate_model_path(models)
+        .and_then(|()| platform::hold_model_chain(&models.join(part.dir())))
+    {
+        Err(Untrusted::Missing) => Folder::Missing,
+        Err(error) if error.is_unsupported() => Folder::Refused(ErrorKey::UnsupportedPlatform),
+        Ok(_) | Err(_) => Folder::Present,
+    }
+}
+
 /// Whether every file of `part` under `models` has its manifest size.
 pub(crate) fn whole(models: &Path, part: VoicePart) -> Result<bool, ErrorKey> {
     whole_with(models, part, platform::ModelFiles::open)
@@ -396,6 +407,15 @@ impl Brain {
         });
         self.run(effects);
         self.voice_policy();
+    }
+
+    /// Looks for files of the graphics card's voice, which can be removed even where it can't run.
+    pub(crate) fn find_card_voice(&mut self) {
+        if let Some(voice) = &mut self.voice {
+            let part = VoicePart::SpokenRepliesGpu;
+            let files = folder(&voice.models, part) == Folder::Present;
+            voice.installer.found_files(part, files);
+        }
     }
 
     /// Carries out the installer's effects.
@@ -541,7 +561,11 @@ impl Brain {
                 Vec::new()
             }
             Event::Fetched(result) => match voice.fetch.take() {
-                Some(fetch) => voice.installer.fetched(fetch.part, fetch.token, result),
+                Some(fetch) => {
+                    let files = folder(&voice.models, fetch.part) == Folder::Present;
+                    voice.installer.found_files(fetch.part, files);
+                    voice.installer.fetched(fetch.part, fetch.token, result)
+                }
                 None => Vec::new(),
             },
             Event::Deleted(part, done) => match voice.deletes[installer::index(part)].take() {
@@ -618,13 +642,7 @@ impl Brain {
     ) -> Option<(RemoveAnswer, VoiceView, Vec<Effect>)> {
         let voice = self.voice.as_mut()?;
         let before = voice.installer.view();
-        let folder = match platform::validate_model_path(&voice.models)
-            .and_then(|()| platform::hold_model_chain(&voice.models.join(part.dir())))
-        {
-            Err(Untrusted::Missing) => Folder::Missing,
-            Err(error) if error.is_unsupported() => Folder::Refused(ErrorKey::UnsupportedPlatform),
-            Ok(_) | Err(_) => Folder::Present,
-        };
+        let folder = folder(&voice.models, part);
         let (answer, effects) = voice.installer.remove(part, folder);
         Some((answer, before, effects))
     }

@@ -158,8 +158,8 @@ chat-copy-code = Copy code
 chat-diagram = Diagram
 chat-show-code = Show code
 chat-show-picture = Show picture
-chat-larger = Larger
-chat-smaller = Smaller
+chat-expand = Expand
+chat-collapse = Close
 chat-video-play = Play video
 chat-video-pause = Pause
 chat-video-position = Position in the video
@@ -750,6 +750,16 @@ voice-language-brazilian-portuguese = Português (Brasil)
 voice-other-languages = Talking back in other languages
 voice-other-languages-spoken = Spanish, French and Portuguese
 voice-supertonic-name = Supertonic 3 (int8)
+voice-graphics-card = Graphics card voice
+voice-graphics-card-does = A more natural voice
+voice-graphics-card-name = LFM3-Audio 2B (Q4_K_M)
+# The card is full, so the smaller voice speaks until there's room.
+voice-graphics-card-waiting = Installed · waiting for graphics memory
+voice-graphics-card-failed = Installed · not in use
+# The card that ran it is gone, but its files are still here to remove.
+voice-graphics-card-unfit = Can’t run on this graphics card
+voice-graphics-card-restart = Graphics card voice unavailable. Restart the app.
+voice-lfm3-audio = LFM3-Audio
 voice-play = Play
 voice-stop-preview = Stop
 voice-preview-failed = The voice preview could not play.
@@ -843,6 +853,11 @@ voice-load-model = Load model
 voice-cancel-setup = Cancel voice setup
 voice-cancel-help = Applies to pending setup for all voice features. Some loading or finishing work cannot be stopped. Installed files are kept.
 voice-cancel-accessible = { voice-cancel-setup }. { voice-cancel-help }
+# What a voice model's Settings line says until Kumochi answers the button that was pressed.
+voice-starting = Starting setup…
+voice-reloading = Loading…
+voice-cancelling = Cancelling…
+voice-removing = Removing…
 voice-request-pending = Waiting for the request answer…
 settings-assistant-name = Assistant's name
 settings-user-name = Your name
@@ -1213,7 +1228,7 @@ error-image-model-cant-see = This chat's model can't take images. Choose one tha
 error-image-unavailable = The image couldn't go with your message, so I stopped it.
 error-image-screen-off = Showing the screen turned off, so I stopped this answer. The image you attached may already have reached the model.
 error-image-stopped = I could no longer confirm that this model can take your image, so I stopped this answer. The image may already have reached the model.
-error-local-moved = The model on this computer that this conversation started with isn't available to me now. I can only continue it with that model.
+error-local-moved = This message was for a model on this computer that isn't available right now. Start that model, or choose another.
 error-not-repeatable = That message can't be sent again.
 
 # Anthropic

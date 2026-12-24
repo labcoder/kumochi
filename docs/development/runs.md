@@ -558,7 +558,9 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   so a later sign-in never answers it: `SignInNeeded` for `ChatGPT`, and `ModelUnavailable` with
   Open Settings for another kind, since a notice's Sign in starts `ChatGPT`'s. Before the
   binding, a change to a kind takes that kind out of the arrival, and the run fails once no kind
-  is left. The local kind's arrival tag stays, since only the first build's choice says whether
+  is left and no local server was saved as it arrived. A turn also records that saved server, ready
+  or not: a local choice [waits for its check](engines.md#the-local-servers-check) instead of
+  failing. The local kind's arrival tag stays, since only the first build's choice says whether
   the run was local: a local choice whose server is gone or replaced fails `LocalMoved`, and a
   run pinned elsewhere is never told it was local. After the binding, only a change to the
   route's own kind matters. A catalog-only change keeps
@@ -649,8 +651,8 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 
 ### Falling back
 
-A message in Kumo's chat whose cloud model never got it, or turned it down before answering, goes on
-under the local server instead of failing (`coordinator/fallback.rs`). It keeps its run, so the
+A message whose cloud model never got it, or turned it down before answering, goes on under the local
+server instead of failing (`coordinator/fallback.rs`), in Kumo's chat or a task. It keeps its run, so the
 person sees one message, one line saying why, and one answer. Two facts decide: the run's error and
 what is proven about delivery. `fallback::why` holds the whole table; a key it doesn't list never
 falls back.
@@ -661,7 +663,7 @@ falls back.
 | `ModelUnavailable` | only when the kind's models were never listed, for the reason they weren't (`set_unread`, which the runtime reports with each availability). A model that's gone is the person's to replace |
 | Anything else: a wrong request, a missing data-retention setting, a lost connection, a cut or partial answer | never |
 
-All of this must hold too: the run is in Kumo's chat and hasn't moved before; it has no answer
+All of this must hold too: the run hasn't moved before; it has no answer
 text, tool call or drawing; its picture, if it has one, is a hold's own screenshot; and the local
 server that was ready when the message arrived is the same one, and ready now. Otherwise the run ends
 as it does with no local model. With `LOCAL_CHAT` off no turn records a local server, so nothing moves.
@@ -708,6 +710,9 @@ sequenceDiagram
   screenshot, and its message moves at its first build as a typed one does.
 - **The shell hears who answers.** Once the move is stored, `MovedToLocal` names the model the run
   moved to, whatever the local server serves by then, and the peek says so until the run ends.
+- **A task moves as Kumo's chat does.** Its turn is the local server's from then on, so Kumo's cloud
+  requests leave it out, and a task whose first turn moved is hidden whole
+  ([store.md](store.md#who-a-run-is-for)). `EventsChanged` names the run's own conversation.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.

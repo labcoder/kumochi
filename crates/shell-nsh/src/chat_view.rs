@@ -47,6 +47,8 @@ pub(crate) use answer::{LINK_SCHEMES, plain};
 pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
 pub(crate) use row::under_newest;
+#[path = "chat_view/lightbox.rs"]
+mod lightbox;
 #[path = "chat_view/pictures.rs"]
 mod pictures;
 #[path = "chat_view/reading.rs"]
@@ -1126,7 +1128,8 @@ pub(crate) fn content(
         ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
-        }));
+        }))
+        .child(lightbox::lightbox(list));
     let footer = dynamic(move || {
         recovery.get().map(|shown| {
             scroll()

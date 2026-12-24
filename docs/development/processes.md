@@ -75,7 +75,8 @@ the user guide's quitting-and-recovery page. NativeShell offers the tray's Retry
 Credential Manager." once its dock is placed. A link that stops before settings placed the dock (the usual case, since
 77 only comes at start) first places the dock where it goes by default, and quits only if that placement is refused or
 late. While the link is failed, store-full or busy, the dock arms only Retry and Quit: the shortcut, a hold, the peek,
-the tray icon and the tray's Open and window items start nothing and show the failure's line again. Off macOS every ParentBound start exits 69 at the
+the tray icon and the tray's Open and window items start nothing and show the failure's line again. The keys hear
+the shortcut last read from settings, so a shell that never read any hears none ([input.md](input.md)). Off macOS every ParentBound start exits 69 at the
 support check, and so does a Gate or Release Mac build. A Dev build with no pair exits 76 and touches nothing; with a pair it
 goes through the parent, custody (a normal start can reopen a private root; the drawing replay must create one), the item's
 entitlement, the handshake, the commit claim, the legacy preflight (75 when a name may be there)

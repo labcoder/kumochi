@@ -165,6 +165,19 @@ fn a_read_that_hangs_holds_one_thread() {
 }
 
 #[test]
+fn the_voice_fits_only_a_card_big_enough_to_load_it() {
+    const NEED: u64 = (2 << 30) + (256 << 20);
+    for (memory, fit) in [
+        (Memory::Graphics(NEED), true),
+        (Memory::Graphics(NEED - 1), false),
+        (Memory::Unknown, false),
+        (Memory::Unified(64 << 30), false),
+    ] {
+        assert_eq!(fits(memory), fit, "{memory:?}");
+    }
+}
+
+#[test]
 fn pressure_refusals_are_not_automatic_retries() {
     for error in [
         GpuVoiceError::NoRoom { free: 1, total: 2 },
