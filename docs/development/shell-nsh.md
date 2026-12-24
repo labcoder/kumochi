@@ -2739,10 +2739,10 @@ answer), or with `TYPED_SCREEN` off.
   Once Restore brought them back it says only that a picture wasn't kept, if one was lost.
   Of a message the brain turned down (`TurnRefused`, or a run that
   failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
-  sent. Try again." when it gave none. Of a typed message a lost brain never answered for, back in a box left
-  alone, it says "Delivery unknown; check history."; words waiting behind Restore (`Composer::held_for`) and a
+  sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
   card's reply say it after "Not sent. Your message is kept.". The chat shows no answer for such a
-  run. "Press Send again to send it to …" takes its place
+  run. Of a typed message a lost brain never answered for, back in a box left alone, it says "Delivery
+  unknown; check history.", as the line beside Restore does. "Press Send again to send it to …" takes its place
   for good (custody ends `given_back` with the line), since it answers a press and says what to do
   next. Otherwise, while offline, a line above the conversation
   explains why Send can't be pressed. Both are polite live regions; editing clears a refusal, and
