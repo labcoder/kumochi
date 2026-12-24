@@ -247,6 +247,15 @@ impl Loop {
 }
 
 impl super::Run {
+    /// Whether a call failed or its drawing was stopped.
+    fn refused(&self, open: &Open) -> bool {
+        matches!(open.output, Some(ToolOutput::Error(_)))
+            || (open.name == ToolName::Draw
+                && self
+                    .ledger
+                    .stopped(&self.model_caller(open.call.clone()).key()))
+    }
+
     /// The admitted build's model call: on the key route its identity carries the logical round,
     /// so an id a later round reuses is a new call; every other route keeps one identity per run.
     pub(super) fn model_caller(&self, call: CallId) -> Caller {
@@ -385,25 +394,26 @@ impl Coordinator {
         if calling && round >= rounds && !closes {
             return self.fail(run, Failure::Budget, effects);
         }
-        current.draw_failed |= current
+        let failed = current
             .tools
             .open
             .iter()
             .any(|open| open.name == ToolName::Draw && !open.clean_draw(&current.draw_calls));
+        current.draw_failed |= failed;
+        let calls = &current.tools.open;
+        let after_error = calls.iter().any(|open| current.refused(open));
+        // A call that had nothing new to draw isn't clean, but nothing refused it.
+        let refused_draw = calls
+            .iter()
+            .any(|open| open.name == ToolName::Draw && current.refused(open));
+        current.refused_draws += u32::from(refused_draw && compact_build.is_some());
         current.finishing = !calling;
         let mut items = std::mem::take(&mut current.tools.items);
         items.sort_by_key(|(index, _)| *index);
         let mut key_calls = std::mem::take(&mut current.tools.key_calls);
         key_calls.sort_by_key(|(index, _)| *index);
         current.tools.item_bytes = 0;
-        let after_error = facts::of(connection.kind).repair_notes
-            && current.tools.open.iter().any(|open| {
-                matches!(open.output, Some(ToolOutput::Error(_)))
-                    || (open.name == ToolName::Draw
-                        && current
-                            .ledger
-                            .stopped(&current.model_caller(open.call.clone()).key()))
-            });
+        let after_error = facts::of(connection.kind).repair_notes && after_error;
         let mut calls = current.take_round_calls();
         let recipient = current.picture_recipient.as_ref();
         let picture_model = recipient.map(|to| to.model.clone());
