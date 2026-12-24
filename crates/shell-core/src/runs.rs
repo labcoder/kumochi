@@ -618,8 +618,8 @@ impl Runs {
         self.choice.asked(self.revision, self.thread())
     }
 
-    /// `EventsChanged`: a turn may have tied `thread` to its local model for good, so its choice is
-    /// read again while it's the target; the last answer shows until then.
+    /// `EventsChanged`: a turn may have set `thread` to the local default it followed, so its choice
+    /// is read again while it's the target; the last answer shows until then.
     pub fn events_changed(&mut self, thread: ThreadId) {
         self.choice.sync(self.revision, self.thread());
         self.choice.changed(thread);

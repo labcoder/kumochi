@@ -1,8 +1,8 @@
 //! What was said to a model on this computer, in the requests a cloud model is really sent.
 
 use kumochi_protocol::message::{
-    ConnectionKind, DeliveryProof, Effort, EventId, HistoryFailure, HistoryFailureCause,
-    LocalModelId, ModelChoice, ModelSlug, RepeatHow, ScreenRecipient,
+    ChoiceRead, ConnectionKind, DeliveryProof, Effort, EventId, HistoryFailure,
+    HistoryFailureCause, LocalModelId, ModelChoice, ModelSlug, RepeatHow, ScreenRecipient,
 };
 
 use super::*;
@@ -359,15 +359,19 @@ async fn a_summary_is_never_asked_for_with_local_words_in_it() {
     assert!(sent[2].contains("Synthetic summary."), "{}", sent[2]);
 }
 
-/// A failed local turn that Kumo's chat offers to send again, and a turn typed into a task of
-/// unknown origin, send a cloud model nothing; the turn after them carries neither.
+/// A failed local turn that Kumo's chat offers to send again sends a cloud model nothing. A task that
+/// was a local model's, or that holds words the store can't place, goes on with a cloud one, which is
+/// sent the new turn and nothing from before it, title and drawings included. Kumo's own next turn
+/// carries none of it either.
 #[tokio::test]
-async fn a_repeat_or_an_unknown_task_sends_a_cloud_model_nothing() {
+async fn a_repeat_or_a_task_moved_to_a_cloud_model_sends_it_nothing_local() {
     let scratch = Scratch::new("local-words-repeat");
     let last = seeded_history(&scratch);
     let event = {
         let mut store = Store::open(&scratch.db()).expect("store");
         store.recover().expect("recover");
+        let moved = store.set_model(LOCAL_TASK, None).expect("set");
+        assert!(matches!(moved, ChoiceRead::Found { .. }), "{moved:?}");
         local_turn(&mut store, MAIN, None, RunId(last + 1));
         let failed = RunEnd::Failed(crate::store::Failure::Connection(HistoryFailure {
             cause: HistoryFailureCause::AnthropicCredit,
@@ -391,11 +395,13 @@ async fn a_repeat_or_an_unknown_task_sends_a_cloud_model_nothing() {
         responses: [
             http("application/json", &catalog.to_string()),
             answers("Done."),
+            answers("Done."),
+            answers("Done."),
         ]
         .into(),
         ..Script::default()
     })));
-    let mut brain = replay_brain(&scratch, store, peer.clone(), 1);
+    let mut brain = replay_brain(&scratch, store, peer.clone(), 3);
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let typed = |turn, thread| DataToBrain::TextSubmit {
@@ -418,8 +424,9 @@ async fn a_repeat_or_an_unknown_task_sends_a_cloud_model_nothing() {
         while !matches!(shell.data().await, DataToShell::Models { .. }) {}
         for (message, ends) in [
             (repeat, Phase::Failed),
-            (typed(2, UNKNOWN_TASK), Phase::Failed),
-            (typed(3, MAIN), Phase::Done),
+            (typed(2, UNKNOWN_TASK), Phase::Done),
+            (typed(3, LOCAL_TASK), Phase::Done),
+            (typed(4, MAIN), Phase::Done),
         ] {
             let frame = frame::encode(&message, Pipe::Data).expect("encodes");
             shell.data_out.write_all(&frame).await.expect("submitted");
@@ -438,7 +445,8 @@ async fn a_repeat_or_an_unknown_task_sends_a_cloud_model_nothing() {
             [
                 (RunId(last + 2), false),
                 (RunId(last + 3), true),
-                (RunId(last + 4), true)
+                (RunId(last + 4), true),
+                (RunId(last + 5), true)
             ],
             "every turn's word, once"
         );
@@ -453,8 +461,8 @@ async fn a_repeat_or_an_unknown_task_sends_a_cloud_model_nothing() {
     brain.close().await;
     let sent = posted(&peer);
     keeps_quiet(&sent);
-    assert_eq!(sent.len(), 1, "only the typed turn is sent");
-    assert!(sent[0].contains("cloudbefore ask"), "{}", sent[0]);
+    assert_eq!(sent.len(), 3, "only the typed turns are sent");
+    assert!(sent[2].contains("cloudbefore ask"), "{}", sent[2]);
 }
 
 fn posted(peer: &tls::Scripted) -> Vec<String> {
@@ -486,7 +494,9 @@ struct Waiting {
 
 /// A turn sent to the model on this computer waits to be stored behind the outcome of the run it
 /// follows, and the chat's own model or the default moves to a cloud one meanwhile. It's still
-/// answered here, and no cloud request ever holds its words or the title made from them.
+/// answered here, and no cloud request ever holds its words or the title made from them. Only the
+/// person's change to the task's own model outlives it. Mutation: write that change before the
+/// turn's first request is built.
 #[tokio::test]
 async fn a_switch_never_overtakes_a_turn_already_sent_to_a_local_model() {
     use Switch::{Default, Nothing, Task};
@@ -710,12 +720,12 @@ async fn switched_while_waiting(turn: Waiting) {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .expect("the turn");
-    let tied = (thread != Some(MAIN)).then(|| "local_chat".to_owned());
-    assert_eq!(
-        kept,
-        (false, true, tied),
-        "{name}: only a task is tied to it"
-    );
+    let saved = match (thread, switch) {
+        (Some(MAIN), _) => None,
+        (_, Switch::Task) => Some("anthropic_key".to_owned()),
+        _ => Some("local_chat".to_owned()),
+    };
+    assert_eq!(kept, (false, true, saved), "{name}");
 }
 
 /// The brain takes a switch to a cloud model before words the shell had already sent to the model

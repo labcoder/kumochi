@@ -796,9 +796,6 @@ pub(crate) enum BuildError {
     /// The local server's context size isn't known yet.
     #[error("the local server's context size isn't known yet")]
     Unsized,
-    /// The thread isn't a task whose own saved route is local, so no local request is built.
-    #[error("the thread isn't a local task")]
-    Unbound,
     /// The local task holds more than plain turns and answers.
     #[error("the local task holds more than plain text")]
     LocalContent,

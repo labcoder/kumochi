@@ -254,10 +254,10 @@ fn each_committed_choice_leaves_its_line_in_its_own_chat_and_a_refusal_none() {
     store
         .conn_for_tests()
         .execute(
-            "INSERT INTO runs (thread, state, started_ms) VALUES (?1, 'done', 1)",
-            [local.0.cast_signed()],
+            "UPDATE threads SET model_choice_rev = ?2 WHERE id = ?1",
+            [local.0.cast_signed(), i64::MAX],
         )
-        .expect("a turn that wasn't the cloud's");
+        .expect("a revision that can't advance");
     assert_eq!(
         store.set_model(local, Some(&pinned)).expect("refused"),
         ChoiceRead::Failed

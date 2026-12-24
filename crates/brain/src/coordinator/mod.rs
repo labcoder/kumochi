@@ -387,8 +387,8 @@ pub enum Input {
         /// The conversation it landed in.
         thread: ThreadId,
     },
-    /// A committed turn tied this task to its local model, so its choice can't change again.
-    TaskTied {
+    /// A committed turn set this task to the local default it followed.
+    TaskSet {
         /// The task.
         thread: ThreadId,
     },
@@ -1669,7 +1669,7 @@ impl Coordinator {
                 thread,
                 result,
             } => self.model_set(session, request, thread, result, &mut effects),
-            Input::LineNoted { thread } | Input::TaskTied { thread } => {
+            Input::LineNoted { thread } | Input::TaskSet { thread } => {
                 effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
             }
             Input::ReadModel { request, thread } => self.read_model(request, thread, &mut effects),
@@ -2428,17 +2428,24 @@ impl Coordinator {
     }
 
     /// Whether a change of `thread`'s model waits: for a turn held back from the store, or for one
-    /// the user sent on to a cloud model by name to take that model.
+    /// whose first request isn't built yet and takes the model its turn was stored for. That one is
+    /// waited for when the user sent it on to a cloud model by name, or when a local server was ready
+    /// as it arrived, since the change may then cross between the two.
     fn turn_waits(&self, thread: ThreadId) -> bool {
-        (self.current.live())
-            .is_some_and(|run| run.thread == thread && run.sent_on.is_some() && run.route.is_none())
-            || self
-                .ending
-                .iter()
-                .chain(self.current.owned())
-                .any(|run| run.thread == thread && run.begin.is_some())
+        (self.current.live()).is_some_and(|run| {
+            run.thread == thread
+                && run.route.is_none()
+                && (run.sent_on.is_some() || run.arrived.local().is_some())
+        }) || self
+            .ending
+            .iter()
+            .chain(self.current.owned())
+            .any(|run| run.thread == thread && run.begin.is_some())
             || self.current.repeat().is_some_and(|repeat| {
-                repeat.thread == thread && (repeat.begin.is_some() || repeat.sent_on.is_some())
+                repeat.thread == thread
+                    && (repeat.begin.is_some()
+                        || repeat.sent_on.is_some()
+                        || repeat.local.is_some())
             })
     }
 

@@ -432,8 +432,8 @@ pub enum SavedChoice {
     /// Saved, but this build can't run it: an effort it doesn't know or a malformed record. Runs
     /// refuse it; a Set or Clear replaces it.
     Unavailable,
-    /// This model on this computer, for good: the task holds turns that weren't for a cloud model,
-    /// so the brain refuses every write to it.
+    /// This model on this computer, which can't be changed. No brain sends it now that a task may
+    /// change its model after a local turn; it keeps its place on the wire.
     Kept(ModelChoice),
 }
 

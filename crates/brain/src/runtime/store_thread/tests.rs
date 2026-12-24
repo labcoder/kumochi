@@ -384,15 +384,15 @@ async fn a_repeat_is_stored_once_and_then_refused() {
     thread.close().await.expect("closed");
 }
 
-/// A failed cloud turn tried again on a local model ties its task to that model as a first turn
-/// does, and says so before the repeat is answered.
+/// A failed cloud turn tried again while its task follows a local default sets the task to that model,
+/// as a typed turn does, and says so before the repeat is answered.
 #[tokio::test]
-async fn a_repeat_on_a_local_model_ties_its_task() {
+async fn a_repeat_under_a_local_default_sets_its_task_to_it() {
     use kumochi_protocol::message::{
         DeliveryProof, HistoryFailure, HistoryFailureCause, LocalModelId, RepeatHow,
     };
 
-    let scratch = Scratch::new("repeat-ties");
+    let scratch = Scratch::new("repeat-default");
     let server = crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:1");
     let model = LocalModelId::new("local-model").expect("id");
     let mut store = Store::open(&scratch.db()).expect("store");
@@ -410,14 +410,11 @@ async fn a_repeat_on_a_local_model_ties_its_task() {
         .pages()
         .events_page(ThreadId(2), None, 1)
         .expect("page");
-    let slug = crate::connections::local::named(server, &model).slug;
-    store
-        .conn_for_tests()
-        .execute(
-            "UPDATE threads SET model = ?1, effort = 'low', connection = 'local_chat' WHERE id = 2",
-            [slug.as_str()],
-        )
-        .expect("a local choice");
+    let default = kumochi_protocol::message::ModelChoice {
+        model: crate::connections::local::named(server, &model).slug,
+        effort: kumochi_protocol::message::Effort::Low,
+        connection: kumochi_protocol::message::ConnectionKind::LocalChat,
+    };
     let (acks, mut replies) = mpsc::unbounded_channel();
     let custody = crate::test_support::custody(&store);
     let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
@@ -425,7 +422,7 @@ async fn a_repeat_on_a_local_model_ties_its_task() {
         thread: ThreadId(2),
         run: RunId(2),
         repeats: (events[0].id, RepeatHow::TryAgain),
-        local_default: crate::config::DefaultIntent::Other(None),
+        local_default: crate::config::DefaultIntent::Local(default),
         audience: crate::coordinator::Audience::Any,
         local: Ok(crate::coordinator::LocalArrival {
             tag: 7,
@@ -437,7 +434,7 @@ async fn a_repeat_on_a_local_model_ties_its_task() {
         replaced: None,
     }));
     for expected in [
-        Input::TaskTied {
+        Input::TaskSet {
             thread: ThreadId(2),
         },
         Input::TurnStored { run: RunId(2) },
@@ -2799,20 +2796,20 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
     assert_eq!(screen(&store, 2).as_deref(), Some("granted_screen"));
 }
 
-/// A local task's turn is stored only bound to the server it arrived under: the first stamps a
-/// fresh task, the same server continues it, and so does a screen taken for that server while it
-/// takes pictures; another server, no ready server or any other screen keeps nothing. Only the first
-/// says the task is tied, once that's committed.
+/// A local task's turn is stored only for the server its choice names: a screen goes with it when it
+/// was taken for that server while it takes pictures; another server, no ready server or any other
+/// screen keeps nothing.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "one table of turns, then what each kept in every table"
 )]
-async fn a_local_turn_is_stored_only_bound_to_its_server() {
+async fn a_local_turn_is_stored_only_for_the_server_its_task_is_set_to() {
     use kumochi_protocol::message::{ErrorKey, HeldScreen, ScreenClass};
 
     let scratch = Scratch::new("local-turn-bound");
     let server = crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:1");
+    let other = crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:2");
     let model = kumochi_protocol::message::LocalModelId::new("local-model").expect("id");
     let store = Store::open(&scratch.db()).expect("store");
     store
@@ -2840,7 +2837,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         local: local.map_or(Err(ErrorKey::LocalNotAnswering.into()), |(tag, screen)| {
             Ok(crate::coordinator::LocalArrival {
                 tag,
-                endpoint: server,
+                endpoint: if tag == 7 { server } else { other },
                 model: model.clone(),
                 screen,
                 served: Some(crate::coordinator::Served::plain(model.as_str())),
@@ -2862,9 +2859,9 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
             None,
         ),
         (
-            turn(RunId(3), "refusedmoved", Some((9, false)), None),
+            turn(RunId(3), "refusedother", Some((9, false)), None),
             RunId(3),
-            Some(ErrorKey::LocalMoved.into()),
+            Some(ErrorKey::LocalModelGone.into()),
         ),
         (
             turn(RunId(4), "refuseddown", None, None),
@@ -2913,12 +2910,6 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         ),
     ] {
         assert!(thread.send(op));
-        if run == RunId(1) {
-            let tied = Input::TaskTied {
-                thread: ThreadId(2),
-            };
-            assert_eq!(reply(&mut replies).await, tied);
-        }
         let expected = match refused {
             None => Input::TurnStored { run },
             Some(reason) => Input::TurnRefused { run, reason },
@@ -2930,7 +2921,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
     for (marker, threads) in [
         ("storedfirst", vec![ThreadId(2)]),
         ("storedagain", vec![ThreadId(2)]),
-        ("refusedmoved", Vec::new()),
+        ("refusedother", Vec::new()),
         ("refuseddown", Vec::new()),
         ("refusedscreen", Vec::new()),
         ("storedscreen", vec![ThreadId(2)]),
