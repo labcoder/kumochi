@@ -2647,6 +2647,75 @@ fn a_task_lost_before_it_was_saved_opens_as_new_with_its_words() {
     }
 }
 
+/// A new task saved just before its pair closed is saved, though its receipt is read behind the
+/// close: its words come home nowhere, and the tab stays on it if its name was read before. With no
+/// receipt they wait in New once. Mutations: hear a receipt only on an open pair; make New the task
+/// a closed pair names.
+#[test]
+fn a_new_tasks_receipt_queued_behind_the_pairs_close_keeps_it_made() {
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::custody::Why;
+    use kumochi_shell_core::link::Session;
+    for (named, kept) in [(true, true), (false, true), (true, false), (false, false)] {
+        let case = format!("named {named}, kept {kept}");
+        let (mut shell, visit, sent, _) = openable();
+        let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+        typed_in_box(&mut shell, "plan the trip");
+        shell.chat_settle(Instant::now());
+        assert_eq!(typed(&sent).len(), 1, "{case}");
+        let drafted = shell.box_slot_for_tests().map(|(slot, _)| slot);
+        let name = |shell: &mut Shell| {
+            let _ = shell.apply(LinkEvent::RunState {
+                generation: 1,
+                run: RunId(9),
+                thread: ThreadId(9),
+                phase: Phase::Thinking,
+                error: None,
+                origin: Some(RunOrigin::Typed { turn: 1 }),
+            });
+            shell.chat_settle(Instant::now());
+        };
+        if named {
+            name(&mut shell);
+        }
+        shell.session.as_ref().expect("pair 1 is up").close();
+        let _ = shell.native(NativeEvent::Tick, Instant::now());
+        shell.chat_settle(Instant::now());
+        if !named {
+            name(&mut shell);
+        }
+        if kept {
+            let _ = shell.apply(LinkEvent::TurnKept {
+                generation: 1,
+                run: RunId(9),
+                kept: true,
+            });
+            shell.chat_settle(Instant::now());
+        }
+        let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        shell.chat_settle(Instant::now());
+        let slot = shell.box_slot_for_tests().map(|(slot, _)| slot);
+        let made = SlotKey::Task(ThreadId(9));
+        let shown = if named && kept { Some(made) } else { drafted };
+        assert_eq!(slot, shown, "{case}");
+        let held = |slot| shell.chat.custody(|custody| custody.held(slot));
+        let waits = (!kept).then_some(Why::DeliveryUnknown);
+        assert_eq!(held(slot.expect("a box shows")), waits, "{case}");
+        assert_eq!(held(made).filter(|_| slot != Some(made)), None, "{case}");
+        let next = Session::detached(2, Incarnation(2));
+        let _ = shell.apply(LinkEvent::Connected(next));
+        let _ = shell.apply(settings_at(2, DockPosition::Center));
+        shell.chat_settle(Instant::now());
+        let after = if named && kept {
+            Target::Task(ThreadId(9))
+        } else {
+            Target::Kumo
+        };
+        assert_eq!(target(&shell), after, "{case}: with the next brain");
+        assert_eq!(typed(&sent), [], "{case}: nothing is sent by itself");
+    }
+}
+
 /// The same for a spoken new task left for Chat before the loss: Tasks opens New, and its box has
 /// the words once. Mutation: keep the tab on the lost task.
 #[test]

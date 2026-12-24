@@ -2382,6 +2382,90 @@ fn a_wake_between_the_pairs_end_and_its_loss_keeps_the_held_words() {
     }
 }
 
+/// What the brain said of the sent turn before it was lost, still queued as its pair closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Queued {
+    Kept,
+    Unkept,
+    Refused,
+    /// Another pair's receipt for a run of the same number.
+    Stale,
+    Nothing,
+}
+
+/// A pair closes before the link says it is lost, with the brain's last frames still queued. A
+/// receipt among them settles its own turn, whether its run was named before the close or behind it:
+/// a kept turn stays in the chat, one turned down comes home as not sent, and one with no receipt of
+/// its own comes home once at the loss. Nothing is sent. Mutation: hear a receipt only on an open
+/// pair.
+#[test]
+fn a_receipt_queued_behind_the_pairs_close_settles_its_own_turn() {
+    for (named, queued) in [
+        (true, Queued::Kept),
+        (false, Queued::Kept),
+        (true, Queued::Unkept),
+        (false, Queued::Unkept),
+        (false, Queued::Refused),
+        (true, Queued::Stale),
+        (true, Queued::Nothing),
+        (false, Queued::Nothing),
+    ] {
+        let case = format!("named {named}, {queued:?}");
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let _ = chat.sent(field, "hello");
+        assert_eq!(texts(&chat.turns()), [(1, "hello")], "{case}");
+        let name = || typed_state(5, 1, Phase::Thinking);
+        if named {
+            let _ = chat.shell.apply(name());
+        }
+        chat.shell.session.as_ref().expect("pair 1 is up").close();
+        let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+        assert_eq!(written(&chat.box_told()), [""; 0], "{case}: no loss yet");
+        if !named && queued != Queued::Refused {
+            let _ = chat.shell.apply(name());
+        }
+        match queued {
+            Queued::Kept => settled(&mut chat, true),
+            Queued::Unkept => settled(&mut chat, false),
+            Queued::Refused => refused(&mut chat, 1, 1),
+            Queued::Stale => {
+                let _ = chat.shell.apply(LinkEvent::TurnKept {
+                    generation: 2,
+                    run: RunId(5),
+                    kept: true,
+                });
+            }
+            Queued::Nothing => {}
+        }
+        let mut told = chat.box_told();
+        let turned_down = matches!(queued, Queued::Unkept | Queued::Refused);
+        let early: &[&str] = if turned_down { &["hello"] } else { &[] };
+        assert_eq!(written(&told), early, "{case}: at the receipt");
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        told.extend(chat.box_told());
+        let home: &[&str] = if queued == Queued::Kept {
+            &[]
+        } else {
+            &["hello"]
+        };
+        assert_eq!(written(&told), home, "{case}: at the loss");
+        for told in &told {
+            if let BoxTold::Write(write) = told {
+                chat.apply(write);
+            }
+        }
+        if turned_down {
+            let says = chat.shell.box_says_for_tests();
+            assert_eq!(says, (Some(Text::TurnNotSent.into()), None), "{case}");
+        }
+        let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+        let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+        assert_eq!(written(&chat.box_told()), [""; 0], "{case}: only once");
+        assert_eq!(texts(&chat.turns()), [], "{case}: nothing sent by itself");
+    }
+}
+
 /// Once the brain says it stored the held turn, a loss gives nothing back and says nothing was
 /// lost. Mutation: drop the `HoldStored` route.
 #[test]
