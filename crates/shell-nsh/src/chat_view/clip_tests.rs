@@ -12,7 +12,7 @@ use nsh_core::element::Environment;
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::{AccessibilityRole, EventKind, EventPayload, PayloadValue, Points, Size};
 
-use super::super::pictures::tests::{MAIN, Mounted, bring, hear, lines, low, past};
+use super::super::pictures::tests::{MAIN, Mounted, a_row_comes, bring, hear, lines, low, past};
 use super::*;
 
 /// What the bug report says, and its file's full path on this system.
@@ -88,6 +88,12 @@ fn paused(m: &Mounted) -> Vec<bool> {
 }
 
 fn happens(m: &mut Mounted, kind: EventKind, numbers: &[(&'static str, f64)]) {
+    tell(m, kind, numbers);
+    m.settle();
+}
+
+/// The same, with what follows left to the next turns.
+fn tell(m: &mut Mounted, kind: EventKind, numbers: &[(&'static str, f64)]) {
     let id = *m.videos.keys().next().expect("a video");
     let numbers = numbers.iter();
     let payload = EventPayload::Map(
@@ -96,7 +102,6 @@ fn happens(m: &mut Mounted, kind: EventKind, numbers: &[(&'static str, f64)]) {
             .collect(),
     );
     assert!(m.core.component_event(id, kind, &payload));
-    m.settle();
 }
 
 fn loaded(m: &mut Mounted) {
@@ -254,9 +259,27 @@ fn a_pressed_video_keeps_its_controls_in_view() {
         past(m, pause)
     };
     assert!(controls(&m) < 0.0, "{}", controls(&m));
-    let square = [("duration", 65.0), ("width", 640.0), ("height", 640.0)];
-    happens(&mut m, EventKind::Load, &square);
+    happens(&mut m, EventKind::Load, &SQUARE);
     assert!(controls(&m) < 0.0, "{}", controls(&m));
+}
+
+const SQUARE: [(&str, f64); 3] = [("duration", 65.0), ("width", 640.0), ("height", 640.0)];
+
+/// The picture's shape comes after its player, and the reader can have moved on by then. Mutation:
+/// take the shape for a new press.
+#[test]
+fn a_reader_who_moves_on_is_left_there_when_the_videos_shape_comes() {
+    let moves: [fn(&mut Mounted); 3] = [|m| m.notch(1.0), |m| m.key("ArrowUp"), a_row_comes];
+    for (n, moves) in moves.into_iter().enumerate() {
+        let (mut m, asked) = card_low();
+        play(&mut m, &asked);
+        moves(&mut m);
+        m.settle();
+        let left = m.offsets.clone();
+        happens(&mut m, EventKind::Load, &SQUARE);
+        assert_eq!(m.offsets, left, "move {n}");
+        assert_eq!(m.videos.len(), 1, "it still plays");
+    }
 }
 
 /// Mutation: keep only the button in view.
@@ -273,7 +296,7 @@ fn a_pressed_video_that_cannot_play_says_so_in_view() {
     assert!(past(&m, says) < 0.0, "{}", past(&m, says));
 }
 
-/// Mutation: leave the focus where the seek bar was.
+/// Mutations: leave the focus where the seek bar was; wait a frame to hand it on.
 #[test]
 fn a_video_that_ends_under_the_seek_bar_hands_the_focus_to_play() {
     let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
@@ -290,6 +313,22 @@ fn a_video_that_ends_under_the_seek_bar_hands_the_focus_to_play() {
     m.focused.clear();
     happens(&mut m, EventKind::End, &[]);
     assert!(m.focused.is_empty(), "it takes no focus from elsewhere");
+
+    play(&mut m, &asked);
+    loaded(&mut m);
+    let bar = m.named(AccessibilityRole::Adjustable, "Position in the video");
+    let (bar, other) = (
+        bar.expect("the seek bar"),
+        m.button("Pause").expect("Pause"),
+    );
+    m.core.set_states(bar, FOCUSED);
+    m.settle();
+    m.focused.clear();
+    tell(&mut m, EventKind::End, &[]);
+    m.core.set_states(bar, 0);
+    m.core.set_states(other, FOCUSED);
+    m.settle();
+    assert!(m.focused.is_empty(), "it takes no focus from what took it");
 }
 
 /// A video at the top of a list long enough to scroll it away.
@@ -375,6 +414,20 @@ fn leaving_the_thread_ends_the_video_for_good() {
     assert!(m.videos.is_empty());
     m.look();
     assert!(m.videos.is_empty());
+}
+
+/// Mutation: keep the visit a message was sent in.
+#[test]
+fn sending_a_message_stops_the_video() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    play(&mut m, &asked);
+    m.tell(|conversation, _| {
+        conversation.chat.with(|chat| chat.fixture_sent(MAIN));
+        conversation.changed();
+    });
+    assert!(m.videos.is_empty() && m.button("Play video").is_some());
+    m.look();
+    assert!(m.videos.is_empty() && asked.try_recv().is_err());
 }
 
 #[test]

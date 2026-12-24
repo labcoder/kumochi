@@ -15,7 +15,7 @@ use kumochi_shell_core::svg_check::{CheckedSvg, check};
 use kumochi_shell_core::svg_draw::{
     Cancel, DrawError, Fit, MAX_PIXELS, Picture, SvgWorker, TIME, draw_in_worker, worker_exe,
 };
-use kumochi_shell_core::threads::chat::{Mapping, RowKey};
+use kumochi_shell_core::threads::chat::RowKey;
 use nsh_core::element::{ImageSrc, Memo, Owner, Signal, Stored, signal, spawn, stored};
 
 use super::answer::diagram::Kind;
@@ -140,8 +140,6 @@ struct Card {
 
 /// A diagram's place: its answer, and how many of the answer's come before it.
 pub(super) type Place = (RowKey, usize);
-/// A diagram whose button was pressed, and the rows it was in.
-pub(super) type Pressed = (Place, Mapping);
 
 struct Store {
     draw: Option<Draw>,

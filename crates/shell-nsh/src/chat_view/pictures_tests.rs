@@ -126,7 +126,7 @@ pub(in super::super) struct Mounted {
     pub(in super::super) seeks: Vec<f64>,
     fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
-    offsets: HashMap<NodeId, f32>,
+    pub(in super::super) offsets: HashMap<NodeId, f32>,
     /// Each time a view was told whether the focus can be on it.
     focusable: Vec<(NodeId, bool)>,
     /// The views the shell moved the focus to.
@@ -451,7 +451,7 @@ impl Mounted {
         }
     }
 
-    fn key(&mut self, name: &'static str) {
+    pub(in super::super) fn key(&mut self, name: &'static str) {
         let mut key = KeyEvent::default();
         key.key = name.into();
         let key = EventPayload::Key(key);
@@ -461,7 +461,7 @@ impl Mounted {
     }
 
     /// One notch of the wheel over the list, down or up, which it hears before anything moves.
-    fn notch(&mut self, down: f32) {
+    pub(in super::super) fn notch(&mut self, down: f32) {
         let at = point(Points(10.0), Points(10.0));
         let by = WheelDelta::Lines(point(0.0, down));
         let notch = EventPayload::Wheel(WheelEvent::new(at, at, by, Modifiers::default()));
@@ -1594,7 +1594,7 @@ fn page_of(from: u64, at: u64, diagram: &str) -> Vec<PageEvent> {
 }
 
 /// An answer starts in the model, and the list isn't told yet.
-fn a_row_comes(m: &mut Mounted) {
+pub(in super::super) fn a_row_comes(m: &mut Mounted) {
     m.shell.chat.fixture_update(|_, runs| {
         let run = RunId(7);
         runs.apply_state(run, MAIN, Phase::Answering, None);

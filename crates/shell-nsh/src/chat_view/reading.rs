@@ -10,13 +10,22 @@ use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 
 use crate::ui::control::RING_REACH;
 
-use super::pictures::{Place, Pressed};
+use super::pictures::Place;
 use super::{
     Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
 };
 
 /// The engine moves a list no nearer to a clamp than half a point, so an edge is in view from there.
 const CLAMP: f32 = 0.5;
+
+/// A press on a card's button, with the card's place and the rows it was in.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Press {
+    /// Its card has yet to take the height it gives it.
+    Waits((Place, Mapping)),
+    /// The list has shown its card's buttons, and nothing has moved it since.
+    Shown((Place, Mapping)),
+}
 
 fn keeps_local_inset(key: RowKey) -> bool {
     matches!(
@@ -614,13 +623,13 @@ impl List {
         });
     }
 
-    /// Notes a press that changes the height of the diagram's `card` at `place`, in the row `key`.
+    /// Notes a press that changes the height of the `card` at `place`, in the row `key`.
     /// One that shrinks to more than a list's height above the list is taken off screen before it
     /// has a layout. Its row is then scrolled to, and [`Self::keep_in_view`] does the rest.
     pub(super) fn pressed(self, place: Place, key: RowKey, card: ElementRef) {
         let page = self.conversation.page;
         let rows = page.with_untracked(|p| p.mapping);
-        self.press(Some((place, rows)));
+        self.press(Some(Press::Waits((place, rows))));
         let noted = self.serial.get();
         let (card, list) = (card.measure(), self.element.measure());
         spawn(async move {
@@ -639,26 +648,39 @@ impl List {
                 self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Older), move |list| {
                     list.scroll_to_index(index, percentage(0.0), px(0.0), false);
                 });
-                self.press(Some((place, rows)));
+                self.press(Some(Press::Waits((place, rows))));
             }
         });
     }
 
     /// Drops what an earlier press still had to scroll, at once: a page key measures first, and a
     /// notch at the clamp moves nothing.
-    fn press(self, on: Option<Pressed>) {
+    fn press(self, on: Option<Press>) {
         self.serial.with(|s| *s = (s.0, s.1.wrapping_add(1), on));
+    }
+
+    /// Lets the press [`Self::keep_in_view`] showed stand for the next height of its card too, as
+    /// when a video's own shape comes after its player. One dropped since stays dropped.
+    pub(super) fn pressed_still(self, place: Place) {
+        if let (.., Some(Press::Shown(pressed))) = self.serial.get()
+            && pressed.0 == place
+        {
+            self.press(Some(Press::Waits(pressed)));
+        }
     }
 
     /// Scrolls just far enough to show `buttons` and a focus ring around them, once the card at
     /// `place` has the height its press gave it. Another press, a move by the reader or new rows
     /// drop that, and a list following its end keeps what is above it in place already.
     pub(super) fn keep_in_view(self, place: Place, buttons: ElementRef) {
-        let (serial, count, pressed) = self.serial.get();
-        let Some((_, rows)) = pressed.filter(|(pressed, _)| *pressed == place) else {
+        let (serial, count, Some(Press::Waits(pressed))) = self.serial.get() else {
             return;
         };
-        self.serial.with(|s| s.2 = None);
+        if pressed.0 != place {
+            return;
+        }
+        let (rows, shown) = (pressed.1, Some(Press::Shown(pressed)));
+        self.serial.with(|s| s.2 = shown);
         let position = self.element.measure_scroll_position();
         let (buttons, list) = (buttons.measure(), self.element.measure());
         spawn(async move {
@@ -667,7 +689,7 @@ impl List {
                 return;
             };
             let same =
-                self.serial.get() == (serial, count, None) && self.current_mapping() == Some(rows);
+                self.serial.get() == (serial, count, shown) && self.current_mapping() == Some(rows);
             if !same || !self.active.get_untracked() || self.following_newest() {
                 return;
             }
@@ -683,6 +705,7 @@ impl List {
                 self.keyboard_scroll(ScrollIntent::for_motion(distance), move |list| {
                     list.scroll_to_index(at.index, percentage(0.0), -at.offset - distance, false);
                 });
+                self.serial.with(|s| s.2 = shown);
             }
         });
     }

@@ -82,6 +82,8 @@ file's full path and an `.mp4` name, such as `C:\Clips\bug.mp4` on Windows or
 it. Kumochi doesn't look at the file until you press Play, and Kumo gets only your words, never the
 video. A video never starts by itself, and only one plays at a time. It stops when you scroll it out
 of sight, send a message, open another chat or close the panel, and pauses when you hold to talk.
+On Windows the file counts as in use while its video is open, even paused, so you can't replace or
+delete it until the video stops.
 Kumochi doesn't play files on network drives, through links or shortcuts to other folders, or kept
 only online. Those, and a file that is missing or can't be played, leave the card with a line saying
 why. Some videos play on one computer and not another: HEVC, for example, doesn't play on every

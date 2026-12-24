@@ -25,7 +25,7 @@ use super::answer::picture::{LOOK, Screen, Spot};
 use super::row::caption;
 use crate::platform::shell::chat::Stretch;
 use crate::ui::button::{Kind, compact};
-use crate::ui::focus::keep_focus;
+use crate::ui::focus::hand_on_focus;
 use crate::ui::text::body;
 
 /// The card's width, and the tallest a picture shows.
@@ -218,7 +218,15 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                         controls.set(None);
                     }
                 });
-                picture(clips, made, file, move || !runs.get(), pressed)
+                picture(
+                    clips,
+                    made,
+                    file,
+                    move || !runs.get(),
+                    move || {
+                        list.pressed_still(at);
+                    },
+                )
             })
         }))
         .child(
@@ -248,7 +256,7 @@ fn buttons(
     position: String,
 ) -> View {
     let bar = element_ref();
-    keep_focus(bar, move || controls.get().is_some(), move || play.focus());
+    hand_on_focus(bar, move || controls.with(|_| ()), play);
     view()
         .flex_row()
         .items_center()
@@ -286,8 +294,11 @@ fn picture(
                 return;
             }
             controls.length.set(f64::from(info.duration));
-            resizes();
-            shape.set(ratio(width, height));
+            let own = ratio(width, height);
+            if (own - shape.get_untracked()).abs() > f32::EPSILON {
+                resizes();
+                shape.set(own);
+            }
         })
         .on_progress(move |at: &VideoProgress| {
             controls.time.set(f64::from(at.current_time));

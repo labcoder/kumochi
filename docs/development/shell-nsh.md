@@ -4468,8 +4468,10 @@ flowchart LR
 - **They stay in view.** A press on Play makes the card taller, and again if the picture's own shape is
   taller than the 16:9 it opens with, or adds a line saying why nothing plays. The list scrolls just
   far enough to show what is under the picture, as it does for a diagram's pressed button
-  (`List::pressed`, `List::keep_in_view`). Where the end of the video takes the seek bar away, the
-  focus in it goes to Play (`ui::focus::keep_focus`).
+  (`List::pressed`, `List::keep_in_view`). The picture's shape comes later, so the same press stands
+  for it only while nothing has moved the list since (`List::pressed_still`). Where the end of the
+  video takes the seek bar away, the focus in it goes to Play, unless another control took it first
+  (`ui::focus::hand_on_focus`).
 
 ### The risk
 
