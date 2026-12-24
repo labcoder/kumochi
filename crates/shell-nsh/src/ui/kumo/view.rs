@@ -318,9 +318,18 @@ fn mounted(
         LateFrame::KeepPlain,
         || {},
     );
-    let lines = computed(move || match preset {
-        Some(_) => PeekCopy::preset(mood.get()),
-        None => copy.get(),
+    // Words that come as the peek is asked to close wait until it's asked to open again.
+    let kept = RefCell::new(None);
+    let lines = computed(move || {
+        if preset.is_some() {
+            return PeekCopy::preset(mood.get());
+        }
+        let next = copy.get();
+        if next.closing {
+            return kept.borrow().clone().unwrap_or(next);
+        }
+        kept.replace(Some(next.clone()));
+        next
     });
     let cloud = view()
         .absolute()
