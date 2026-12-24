@@ -157,7 +157,7 @@ fn fixture_list(
                 manage_usage: computed(|| true),
                 pick_model: computed(move || picks.get()),
             },
-            || false,
+            crate::platform::typing_view::Room::fixture(),
         ),
     );
     view().size_full().flex_col().child(history).child(recovery)

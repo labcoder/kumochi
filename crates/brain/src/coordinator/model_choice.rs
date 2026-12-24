@@ -114,6 +114,12 @@ impl Coordinator {
         }
     }
 
+    /// Whether a change of `thread`'s model still waits for an earlier turn.
+    pub(super) fn model_waits(&self, thread: ThreadId) -> bool {
+        (self.model_choices.behind_turns.iter())
+            .any(|set| matches!(set, StoreOp::SetModel { thread: of, .. } if *of == thread))
+    }
+
     /// Writes the choices whose thread's turn went to the store.
     fn release_model_sets(&mut self, effects: &mut Vec<Effect>) {
         for set in std::mem::take(&mut self.model_choices.behind_turns) {

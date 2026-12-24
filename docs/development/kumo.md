@@ -305,9 +305,10 @@ sequenceDiagram
   keeps his seat; the host's watch tells as it is shown again, and he is put there. shortcut: macOS
   tests a press by whole points (seen on 26.5), so on a display of two pixels to a point up to one
   pixel along his outline can go to him or to the app.
-- **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc or a lost
-  press gives it back where the host is by then, unless that window is gone or the dock is open. A
-  release that lands nowhere ends it, and he goes home.
+- **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc, a lost
+  press and a click (`PullInput::Clicked`, a press that never went past a tap) each give it back
+  where the host is by then, unless that window is gone or the dock is open. Any other release that
+  lands nowhere ends it, and he goes home.
 - **The end.** The host closing or being minimized, a title bar too small for him, and the dock
   opening its peek or its panel each end the seat (`Perched(None)`). He flies home from where he
   is, above every window again.

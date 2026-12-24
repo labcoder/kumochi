@@ -1,6 +1,6 @@
 //! A settled conversation mounted with a drawing the test answers by hand.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,8 @@ use kumochi_shell_core::svg_draw::Refusal;
 use kumochi_shell_core::threads::chat::Reading;
 use kumochi_shell_core::threads::{HistoryEdge, Threads};
 use nsh_core::element::{
-    Component, IntoElement, JsEvent, NoEvent, Root, Scope, computed, effect, element_ref,
+    Component, Element, ElementRef, IntoElement, JsEvent, NoEvent, ParentElement, Root, Scope,
+    Styled, computed, effect, element_ref, view,
 };
 use nsh_core::geometry::{Points, Size, point};
 use nsh_core::platform::Appearance;
@@ -30,10 +31,11 @@ use nsh_core::{
 };
 
 use super::super::clip::Open;
-use super::super::{Conversation, LIST_TOP, Moves, content};
+use super::super::{Conversation, LIST_TOP, Moves, content, under_newest};
 use super::*;
 use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
+use crate::platform::typing_view::Room;
 use crate::ui::control::RING_REACH;
 
 #[cfg(windows)]
@@ -70,6 +72,9 @@ type Sent = Rc<RefCell<Vec<Input>>>;
 
 thread_local! {
     static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
+    /// Mounts the conversation at its least height's rules, with Latest over its end.
+    static SHORT: Cell<bool> = const { Cell::new(false) };
+    static PAGE: Cell<Option<ElementRef>> = const { Cell::new(None) };
 }
 
 impl Component for App {
@@ -87,7 +92,9 @@ impl Component for App {
         });
         let visit = signal(None);
         effect(move || visit.set(Some(Visit::new(Host::Panel(1)))));
-        content(
+        let page = element_ref();
+        PAGE.set(Some(page));
+        let rows = content(
             conversation,
             element_ref(),
             move || active.get(),
@@ -99,10 +106,15 @@ impl Component for App {
                     manage_usage: computed(|| true),
                     pick_model: computed(|| true),
                 },
-                || false,
+                if SHORT.take() {
+                    Room::fixture_short()
+                } else {
+                    Room::fixture()
+                },
             ),
         )
-        .0
+        .0;
+        view().size_full().flex_col().element_ref(&page).child(rows)
     }
 }
 
@@ -462,6 +474,25 @@ impl Mounted {
         let id = self.button(button).expect("the button shows");
         let press = EventPayload::Press(PressEvent::default());
         assert!(self.core.component_event(id, EventKind::Press, &press));
+    }
+
+    /// A click on the middle of `node`, which whatever lies over it takes first.
+    fn click(&mut self, node: NodeId) {
+        let on = self.core.measure(node).expect("it is laid out");
+        let half = |length: Points| Points(length.0 / 2.0);
+        let press = PressEvent {
+            page_position: point(
+                on.page.x + half(on.frame.size.width),
+                on.page.y + half(on.frame.size.height),
+            ),
+            ..PressEvent::default()
+        };
+        self.tell(move |_, _| {
+            let page = PAGE.get().expect("the mounted page");
+            spawn(async move {
+                page.press_at(press).await;
+            });
+        });
     }
 
     /// The scroll view of the one picture made larger, which is that picture to a screen reader.
@@ -1321,6 +1352,30 @@ fn a_pressed_button_stays_in_view_when_its_card_changes_height() {
     m.press("Larger");
     assert!(below(&m, "Smaller") <= -RING_REACH);
     assert_eq!(m.offsets, still, "nothing moves for a button in view");
+}
+
+/// Mutations: leave the strip out from under Latest; keep a pressed button in view behind it.
+#[test]
+fn a_diagrams_button_behind_latest_takes_no_press_until_it_is_scrolled_clear() {
+    SHORT.set(true);
+    let (mut m, _) = drawn_low("Show code");
+    let strip = m.ask(|_| under_newest().0);
+    let latest = m.button("Latest ↓").expect("Latest shows");
+    let slot = m.parents[&latest];
+    let mut others = m
+        .parents
+        .iter()
+        .filter(|&(id, at)| *at == slot && *id != latest);
+    let (&cover, _) = others.next().expect("the strip under Latest");
+    assert!(!m.props[&cover].focus_stop(true), "Tab passes it by");
+    m.click(m.button("Show code").expect("it is mounted"));
+    assert!(m.button("Show code").is_some(), "behind the strip");
+
+    let at = m.offsets[&m.list()];
+    m.scroll_to(at + strip);
+    m.click(m.button("Show code").expect("it is in view"));
+    assert!(m.button("Show code").is_none(), "clear of the strip");
+    assert!((below(&m, "Show picture") + strip + RING_REACH).abs() < 0.5);
 }
 
 #[test]
