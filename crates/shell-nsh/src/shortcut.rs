@@ -453,6 +453,7 @@ fn pad_view(
         })
         .child(
             // One element, always here, so a screen reader hears a change to either as one line.
+            // The texts it draws are hidden from it: a change to one would be announced too.
             view()
                 .accessible(true)
                 .label(move || model.get().description())
@@ -468,11 +469,12 @@ fn pad_view(
                         .line_height(|| px(length(Size::LeadingDisplay, 34.0)))
                         // Stops growing before the rest of the text, as the section's title does.
                         .max_font_size_multiplier(1.75)
+                        .accessibility_elements_hidden(true)
                     },
                 ))
                 .child(when(
                     move || model.get().chord().is_none(),
-                    move || text(move || model.get().status()),
+                    move || text(move || model.get().status()).accessibility_elements_hidden(true),
                 )),
         )
         .child(when(
@@ -1373,7 +1375,8 @@ pub(super) mod tests {
     }
 
     /// Keys known at last, then a practiced press, are changes to the line already there: a new
-    /// line isn't announced. Mutations: mount the line with its keys; leave out the status.
+    /// line isn't announced. The texts drawn in it are hidden, so no change is announced twice.
+    /// Mutations: mount the line with its keys; leave out the status; read either text too.
     #[test]
     fn the_keys_and_their_status_are_one_line_that_stays() {
         let shown = |saved, feedback| Section {
@@ -1386,9 +1389,31 @@ pub(super) mod tests {
         let start = shown(ShortcutView::Unverified, None);
         let (mut core, mut items) = mount(start);
         let line = live_line(&items);
-        assert_eq!(label(&items, line), start.description());
+        let says = |core: &Core<ApproxTextEngine>, items: &[MountItem], section: Section| {
+            assert_eq!(label(items, line), section.description());
+            assert!(core.measure(line).expect("still there").frame.size.height > px(0.0));
+            let drawn: Vec<_> = items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Insert { parent, child, .. } if *parent == line => Some(*child),
+                    _ => None,
+                })
+                .filter(|child| core.measure(*child).is_some())
+                .collect();
+            assert_eq!(drawn.len(), 1);
+            let hidden = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == drawn[0] => {
+                    Some(props.accessibility.hidden)
+                }
+                _ => None,
+            });
+            assert_eq!(hidden, Some(true), "{}", section.description());
+        };
+        says(&core, &items, start);
+        let custom = ShortcutView::Custom(ShortcutChord::new(1, Some(6)).expect("allowed"));
         for next in [
             shown(ShortcutView::Default, None),
+            shown(custom, None),
             shown(
                 ShortcutView::Default,
                 Some(Feedback::Practiced(Practiced::DoubleTap)),
@@ -1398,8 +1423,7 @@ pub(super) mod tests {
             post.try_send(next).expect("room for one");
             core.run_component_tasks();
             items.extend(core.commit().expect("a change").items);
-            assert_eq!(label(&items, line), next.description());
-            assert!(core.measure(line).expect("still there").frame.size.height > px(0.0));
+            says(&core, &items, next);
         }
     }
 
