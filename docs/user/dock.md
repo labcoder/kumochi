@@ -48,7 +48,8 @@ when his window is closed or minimized, or hidden on a Mac. While another window
 covered too.
 
 He is never in the screenshots Kumochi sends to your model. If you hold to talk while he sits on a
-window and let go before he is back at the dock, your words go without a screenshot.
+window and let go before he is back at the dock, your words go [without a
+screenshot](voice.md#showing-your-screen), and Kumochi says so.
 
 While he sits on an app, a double tap of the [shortcut](shortcut.md) starts a
 [task linked to that app](tasks.md#a-task-linked-to-an-app).
