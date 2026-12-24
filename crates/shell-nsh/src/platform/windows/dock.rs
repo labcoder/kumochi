@@ -1204,7 +1204,8 @@ pub(super) mod tests {
         with_peek(|window, _, _| {
             while told.try_recv().is_ok() {}
             let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
-            drag_message(proxy, WM_LBUTTONDOWN, 202);
+            // The corridor beside Kumo, who takes the presses on him.
+            drag_message(proxy, WM_LBUTTONDOWN, 182);
             assert!(pointer::native::TIMER.get().is_some(), "capture began");
             drag_message(proxy, WM_MOUSEMOVE, 209);
             check(window, proxy, &told);
@@ -1496,7 +1497,7 @@ pub(super) mod tests {
                 LPARAM(x | (y << 16)),
             )
         };
-        send(WM_LBUTTONDOWN, 202, 40); // the corridor
+        send(WM_LBUTTONDOWN, 182, 40); // the corridor beside Kumo
         let timer = pointer::native::TIMER
             .get()
             .expect("mouse press armed its timer");
@@ -1612,19 +1613,19 @@ pub(super) mod tests {
         };
         for reading in [None, Some(false)] {
             SAMPLE.set(reading);
-            send(WM_LBUTTONDOWN, 1, 202, 40);
+            send(WM_LBUTTONDOWN, 1, 182, 40);
             assert_eq!(TIMER.get(), None, "ineligible press never starts a drag");
-            send(WM_LBUTTONUP, 0, 202, 40);
+            send(WM_LBUTTONUP, 0, 182, 40);
             assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
             assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
         }
         let press = |y| {
             SAMPLE.set(Some(true));
-            send(WM_LBUTTONDOWN, 1, 202, y);
+            send(WM_LBUTTONDOWN, 1, 182, y);
             SAMPLE.set(Some(false));
         };
         press(40);
-        queue_up(202, 40);
+        queue_up(182, 40);
         tick();
         dispatch_up();
         assert!(

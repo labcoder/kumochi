@@ -924,7 +924,6 @@ pub(super) mod tests {
     use super::*;
     use crate::platform::shell::pointer::QUEUED_CHECKS;
     use crate::platform::windows::keys::tests::plain_id;
-    use crate::ui::kumo::pull_body;
 
     pub(in crate::platform::windows::dock) fn uncaptured(pointer: &Pointer) {
         assert_eq!(native::owner(), HWND::default());
@@ -945,15 +944,13 @@ pub(super) mod tests {
     }
 
     pub(in crate::platform::windows::dock) fn open_proxy() -> (super::super::DockUi, DockGeometry) {
-        let mut g = DockGeometry::new(
+        let g = DockGeometry::new(
             Position::TopCenter,
             [0, 0, 800, 600],
             1.0,
             Some(Visibility::Open),
         )
         .expect("fits");
-        // The switch is off, so the fixture gives Kumo his body itself.
-        g.shapes = g.shapes.with_kumo_body(pull_body(g));
         let mut dock = super::super::DockUi::new(DOCK_SURFACE, [404, 188]).expect("hidden proxy");
         dock.upload(g).expect("hit mask");
         dock.pointer.set(Some(g));
