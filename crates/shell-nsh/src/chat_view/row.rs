@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, RepeatHow, RunId,
+    DeliveryProof, DraftId, ErrorKey, EventId, HeldScreen, HistoryFailureCause, RepeatHow, RunId,
     ShortcutChord, ThreadId,
 };
 use kumochi_shell_core::clip::ClipPath;
@@ -509,7 +509,7 @@ fn status_lines(
     let Row::Mine(mine) = row else {
         return content;
     };
-    if let Some(said) = mine.cause.and_then(cause) {
+    if let Some(said) = mine.cause.and_then(|failed| cause(strings, failed)) {
         content = content.child(cause_line(list, strings, said));
     }
     if mine.asked_below {
@@ -596,10 +596,12 @@ fn delivery_line(
 
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
 /// one does. Pick another model opens the box's own picker; the others lead to Settings ›
-/// Connections, where each sign-in and key is mended. A refusal has none: its reason went out on
+/// Connections, where each sign-in and key is mended. What is wrong with the model on this computer is
+/// said in the error's own words, beside Try again. Any other refusal has none: its reason went out on
 /// the live run state, and "Not sent" says the rest, as it does for a stopped or replaced one.
-fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
-    Some(match cause {
+fn cause(strings: &Strings, cause: HistoryFailureCause) -> Option<(String, Option<Text>)> {
+    let local = |key: ErrorKey| Some((strings.error(&key.into()), None));
+    let (says, fix) = match cause {
         HistoryFailureCause::ChatGptSignIn => (
             Text::ChatCauseChatGptSignedOut,
             Some(Text::AccountSignInAgain),
@@ -622,10 +624,17 @@ fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
             Some(Text::AccountSignInAgain),
         ),
         HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
+        HistoryFailureCause::LocalNotAnswering => return local(ErrorKey::LocalNotAnswering),
+        HistoryFailureCause::LocalModelGone => return local(ErrorKey::LocalModelGone),
+        HistoryFailureCause::LocalTooLong => return local(ErrorKey::LocalTooLong),
+        HistoryFailureCause::LocalRemote => return local(ErrorKey::LocalRemote),
+        HistoryFailureCause::LocalOllamaOld => return local(ErrorKey::LocalOllamaOld),
+        HistoryFailureCause::LocalMoved => return local(ErrorKey::LocalMoved),
         HistoryFailureCause::Refused
         | HistoryFailureCause::Replaced
         | HistoryFailureCause::Stopped => return None,
-    })
+    };
+    Some((strings.get(says), fix))
 }
 
 /// Kumo's note that the user's turn stopped a task, and while the task still waits on that stop,
@@ -772,10 +781,10 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
         )
 }
 
-fn cause_line(list: List, strings: &Strings, (says, fix): (Text, Option<Text>)) -> View {
+fn cause_line(list: List, strings: &Strings, (says, fix): (String, Option<Text>)) -> View {
     let visit = list.visit.get();
     sentence_row()
-        .child(sentence(strings.get(says)))
+        .child(sentence(says))
         .children(fix.map(|fix| {
             if fix == Text::ChatPickAnotherModel {
                 return list.pick_model(visit);

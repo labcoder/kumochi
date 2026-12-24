@@ -1533,6 +1533,8 @@ thread_local! {
     /// The dock as confirmed next, for a test that changes it.
     pub(super) static DOCK: RefCell<Option<async_channel::Receiver<DockGeometry>>> =
         const { RefCell::new(None) };
+    /// The words the card is given next, for a test that changes them.
+    static COPY: RefCell<Option<async_channel::Receiver<PeekCopy>>> = const { RefCell::new(None) };
 }
 
 /// The open peek at the top centre with a pull, whose further steps `PULL` hands over.
@@ -1558,6 +1560,14 @@ impl Component for Peek {
                 }
             });
         }
+        let copy = signal(PeekCopy::default());
+        if let Some(words) = COPY.take() {
+            spawn(async move {
+                while let Ok(next) = words.recv().await {
+                    copy.set(next);
+                }
+            });
+        }
         let reveal = Reveal::new(geometry, None);
         let quiet = signal(Told::only(Facts {
             voice: Voice::Off,
@@ -1568,7 +1578,7 @@ impl Component for Peek {
             geometry,
             None,
             reveal,
-            signal(PeekCopy::default()),
+            copy,
             signal(AppearanceSettings::default()),
             |_| {},
             (
@@ -1642,4 +1652,76 @@ fn a_view_mounted_during_a_pull_draws_it_and_sleeps_when_nothing_moves() {
     let (_, home) = run(90);
     assert!((home - 64.0).abs() < 1e-3, "home on the peek: {home}");
     assert_eq!(run(30).0, 0, "and asleep");
+}
+
+/// The words that take a card's place come as it's asked to close, a moment before it moves. They
+/// wait until it's asked to open again, halfway through closing too. Mutations: show them as they
+/// come; keep the old ones once it opens again.
+#[test]
+fn a_closing_card_keeps_the_words_it_had() {
+    use std::time::SystemTime;
+
+    use kumochi_shell_core::presence::geometry::peek::Visibility;
+    use nsh_core::element::Root;
+    use nsh_core::time::Clock;
+    use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
+
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let (_tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((KumoPull::default(), inputs)));
+    let (place, docks) = async_channel::unbounded();
+    DOCK.replace(Some(docks));
+    let (say, words) = async_channel::unbounded();
+    COPY.replace(Some(words));
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Peek>(|| ()));
+    let mut shown = |frames: u32| {
+        let mut texts = Vec::new();
+        for _ in 0..frames {
+            let at = clock.now() + Duration::from_nanos(16_666_667);
+            clock.advance_to(at);
+            if core.wants_frame() {
+                core.run_frame(at);
+            }
+            core.run_component_tasks();
+            for item in core.commit().into_iter().flat_map(|batch| batch.items) {
+                if let MountItem::Text { text, .. } = item
+                    && !text.text.is_empty()
+                {
+                    texts.push(text.text.clone());
+                }
+            }
+        }
+        texts
+    };
+    let words = |first: &str, closing| {
+        let copy = PeekCopy {
+            first: first.into(),
+            closing,
+            ..PeekCopy::default()
+        };
+        say.try_send(copy).expect("mounted");
+    };
+    let dock = |visibility| {
+        let geometry = DockGeometry {
+            visibility: Some(visibility),
+            ..open(Position::TopCenter, 1.0)
+        };
+        place.try_send(geometry).expect("mounted");
+    };
+    let _ = shown(30);
+    words("Yes, at six.", false);
+    assert_eq!(shown(1), ["Yes, at six."]);
+    words("Ready", true);
+    assert_eq!(shown(1), [""; 0], "before the card moves");
+    dock(Visibility::Rest);
+    assert_eq!(shown(4), [""; 0], "while it closes");
+    words("Listening", false);
+    dock(Visibility::Open);
+    assert_eq!(shown(30), ["Listening"], "it opens again");
+    words("Ready", true);
+    dock(Visibility::Rest);
+    assert_eq!(shown(30), [""; 0], "until it's gone");
 }

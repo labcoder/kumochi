@@ -150,9 +150,9 @@ fn told(reason: Option<UserError>) -> Vec<Effect> {
 }
 
 /// Run 10's end, refused before any grant could carry its turn.
-fn not_sent() -> RunEnd {
+fn not_sent(cause: HistoryFailureCause) -> RunEnd {
     RunEnd::Failed(Failure::Connection(HistoryFailure {
-        cause: HistoryFailureCause::Refused,
+        cause,
         delivery: DeliveryProof::NotSent,
     }))
 }
@@ -181,7 +181,7 @@ fn failed_as(reason: Option<UserError>, end: RunEnd) -> Vec<Effect> {
 
 /// Run 10 refused before any grant, telling the shell `reason`.
 fn failed(reason: Option<UserError>) -> Vec<Effect> {
-    failed_as(reason, not_sent())
+    failed_as(reason, not_sent(HistoryFailureCause::Refused))
 }
 
 fn started(effects: &[Effect]) -> bool {
@@ -331,7 +331,7 @@ fn a_sign_out_before_the_turn_is_stored_ends_the_run_and_a_new_account_never_ans
     );
     assert_eq!(core.handle(ready(8, &["m"])), Ok(Vec::new()));
     let mut stored = vec![kept(R)];
-    stored.extend(written(not_sent()));
+    stored.extend(written(not_sent(HistoryFailureCause::Refused)));
     assert_eq!(core.handle(Input::TurnStored { run: R }), Ok(stored));
 }
 
@@ -783,7 +783,10 @@ async fn discovery_release_admits_a_real_store_read_after_the_original_run_deadl
         if !release {
             assert!(effects.is_empty(), "Ready at the finding deadline is stale");
             let expired = core.handle(Input::Deadline { run: R }).unwrap();
-            assert_eq!(end_of(&expired, R), Some(not_sent()));
+            assert_eq!(
+                end_of(&expired, R),
+                Some(not_sent(HistoryFailureCause::Refused))
+            );
             continue;
         }
         let [
@@ -953,7 +956,7 @@ fn a_refused_key_ends_the_run_sending_on_it_with_the_rejected_key_notice() {
             ]
         } else {
             [
-                (told, rejected(not_sent())),
+                (told, rejected(not_sent(HistoryFailureCause::Refused))),
                 (gone(), Ok(Vec::new())),
                 (post, Err(super::Stale)),
             ]
@@ -1866,7 +1869,10 @@ fn a_replaced_local_server_ends_the_run_bound_to_the_old_one() {
     assert_eq!(core.local_tag(&request).map(|local| local.tag), Some(5));
     assert_eq!(
         core.handle(kind_ready(local, 9)),
-        Ok(failed(Some(local_moved())))
+        Ok(failed_as(
+            Some(local_moved()),
+            not_sent(HistoryFailureCause::LocalMoved)
+        ))
     );
     assert_eq!(core.local_tag(&request), None);
 }
@@ -1993,7 +1999,10 @@ fn a_local_choice_whose_server_retired_before_the_build_is_moved() {
     );
     assert_eq!(
         core.handle(built_on(local, "local-model")),
-        Ok(failed(Some(local_moved())))
+        Ok(failed_as(
+            Some(local_moved()),
+            not_sent(HistoryFailureCause::LocalMoved)
+        ))
     );
 }
 

@@ -1665,6 +1665,9 @@ opens still mounts then. Mounted inside the motion, Kumo on its first frame and 
 before the first frame. That frame is drawn about 30 ms after the pointer instead of 11 and shows
 the card where the second frame used to, and the opening settles when it did.
 
+Words that change as the peek is asked to close reach the card before it moves, so they say so
+(`PeekCopy::closing`). The card keeps the ones it had until it is asked to open again.
+
 Mounting isn't showing. The first line mounts only for a peek, never for a panel asked for from
 the bar, and an ask withdrawn before its first frame takes the mount back. The line is drawn, and
 exposed to a screen reader, only once the words show and the card's clip has passed its centre,
@@ -2069,7 +2072,9 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an Anthropic key
 refused or out of credit) or Pick another model (a model that needs data retention the key has
 off). The first two open Settings › Connections through the header's navigation; the last opens the
-box's own picker, as the plan card's does, in Kumo's chat and in a task.
+box's own picker, as the plan card's does, in Kumo's chat and in a task. What's wrong with the model
+on this computer is said in its error's own words with no move, such as "The model server on this
+computer isn't answering. Start it, then try again.", since Try again is on the line above.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
 add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
@@ -5421,6 +5426,11 @@ the row before it, so `Conversation::publish` corrects a held place when an olde
 space. While the page loads, the loading line can be shorter than
 the Older messages button it stands in for. The list can't scroll above its start, so the message
 sits higher by the difference until the page arrives.
+
+The list takes a scroll to a row by the row's number, and reads it after the same commit's row
+changes. A newer page can land in the frame that would put the reader back at their message, and
+evict rows above it: the number would then name a later message. So that scroll waits while the
+chat has rows the list hasn't been given, and the frame after they arrive puts the reader back.
 
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.

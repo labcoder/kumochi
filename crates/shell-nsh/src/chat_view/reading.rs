@@ -476,7 +476,7 @@ impl List {
         self.read_after(intent);
     }
 
-    fn current_mapping(self) -> Option<Mapping> {
+    pub(super) fn current_mapping(self) -> Option<Mapping> {
         let c = self.conversation;
         let life = c.page.with_untracked(|p| p.life)?;
         c.chat.with(|chat| {

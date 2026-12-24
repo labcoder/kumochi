@@ -12,11 +12,16 @@ use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::voice::reply::Written;
 
+use super::peek::Peek;
 use super::reply::Answered;
 use super::{KeysLoss, KeysRole, KeysState, LinkState, Offer, Session, Settings};
 use crate::words::with_catalog;
 
 #[derive(Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one card, each read by a different part of it"
+)]
 pub(crate) struct PeekCopy {
     pub first: String,
     /// Line one is a hold's reply, being written over two lines, and how much of it is.
@@ -32,6 +37,8 @@ pub(crate) struct PeekCopy {
     /// The second line is this button.
     pub action: Option<Action>,
     pub destructive: bool,
+    /// The peek isn't asked to be open: a card still closing keeps the words it had.
+    pub closing: bool,
 }
 
 /// The shortcut hint's words around its keycaps.
@@ -192,6 +199,7 @@ pub(super) struct Key<'a> {
     destructive: bool,
     /// A hold's warning: the working task it stops once sent, empty when unnamed.
     stops: Option<Cow<'a, str>>,
+    closing: bool,
 }
 
 impl Default for Key<'_> {
@@ -221,6 +229,7 @@ impl<'a> Key<'a> {
             action: None,
             destructive: mood == Mood::Failed,
             stops: None,
+            closing: false,
         }
     }
 
@@ -404,10 +413,22 @@ impl<'a> Key<'a> {
         }
     }
 
-    pub(super) fn changed(self, previous: &mut Key<'static>) -> Option<PeekCopy> {
+    /// Says whether these words come while `peek` isn't asked to be open.
+    pub(super) fn on(self, peek: Option<&Peek>) -> Self {
+        Self {
+            closing: peek.is_some_and(|peek| !peek.asks_open()),
+            ..self
+        }
+    }
+
+    pub(super) fn changed(mut self, previous: &mut Key<'static>) -> Option<PeekCopy> {
+        // Words that stay as the peek closes need no telling.
+        let closing = self.closing;
+        self.closing &= previous.closing;
         if self == *previous {
             return None;
         }
+        self.closing = closing;
         let copy = self.render();
         *previous = Key {
             reply: (self.reply).map(|(words, at)| (Cow::Owned(words.into_owned()), at)),
@@ -494,6 +515,7 @@ impl<'a> Key<'a> {
                 },
                 action: self.action,
                 destructive: self.destructive,
+                closing: self.closing,
             }
         })
     }

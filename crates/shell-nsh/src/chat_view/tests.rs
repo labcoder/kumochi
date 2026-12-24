@@ -3886,6 +3886,34 @@ fn a_steady_wheel_shows_every_message_as_older_pages_arrive() {
     }
 }
 
+/// A frame puts the reader back by the list's index, and a newer page landing in that frame evicts
+/// the rows above it.
+#[test]
+fn a_newer_page_in_the_frame_that_restores_the_reader_keeps_them_in_place() {
+    let mut m = Mounted::ending_at(4, 300);
+    evict_the_newest(&mut m);
+    m.scroll(m.end() - 120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(m.end());
+    apply_reader_inputs(&mut m);
+    let top = rows_in_view(&m)
+        .into_iter()
+        .min()
+        .expect("a message in view");
+    let words = format!("Row {top} with");
+    let before = seen_at(&m, &words);
+    m.changes.try_send(Change::Publish).expect("receiver");
+    list_frame(&mut m);
+    assert_kept(&m, &words, before);
+    m.chat.fixture_update(|threads, _| {
+        reply(threads, &newer_page(200), 201..=250, Some(250));
+    });
+    m.changes.try_send(Change::Publish).expect("receiver");
+    list_frame(&mut m);
+    assert_eq!(m.window(), (51, 250), "the newer page landed");
+    assert_kept(&m, &words, before);
+}
+
 const SWEEP_FIRST: u64 = 505;
 const SWEEP_LAST: u64 = 1004;
 
@@ -5610,6 +5638,41 @@ fn a_message_stopped_before_it_was_sent_reads_not_sent_and_tries_again() {
     let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", "Try again", MINE];
     expected.sort_unstable();
     assert_eq!(m.words(), expected);
+}
+
+/// A message the model on this computer never got says why in the error's own words, beside Try again,
+/// and keeps its own. Mutation: give one of these causes no line.
+#[test]
+fn a_message_the_local_model_never_got_says_why() {
+    use HistoryFailureCause as Cause;
+    use kumochi_protocol::message::ErrorKey;
+
+    for (cause, key) in [
+        (Cause::LocalNotAnswering, ErrorKey::LocalNotAnswering),
+        (Cause::LocalModelGone, ErrorKey::LocalModelGone),
+        (Cause::LocalTooLong, ErrorKey::LocalTooLong),
+        (Cause::LocalRemote, ErrorKey::LocalRemote),
+        (Cause::LocalOllamaOld, ErrorKey::LocalOllamaOld),
+        (Cause::LocalMoved, ErrorKey::LocalMoved),
+    ] {
+        let failed = PageEventKind::ConnectionFailed {
+            failure: HistoryFailure {
+                cause,
+                delivery: DeliveryProof::NotSent,
+            },
+            screen: None,
+        };
+        let says = crate::words::catalog().error(&key.into());
+        let m = stored(&[(failed, MINE)]);
+        let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", "Try again", MINE, &says];
+        expected.sort_unstable();
+        assert_eq!(m.words(), expected, "{cause:?}");
+        if cause == Cause::LocalNotAnswering {
+            let start_it =
+                "The model server on this computer isn’t answering. Start it, then try again.";
+            assert_eq!(says, start_it);
+        }
+    }
 }
 
 #[test]
