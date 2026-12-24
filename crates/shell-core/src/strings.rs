@@ -19,7 +19,7 @@ mod work;
 macro_rules! texts {
     ($($key:ident => $id:literal),* $(,)?) => {
         /// Every string the shell shows. A unit test checks each one is in the catalog.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Text {
             $($key),*
         }
@@ -486,6 +486,7 @@ texts! {
     LocalCheck => "settings-local-check",
     LocalRemove => "settings-local-remove",
     LocalRemote => "settings-local-remote",
+    LocalUnavailable => "settings-local-unavailable",
     LocalTextOnly => "settings-local-text-only",
     LocalMore => "settings-local-more",
     LocalFits => "settings-local-fits",
@@ -578,6 +579,7 @@ texts! {
     AboutParakeet => "about-parakeet",
     AboutPhonon => "about-phonon",
     AboutSupertonic => "about-supertonic",
+    AboutLfm3Audio => "about-lfm3-audio",
     AboutOpenFailed => "about-open-failed",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",

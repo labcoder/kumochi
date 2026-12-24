@@ -30,6 +30,7 @@ pub(crate) enum Document {
     Parakeet,
     Phonon,
     Supertonic,
+    Lfm3Audio,
 }
 
 impl Document {
@@ -39,6 +40,7 @@ impl Document {
         Self::Parakeet,
         Self::Phonon,
         Self::Supertonic,
+        Self::Lfm3Audio,
     ];
 
     /// The name the package gives it.
@@ -63,6 +65,7 @@ impl Document {
             Self::Parakeet => 2,
             Self::Phonon => 3,
             Self::Supertonic => 4,
+            Self::Lfm3Audio => 5,
         }
     }
 
@@ -73,6 +76,7 @@ impl Document {
             Self::Parakeet => Text::AboutParakeet,
             Self::Phonon => Text::AboutPhonon,
             Self::Supertonic => Text::AboutSupertonic,
+            Self::Lfm3Audio => Text::AboutLfm3Audio,
         }
     }
 }
@@ -228,5 +232,6 @@ mod tests {
         assert_eq!(Document::Parakeet.shipped(), "parakeet-license.txt");
         assert_eq!(Document::Phonon.shipped(), "phonon-license.txt");
         assert_eq!(Document::Supertonic.shipped(), "supertonic-license.txt");
+        assert_eq!(Document::Lfm3Audio.shipped(), "lfm3-audio-license.txt");
     }
 }

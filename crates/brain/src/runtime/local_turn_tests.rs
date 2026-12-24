@@ -216,6 +216,8 @@ struct Ollama {
     /// Takes the next load's connection, which then goes unanswered.
     loading: Mutex<Option<oneshot::Sender<TcpStream>>>,
     asked: Mutex<Vec<String>>,
+    /// Ends the server, whose port then refuses connections.
+    serving: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
 }
 
 /// Runs an [`Ollama`] whose model `m` is `entries`. It says in `/api/ps` that `m` is loaded with
@@ -230,9 +232,10 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
         loaded: Mutex::new(loaded),
         loading: Mutex::default(),
         asked: Mutex::default(),
+        serving: std::sync::OnceLock::new(),
     });
     let kept = Arc::clone(&server);
-    tokio::spawn(async move {
+    let serving = tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.expect("accept");
             let request = read_request(&mut stream).await;
@@ -281,6 +284,7 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 .expect("write");
         }
     });
+    server.serving.set(serving).expect("one server");
     server
 }
 
@@ -454,7 +458,8 @@ async fn a_turn_whose_model_is_still_loading_is_said_to_be_slow() {
         let turn = frame::encode(&turn, Pipe::Data).expect("encodes");
         shell.data_out.write_all(&turn).await.expect("sent");
         assert_eq!(shell.notice().await, (RunId(1), Phase::Thinking, None));
-        let load = loading.await.expect("the server is loading");
+        let load = timeout(PATIENCE, loading).await;
+        let load = load.expect("in time").expect("the server is loading");
         tokio::time::pause();
         let from = tokio::time::Instant::now();
         let slow = ControlToShell::LocalSlow { run: RunId(1) };
@@ -612,6 +617,36 @@ async fn older_turns_that_no_longer_fit_are_left_out_and_said_once() {
     brain.close().await;
 }
 
+/// What the store kept of why its only run ended.
+fn saved_reason(scratch: &Scratch) -> String {
+    let store = Store::open(&scratch.db()).expect("reopen");
+    let reason = store
+        .conn_for_tests()
+        .query_row("SELECT reason FROM runs", [], |row| row.get(0));
+    reason.expect("one run")
+}
+
+/// A message to a server that has stopped since it was checked is kept, and saved as never sent for
+/// that reason, so the chat can say to start the server. Mutation: save it as any other failure.
+#[tokio::test]
+async fn a_message_to_a_server_that_has_stopped_keeps_why() {
+    let scratch = Scratch::new("local-turn-stopped");
+    let (brain, server) = on_ollama(&scratch, 4_096).await;
+    let serving = server.serving.get().expect("serving");
+    serving.abort();
+    while !serving.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        Box::pin(refused(brain, Some(TASK))).await,
+        (Some(ErrorKey::LocalNotAnswering), false)
+    );
+    assert_eq!(
+        saved_reason(&scratch),
+        "connection/local_not_answering/not_sent"
+    );
+}
+
 /// A message too long for the model's context on its own is refused as that, and never sent.
 #[tokio::test]
 async fn a_message_longer_than_the_context_is_refused_unsent() {
@@ -621,6 +656,7 @@ async fn a_message_longer_than_the_context_is_refused_unsent() {
         Box::pin(refused_text(brain, Some(TASK), &"x".repeat(9_216))).await,
         (Some(ErrorKey::LocalTooLong), false)
     );
+    assert_eq!(saved_reason(&scratch), "connection/local_too_long/not_sent");
     assert_eq!(turns(&asked), Vec::<String>::new());
 }
 

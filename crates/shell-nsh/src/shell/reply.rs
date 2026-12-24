@@ -12,7 +12,7 @@ use kumochi_shell_core::presence::wanted::{Ending, Event as SurfaceEvent, PeekEv
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::owner;
-use kumochi_shell_core::voice::reply::{Outcome, Reply, Writing, Written};
+use kumochi_shell_core::voice::reply::{Outcome, Reply, Writing, Written, squeezed};
 
 use super::peek::Peek;
 use super::{Announcement, Next, Owed, Scenes, Shell};
@@ -163,9 +163,8 @@ impl Shell {
         if answer.told.is_none()
             && let Some(said) = match word {
                 Some(word) => Some(catalog().get(word)),
-                None => {
-                    (shown.filter(|_| complete && words.is_some())).map(|shown| plain(&shown.text))
-                }
+                None => (shown.filter(|_| complete && words.is_some()))
+                    .map(|shown| plain(&squeezed(&shown.text))),
             }
         {
             let live = answer.told.insert(Arc::new(()));

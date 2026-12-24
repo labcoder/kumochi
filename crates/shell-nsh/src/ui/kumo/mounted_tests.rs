@@ -178,6 +178,7 @@ impl Component for Peek {
             model: String::new(),
             action: Some(Action::Retry(7)),
             destructive: true,
+            closing: false,
         }));
         if preset.is_none() {
             spawn(async move {

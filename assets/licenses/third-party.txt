@@ -227,7 +227,7 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   including giving medical advice, impersonating someone without their consent, and spreading
   machine-made content without saying it is machine-made. Nothing offers this part yet.
 - **LFM3-Audio 2B** by Liquid AI (`Q4_K_M` weights and the `Q8_0` audio projector), licensed under
-  the LFM Open License v1.0, from
+  the LFM Open License v1.0 ([full text](assets/licenses/LFM-Open-License-1.0.txt)), from
   [LiquidAI/LFM3-Audio-2B-GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF). Section 5
   limits Commercial Use: it's licensed only while the user's Legal Entity stays under annual
   revenue of 10 million US dollars, and qualified non-profits are exempt for non-commercial or

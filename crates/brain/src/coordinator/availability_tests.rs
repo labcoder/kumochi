@@ -150,9 +150,9 @@ fn told(reason: Option<UserError>) -> Vec<Effect> {
 }
 
 /// Run 10's end, refused before any grant could carry its turn.
-fn not_sent() -> RunEnd {
+fn not_sent(cause: HistoryFailureCause) -> RunEnd {
     RunEnd::Failed(Failure::Connection(HistoryFailure {
-        cause: HistoryFailureCause::Refused,
+        cause,
         delivery: DeliveryProof::NotSent,
     }))
 }
@@ -181,7 +181,7 @@ fn failed_as(reason: Option<UserError>, end: RunEnd) -> Vec<Effect> {
 
 /// Run 10 refused before any grant, telling the shell `reason`.
 fn failed(reason: Option<UserError>) -> Vec<Effect> {
-    failed_as(reason, not_sent())
+    failed_as(reason, not_sent(HistoryFailureCause::Refused))
 }
 
 fn started(effects: &[Effect]) -> bool {
@@ -331,7 +331,7 @@ fn a_sign_out_before_the_turn_is_stored_ends_the_run_and_a_new_account_never_ans
     );
     assert_eq!(core.handle(ready(8, &["m"])), Ok(Vec::new()));
     let mut stored = vec![kept(R)];
-    stored.extend(written(not_sent()));
+    stored.extend(written(not_sent(HistoryFailureCause::Refused)));
     assert_eq!(core.handle(Input::TurnStored { run: R }), Ok(stored));
 }
 
@@ -783,7 +783,10 @@ async fn discovery_release_admits_a_real_store_read_after_the_original_run_deadl
         if !release {
             assert!(effects.is_empty(), "Ready at the finding deadline is stale");
             let expired = core.handle(Input::Deadline { run: R }).unwrap();
-            assert_eq!(end_of(&expired, R), Some(not_sent()));
+            assert_eq!(
+                end_of(&expired, R),
+                Some(not_sent(HistoryFailureCause::Refused))
+            );
             continue;
         }
         let [
@@ -953,7 +956,7 @@ fn a_refused_key_ends_the_run_sending_on_it_with_the_rejected_key_notice() {
             ]
         } else {
             [
-                (told, rejected(not_sent())),
+                (told, rejected(not_sent(HistoryFailureCause::Refused))),
                 (gone(), Ok(Vec::new())),
                 (post, Err(super::Stale)),
             ]
@@ -1462,61 +1465,65 @@ fn a_model_change_never_waits_for_a_local_model_to_load() {
 
 /// A held question never goes to the model its chat had before a change that was already waiting when
 /// it began: the hold is refused as busy until that change goes to the store, ahead of its read, and
-/// another chat's isn't. Mutations: admit it; refuse every chat's.
+/// another chat's isn't, whether the change names a model or goes back to the default. Mutations: admit
+/// it; refuse every chat's; count only a named model.
 #[test]
 fn a_hold_begun_behind_a_waiting_model_change_never_goes_to_the_old_model() {
     use kumochi_protocol::message::{GestureId, HoldFailure, ScreenRecipient, ThreadOp};
     use std::sync::{Arc, atomic::AtomicBool};
     let local = ConnectionKind::LocalChat;
-    let mut core = Coordinator::new(ThreadId(1), T, RunId(9), Vec::new());
-    core.handle(chatgpt_signed_out()).expect("current");
-    let here = kind_ready(local, 7);
-    note_local(&mut core, &here);
-    core.handle(here).expect("current");
-    core.handle(claude_ready(5)).expect("current");
-    core.handle(Input::LocalTurn {
-        turn: 1,
-        thread: Some(T),
-        working: None,
-        sent_on: Some(ScreenRecipient {
-            connection: CLAUDE,
-            slug: ModelSlug::new("haiku").expect("valid"),
-        }),
-        text: "hi".into(),
-    })
-    .expect("a turn");
-    core.handle(Input::TurnStored { run: R }).expect("current");
-    let Input::ContextBuilt(old) = built_on(CLAUDE, "haiku") else {
-        unreachable!("a build result");
+    let named = ModelChoice {
+        model: ModelSlug::new("haiku").expect("valid"),
+        effort: Effort::Low,
+        connection: local,
     };
-    let cloud = old.snapshot.expect("a snapshot");
-    let picked = core
-        .handle(Input::ThreadOp(ThreadOp::SetModel {
-            request: 1,
-            thread: T,
-            choice: Some(ModelChoice {
-                model: ModelSlug::new("haiku").expect("valid"),
-                effort: Effort::Low,
-                connection: local,
+    for choice in [Some(named), None] {
+        let mut core = Coordinator::new(ThreadId(1), T, RunId(9), Vec::new());
+        core.handle(chatgpt_signed_out()).expect("current");
+        let here = kind_ready(local, 7);
+        note_local(&mut core, &here);
+        core.handle(here).expect("current");
+        core.handle(claude_ready(5)).expect("current");
+        core.handle(Input::LocalTurn {
+            turn: 1,
+            thread: Some(T),
+            working: None,
+            sent_on: Some(ScreenRecipient {
+                connection: CLAUDE,
+                slug: ModelSlug::new("haiku").expect("valid"),
             }),
-        }))
-        .expect("a change");
-    assert_eq!(picked, Vec::new(), "it waits for the turn");
-    let hold = |core: &Coordinator, thread| {
-        let key = crate::coordinator::HoldKey {
-            epoch: 0,
-            gesture: GestureId(1),
+            text: "hi".into(),
+        })
+        .expect("a turn");
+        core.handle(Input::TurnStored { run: R }).expect("current");
+        let Input::ContextBuilt(old) = built_on(CLAUDE, "haiku") else {
+            unreachable!("a build result");
         };
-        let cancel = Arc::new(AtomicBool::new(false));
-        core.prepare_hold(key, Some(thread), 0, cloud.clone(), cancel)
-            .map(|op| matches!(op, StoreOp::ReadHold(_)))
-    };
-    assert_eq!(hold(&core, T), Err(HoldFailure::Busy));
-    assert_eq!(hold(&core, ThreadId(1)), Ok(true), "another chat");
-    let routed = core.handle(built_on(CLAUDE, "haiku")).expect("current");
-    let set = |effect: &Effect| matches!(effect, Effect::Store(StoreOp::SetModel { .. }));
-    assert!(routed.iter().any(set), "{routed:?}");
-    assert_eq!(hold(&core, T), Ok(true));
+        let cloud = old.snapshot.expect("a snapshot");
+        let picked = core
+            .handle(Input::ThreadOp(ThreadOp::SetModel {
+                request: 1,
+                thread: T,
+                choice,
+            }))
+            .expect("a change");
+        assert_eq!(picked, Vec::new(), "it waits for the turn");
+        let hold = |core: &Coordinator, thread| {
+            let key = crate::coordinator::HoldKey {
+                epoch: 0,
+                gesture: GestureId(1),
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            core.prepare_hold(key, Some(thread), 0, cloud.clone(), cancel)
+                .map(|op| matches!(op, StoreOp::ReadHold(_)))
+        };
+        assert_eq!(hold(&core, T), Err(HoldFailure::Busy));
+        assert_eq!(hold(&core, ThreadId(1)), Ok(true), "another chat");
+        let routed = core.handle(built_on(CLAUDE, "haiku")).expect("current");
+        let set = |effect: &Effect| matches!(effect, Effect::Store(StoreOp::SetModel { .. }));
+        assert!(routed.iter().any(set), "{routed:?}");
+        assert_eq!(hold(&core, T), Ok(true));
+    }
 }
 
 /// A repeat sent on by name behind a running turn goes to the store with that name, and its thread's
@@ -1999,7 +2006,10 @@ fn a_replaced_local_server_ends_the_run_bound_to_the_old_one() {
     assert_eq!(core.local_tag(&request).map(|local| local.tag), Some(5));
     assert_eq!(
         core.handle(kind_ready(local, 9)),
-        Ok(failed(Some(local_moved())))
+        Ok(failed_as(
+            Some(local_moved()),
+            not_sent(HistoryFailureCause::LocalMoved)
+        ))
     );
     assert_eq!(core.local_tag(&request), None);
 }
@@ -2126,7 +2136,10 @@ fn a_local_choice_whose_server_retired_before_the_build_is_moved() {
     );
     assert_eq!(
         core.handle(built_on(local, "local-model")),
-        Ok(failed(Some(local_moved())))
+        Ok(failed_as(
+            Some(local_moved()),
+            not_sent(HistoryFailureCause::LocalMoved)
+        ))
     );
 }
 
