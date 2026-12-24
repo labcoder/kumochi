@@ -23,6 +23,7 @@ use super::*;
 use crate::platform::backstop::Limit;
 use crate::platform::shortcut::names::{CTRL, DEFAULT, LEFT_CTRL, TALK};
 use crate::platform::shortcut::tests::escape_line;
+use crate::ui::kumo::pull_body;
 use crate::ui::theme::Backdrop;
 
 #[path = "shell/chat/compose_tests.rs"]
