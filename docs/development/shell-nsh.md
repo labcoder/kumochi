@@ -2338,8 +2338,11 @@ leaves a row alone doesn't rebuild its text view.
 The workspace uses the vendored `markdown` 1.0.0 reader for NativeShell, GPUI Kit and brain
 task snippets. Its `patch.diff` keeps adjacent list items separate after an unclosed fence,
 and uses the moved opening event when a stray Setext underline becomes part of another heading.
-Both fixes keep the parsed text instead of dropping it or changing the saved answer. Remove the
-pin when a release contains both fixes and the answer regressions pass against it.
+Both fixes keep the parsed text instead of dropping it or changing the saved answer. It also opens
+at most 32 quotes and list items in one another and reads the marks past them as text: Chat draws no
+deeper, and the reader's time grows with the square of the depth. A footnote it doesn't open is text
+too, not a link definition, which would hide its words. Remove the pin when a release contains both
+fixes and a nesting limit, and the answer regressions pass against it.
 
 ```mermaid
 flowchart LR
@@ -5241,9 +5244,13 @@ RichEdit can ignore a request to reveal the caret while Windows Settings has foc
 The field then limits the offset to where the last line meets the bottom of the box, because
 RichEdit itself accepts any offset up to the text's height. It does both again when the layout
 changes the box's size, which comes after the new text size.
+On Windows, Tab and Shift+Tab select the text of a one-line field they reach, as Windows' dialogs
+do. A field with several lines, such as the message box, keeps its caret and selection, so the next
+letter doesn't replace the draft.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
 switch, the typing position in a scrolled draft, a box filled to its last line after text or the
-box changes size, and the final metrics after a simulated composition.
+box changes size, the final metrics after a simulated composition, and the caret and selection
+after Tab leaves and returns.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`

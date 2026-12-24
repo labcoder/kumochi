@@ -444,6 +444,10 @@ impl<K: ChordKeys> Hold<K> {
             };
             self.send(NativeEvent::Keys { stamp, effect });
         }
+        if delivery.unheard && permit.is_some() {
+            let effect = KeyEffect::HoldUnheard;
+            self.send(NativeEvent::Keys { stamp, effect });
+        }
         // What a key-down read is that chord's alone: the next chord reads the pair afresh.
         if !pressed {
             self.entered.set(None);
@@ -1095,6 +1099,43 @@ pub(crate) mod tests {
         }
         assert_eq!(outcome(&heard), (vec![], vec![]));
         SUSPENDED.set(false);
+    }
+
+    /// A hold with no connection tells the pump so once, under its lease, and takes no Esc, gesture
+    /// or microphone; its double tap still opens. Mutations: tell nothing; tell it without the
+    /// lease; warm it.
+    #[test]
+    fn a_hold_with_no_connection_is_told_as_unheard_alone() {
+        for leased in [true, false] {
+            let at = Instant::now();
+            let (hold, heard) = following(LinkHandle::detached(), at);
+            if !leased {
+                CUSTOM.set(None);
+                SUSPENDED.set(true);
+            }
+            let keys = Fake { refuse: false };
+            let due = at + Duration::from_millis(300);
+            custom_chord(&hold, Edge::Down, at);
+            hold.hear(&keys, proof(due), EventTime::new(due));
+            assert!(!hold.talk_held());
+            custom_chord(&hold, Edge::Up, due);
+            for ms in [400, 500] {
+                let at = at + Duration::from_millis(ms);
+                custom_chord(&hold, Edge::Down, at);
+                custom_chord(&hold, Edge::Up, at);
+            }
+            let told: Vec<_> = told(&heard)
+                .into_iter()
+                .map(|told| match told {
+                    NativeEvent::Keys { effect, .. } => effect,
+                    other => panic!("only key effects: {other:?}"),
+                })
+                .collect();
+            let expected = [KeyEffect::HoldUnheard, KeyEffect::CheckedOpen(LEASE)];
+            assert_eq!(told, if leased { &expected[..] } else { &[] });
+            CUSTOM.set(None);
+            SUSPENDED.set(false);
+        }
     }
 
     /// The hold tells its keys once, at the first loss. Mutation: tell them at every loss.

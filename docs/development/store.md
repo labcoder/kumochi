@@ -384,9 +384,9 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   server ready hasn't read its model, the change waits for that (`Coordinator::turn_waits`), so the turn
   isn't read as another model's. It never waits for the server to load that model. A turn sent after the
   change is stored after it, so it goes to the new model. A picture already on its way when the change is
-  asked for goes to the model it was sent to, or to none: it's refused when the change is stored before its
-  model is read, or when its run's first build finds another model picked. While the change is unanswered
-  the shell sends no other picture.
+  asked for goes to the model it was sent to, or to none: its message is refused when the change is stored
+  before its model is read, and its run fails when the first build finds another model picked. While the
+  change is unanswered the shell sends no other picture.
 - **What Kumo's cloud requests are told of a task**, by search, `read_history`, the task list and
   quoted results, is worked out from its cloud runs alone (`CLOUD_EVENT`, `CLOUD_USE`): the hits and
   whether there are more, the events and where a range goes on, the last use and so the list's order,
@@ -403,7 +403,7 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
 - **A turn that fell back** ([runs.md](runs.md#falling-back)) was stored as the cloud's. `Store::fall_back`
   gives its active run the local server's tag and writes the `fell_back` line in one transaction, so no
   cloud request reads it from then on, whatever the cloud was already sent. It takes only a live
-  run in Kumo's chat that isn't a local server's yet, under a tag that names that same server, and
+  run in a live thread that isn't a local server's yet, under a tag that names that same server, and
   otherwise writes nothing. A `turns_left_out` line the turn was stored with goes when it's about turns
   this server does read. The turn's page kind on failure is `FailedLocal`, and since its words were
   typed for a cloud model, they may go to one again, when the user names it.

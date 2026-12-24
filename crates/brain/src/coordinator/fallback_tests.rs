@@ -275,13 +275,17 @@ fn overloaded() -> EngineFailure {
     refusal(529, RejectionOrigin::Whole)
 }
 
-/// What a move to model `m` for `why` does: it closes the cloud attempt, writes the move and tells
-/// the shell nothing.
+/// What a move in Kumo's chat to model `m` for `why` does: it closes the cloud attempt, writes the
+/// move and tells the shell nothing.
 fn moves(why: FallbackReason) -> Vec<Effect> {
+    moves_in(MAIN, why)
+}
+
+fn moves_in(thread: ThreadId, why: FallbackReason) -> Vec<Effect> {
     vec![
         Effect::CancelEngine { run: R },
         Effect::Store(StoreOp::FallBack {
-            thread: MAIN,
+            thread,
             run: R,
             local: arrival("m"),
             moved: FellBack {
@@ -295,7 +299,9 @@ fn moves(why: FallbackReason) -> Vec<Effect> {
 }
 
 fn stored(core: &mut Coordinator) -> Vec<Effect> {
+    let thread = core.current.live().expect("live").thread;
     core.handle(Input::FellBack {
+        thread,
         run: R,
         stored: true,
     })
@@ -401,7 +407,6 @@ fn anything_short_of_the_whole_rule_ends_the_run_as_it_does_with_no_local_model(
         core.handle(Input::Engine { key, event }).expect("current");
     }
     let cases: Vec<Case> = vec![
-        ("a task", None, nothing, overloaded()),
         (
             "refused before the upload ended",
             Some(MAIN),
@@ -602,7 +607,11 @@ fn hold(core: &Coordinator, thread: ThreadId) -> HoldSnapshot {
 
 /// Run 10 spoken in Kumo's chat with `screen`, stored, its first build out.
 fn spoken(core: &mut Coordinator, screen: Option<Screen>) {
-    let hold = hold(core, MAIN);
+    spoken_in(core, MAIN, screen);
+}
+
+fn spoken_in(core: &mut Coordinator, thread: ThreadId, screen: Option<Screen>) {
+    let hold = hold(core, thread);
     core.submit_hold(hold, "hi".into(), screen)
         .expect("admitted");
     core.handle(Input::TurnStored { run: R }).expect("current");
@@ -736,6 +745,7 @@ fn a_spoken_message_the_person_ended_never_reaches_the_local_model() {
             }
             let late = if moving {
                 Input::FellBack {
+                    thread: MAIN,
                     run: R,
                     stored: true,
                 }
@@ -976,6 +986,62 @@ fn a_hold_whose_model_is_out_is_answered_by_the_local_one() {
     }
 }
 
+/// A task's message moves as one in Kumo's chat does, typed or spoken, in a new task or one there
+/// already, and what changed is told of that task, even once its run has ended. A hold in a task starts
+/// with its model out too. Mutations: keep any of the three to Kumo's chat; tell of Kumo's chat.
+#[test]
+fn a_tasks_message_goes_on_under_the_local_model() {
+    const TASK: ThreadId = ThreadId(3);
+    const NEW: ThreadId = ThreadId(4);
+    type Send = fn(&mut Coordinator);
+    let ways: [(&str, ThreadId, Send); 3] = [
+        ("a new task", NEW, |core| typed(core, None)),
+        ("a task", TASK, |core| typed(core, Some(TASK))),
+        ("spoken", TASK, |core| spoken_in(core, TASK, None)),
+    ];
+    for (name, thread, send) in ways {
+        for stopped in [false, true] {
+            let mut core = core();
+            send(&mut core);
+            core.handle(build(&core, Ok(()))).expect("current");
+            grant(&mut core);
+            let effects = finish(&mut core, overloaded());
+            assert_eq!(effects, moves_in(thread, FallbackReason::Outage), "{name}");
+            if stopped {
+                core.handle(Input::Stop {
+                    run: R,
+                    revealed: Vec::new(),
+                })
+                .expect("current");
+            }
+            let effects = core
+                .handle(Input::FellBack {
+                    thread,
+                    run: R,
+                    stored: true,
+                })
+                .expect("current");
+            let changed = Effect::Data(DataToShell::EventsChanged { thread });
+            assert_eq!(effects.first(), Some(&changed), "{name} {stopped}");
+            let builds = effects.iter().find_map(|effect| match effect {
+                Effect::Store(StoreOp::BuildContext(build)) => Some(build.thread),
+                _ => None,
+            });
+            assert_eq!(builds, (!stopped).then_some(thread), "{name}");
+        }
+    }
+    let mut core = core();
+    let reason = ErrorKey::AnthropicKeyRejected;
+    core.handle(out(KEY, reason)).expect("never stale");
+    let held = hold(&core, TASK);
+    assert!(core.admits_hold(&held));
+    core.submit_hold(held, "hi".into(), None).expect("admitted");
+    core.handle(Input::TurnStored { run: R }).expect("current");
+    let effects = core.handle(spoken_build(&core)).expect("current");
+    let moved = moves_in(TASK, FallbackReason::KeyRefused);
+    assert!(effects.ends_with(&moved[1..]), "{effects:?}");
+}
+
 /// A model that goes out under a running spoken message, before its first build is bound, doesn't
 /// cancel it. Mutation: cancel it as before.
 #[test]
@@ -990,7 +1056,7 @@ fn a_spoken_message_outlives_its_models_outage_before_it_is_built() {
     assert_eq!(effects, moves(FallbackReason::KeyRefused));
 }
 
-/// Everything else refuses a hold as before: no local model, one that changed since, a task, a
+/// Everything else refuses a hold as before: no local model, one that changed since, a
 /// model that's gone, or a reason the person has to fix. A list that was never read isn't a model
 /// that's gone. Mutation: drop any one of them.
 #[test]
@@ -1012,11 +1078,6 @@ fn a_hold_whose_model_is_out_is_refused_without_the_whole_rule() {
     serve(&mut other, "another");
     other.handle(out(KEY, rejected)).expect("never stale");
     refused(&mut other, &held, "another local model");
-
-    let mut task = core();
-    let held = hold(&task, ThreadId(2));
-    task.handle(out(KEY, rejected)).expect("never stale");
-    refused(&mut task, &held, "a task");
 
     let mut fix = core();
     let held = hold(&fix, MAIN);
@@ -1048,6 +1109,7 @@ fn a_move_that_isnt_stored_ends_the_run_with_the_first_error() {
         finish(&mut core, failure);
         let effects = core
             .handle(Input::FellBack {
+                thread: MAIN,
                 run: R,
                 stored: false,
             })
@@ -1099,6 +1161,7 @@ fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
             let effects = core.handle(input.clone()).expect("current");
             assert_eq!(end_of(&effects), Some(end), "{answered} {input:?}");
             let late = core.handle(Input::FellBack {
+                thread: MAIN,
                 run: R,
                 stored: true,
             });
