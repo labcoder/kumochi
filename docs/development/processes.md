@@ -305,9 +305,9 @@ and are `Interrupted` after.
 - **The speech worker** sits there too, under the same supervisor. It's the only process that
   loads sherpa-onnx (see [voice.md](voice.md), "The speech worker"). A second one, for Supertonic's
   voice, is dormant; it would run in a one-process job of its own nested in the brain job.
-- **The GPU voice worker**, `kumochid --voice`, is the only process that loads llama.cpp. Nothing
-  starts it yet. A kind can set a process limit, and this one's is 1: the supervisor starts it in
-  its own job, nested in the brain job, with an active-process limit of 1, so nothing it starts can
+- **The GPU voice worker**, `kumochid --voice`, is the only process that loads llama.cpp. It
+  runs only once the user installs that voice. A kind can set a process limit, and this one's is 1:
+  the supervisor starts it in its own job, nested in the brain job, with an active-process limit of 1, so nothing it starts can
   run. Closing that job ends the worker too (see [voice.md](voice.md#the-gpu-voice-worker)).
 - **Ending a worker** asks Windows to terminate it, and only a wait shows that it ended. At quit
   the brain ends its job while each supervisor, seeing its command lane close, drops its worker's
