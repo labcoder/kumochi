@@ -17,7 +17,7 @@ const CHAT: ConnectionKind = ConnectionKind::ChatGpt;
 
 fn on() -> Uploads {
     Uploads {
-        on: true,
+        on: Some(true),
         ..Uploads::default()
     }
 }
@@ -374,10 +374,22 @@ fn an_upload_begun_while_an_image_waits_is_busy_through_its_submit() {
     assert_eq!(uploads.submit(5, CHAT, now), Ok(()));
 }
 
+/// Mutation: `ATTACH_IMAGES` is off.
+#[test]
+fn a_shipped_brain_holds_an_attached_image() {
+    let now = Instant::now();
+    let mut uploads = Uploads::default();
+    upload(&mut uploads, 1, &jpeg(), now);
+    assert_eq!(uploads.submit(1, CHAT, now), Ok(()));
+}
+
 #[test]
 fn while_dormant_nothing_is_held_and_every_turn_is_refused() {
     let now = Instant::now();
-    let mut uploads = Uploads::default();
+    let mut uploads = Uploads {
+        on: Some(false),
+        ..Uploads::default()
+    };
     for frame in [
         begin(1, MAX_IMAGE_BYTES + 1),
         begin(1, 10),

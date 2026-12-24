@@ -8,6 +8,7 @@ use kumochi_shell_core::custody::{
 
 use super::stop::typed_state;
 use super::*;
+use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 
@@ -3259,6 +3260,130 @@ fn behind_a_removed_link() -> (Opened, Source) {
     let words = "".into();
     let _ = chat.boxed(BoxInput::Leave { source, words });
     (chat, source)
+}
+
+impl Opened {
+    fn on_tasks(&mut self, input: TasksInput) {
+        let event = NativeEvent::Tasks(self.visit.clone(), input);
+        let _ = self.shell.native(event, Instant::now());
+        drop(self.step());
+    }
+
+    /// Panel opening 1 closes, and its box stays mounted.
+    fn close_panel(&mut self) {
+        let now = Instant::now();
+        self.on_tasks(TasksInput::Leave);
+        let left = NativeEvent::Chat(self.visit.clone(), chat::Input::Leave);
+        let _ = self.shell.native(left, now);
+        // The first Esc can go to something the panel shows.
+        for _ in 0..2 {
+            let closed = NativeEvent::Typing(TypingEvent::Escape(1));
+            let _ = self.shell.native(closed, now);
+        }
+        drop(self.step());
+        assert!(self.shell.panel().is_none());
+        assert!(self.shell.composer_for_tests().is_none(), "no box shows");
+    }
+
+    /// The panel opens again, on the Tasks tab as it was left.
+    fn reopen_panel(&mut self) {
+        let effect = KeyEffect::OpenInput;
+        let keys = NativeEvent::Keys { stamp: 1, effect };
+        let _ = self.shell.native(keys, Instant::now());
+        for shown in [TypingEvent::Shown(2), TypingEvent::Activated(2)] {
+            let _ = (self.shell).native(NativeEvent::Typing(shown), Instant::now());
+        }
+        self.visit = Visit::new(Host::Panel(2));
+        self.on_tasks(TasksInput::Enter(String::new()));
+        let entered = NativeEvent::Chat(self.visit.clone(), chat::Input::Enter);
+        let _ = self.shell.native(entered, Instant::now());
+        drop(self.step());
+    }
+}
+
+/// With the panel closed nobody sees New's draft, so a hold is for Kumo's chat: it tells no app, and
+/// the link is still on New when the panel opens again. Mutation: keep New the target of a closed
+/// panel.
+#[test]
+fn a_hold_with_the_panel_closed_leaves_news_link_alone() {
+    let mut chat = chat_open();
+    chat.on_tasks(TasksInput::Enter(String::new()));
+    chat.on_tasks(TasksInput::Open(Open::New));
+    let _ = chat.mount(1);
+    chat.link("Notes");
+    assert_eq!(chat.linked().as_deref(), Some("Notes"));
+    chat.close_panel();
+    drop(controls_of(&chat.controls));
+    hold_tests::sent(&mut chat.shell);
+    let told: Vec<_> = (controls_of(&chat.controls).into_iter())
+        .filter_map(|told| match told {
+            ControlToBrain::VoiceHoldRecognized { thread, .. } => Some(format!("{thread:?}")),
+            ControlToBrain::HoldApp { app, .. } => Some(app.as_str().to_owned()),
+            ControlToBrain::KeyUp { .. } => Some("up".to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, ["Some(ThreadId(1))", "up"]);
+    chat.reopen_panel();
+    assert_eq!(chat.linked().as_deref(), Some("Notes"));
+}
+
+/// A closed panel's box stays mounted. New opened in it again is another pane, which that box leaves
+/// its draft to enter, so the words that waited show. Mutation: keep the draft of a box that left.
+#[test]
+fn words_that_waited_show_when_new_opens_after_the_panel_closed() {
+    let mut chat = chat_open();
+    chat.on_tasks(TasksInput::Enter(String::new()));
+    chat.on_tasks(TasksInput::Open(Open::New));
+    let (field, _) = chat.mount(1);
+    let source = chat.sent(field, "came back");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    chat.on_tasks(TasksInput::Open(Open::New));
+    let (source, _) = chat.mount(2);
+    chat.link("Notes");
+    let (slot, pane) = chat.projected().expect("New's box");
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    chat.ask(Input::Unlink(slot));
+    chat.close_panel();
+    chat.reopen_panel();
+    chat.on_tasks(TasksInput::Open(Open::New));
+    let (still, again) = chat.projected().expect("New's box");
+    assert_eq!(still, slot);
+    assert_ne!(again, pane, "so its box leaves and enters again");
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert_eq!(chat.mount(3).1, "came back");
+}
+
+/// Of two drafts that wait with words, the one that came back first shows first. Mutation: the last.
+#[test]
+fn the_oldest_words_that_waited_show_first() {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(1);
+    let source = chat.sent(field, "older");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(2);
+    chat.link("Notes");
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    let source = chat.sent(field, "newer");
+    chat.link("Mail");
+    named(&mut chat, 6, 8, 2, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (source, _) = chat.mount(3);
+    named(&mut chat, 6, 8, 2, Some(ErrorKey::LocalOff));
+    let (slot, _) = chat.projected().expect("New's box");
+    chat.ask(Input::Unlink(slot));
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert_eq!(chat.mount(4).1, "older");
 }
 
 /// With nothing left in any New draft, New stays on the one it shows. Mutation: go to any that waits.

@@ -1243,8 +1243,8 @@ pub(super) mod tests {
                     &said,
                     None,
                     now + Duration::from_secs(60),
-                    |target, word| {
-                        assert_eq!((target, word), (window, "Ready"));
+                    |target, said| {
+                        assert_eq!((target, said.text()), (window, "Ready"));
                         calls.set(calls.get() + 1);
                         Ok(())
                     },
@@ -1284,6 +1284,46 @@ pub(super) mod tests {
             let third = shown_opening();
             assert_ne!(second, third);
             assert_eq!(binding::bounds(window), bounds);
+        });
+    }
+
+    /// A hold's reply is said with the peek closed, unlike a status, and an alert a reader still
+    /// holds names nothing once the reply is revoked. Mutations: say it only with the peek open;
+    /// check the witness only before raising.
+    #[test]
+    fn a_reply_is_said_past_the_peek_and_unread_once_revoked() {
+        use std::sync::Arc;
+        use windows::Win32::System::Variant::VARIANT;
+        use windows::Win32::UI::Accessibility::UIA_NamePropertyId;
+        use windows::core::BSTR;
+
+        use super::super::announce::{Alert, deliver};
+        use crate::platform::shell::Announcement;
+
+        with_peek(|window, _, opening| {
+            let live = Arc::new(());
+            let status = Announcement::fixture(opening, &live);
+            let reply = Announcement::reply("Yes.".to_owned(), &live);
+            let due = Instant::now() + Duration::from_secs(60);
+            presence::hide(window).expect("hidden without moving");
+            assert_eq!(peek_opening(), PeekOpening::Closed);
+            let closed = deliver(&status, None, due, |_, _| panic!("a closed peek's status"));
+            assert_eq!(closed, Some(true));
+            let alert = Cell::new(None);
+            let said = deliver(&reply, None, due, |window, said| {
+                alert.set(Some(Alert::provider(window, said)));
+                Ok(())
+            });
+            assert_eq!(said, Some(true));
+            let alert = alert.take().expect("raised");
+            // SAFETY: the alert is live, on the thread that made it.
+            let name = || unsafe { alert.GetPropertyValue(UIA_NamePropertyId) };
+            assert_eq!(name().ok(), Some(VARIANT::from(BSTR::from("Yes."))));
+            drop(live);
+            assert_eq!(binding::bound(), Some(window));
+            assert_eq!(name().ok(), None);
+            let revoked = deliver(&reply, None, due, |_, _| panic!("a revoked reply"));
+            assert_eq!(revoked, Some(true));
         });
     }
 

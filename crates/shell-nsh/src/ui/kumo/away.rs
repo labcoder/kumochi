@@ -350,6 +350,7 @@ fn follow(sheet: Sheet, scale: f32, off: Signal<Off>, adopted: Memo<bool>) -> Si
                 scale,
                 body,
                 seat,
+                still,
                 told: told.clone(),
             };
             drop(run_on_main_thread(move || {

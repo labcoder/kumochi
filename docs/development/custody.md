@@ -362,8 +362,8 @@ that were for the local model, so they never follow a changed model to a cloud o
 - `Reminded` carries a `Reminder`, and the box shows "You wrote this for the model on this computer. Press
   Send again to send it to …". Only a press that carries that line back (`press_under`) for that same model
   sends the words; a different model brings a new line.
-- The brain keeps words sent on as local ones until a request carrying them is granted to that model
-  ([store](store.md#who-a-run-is-for)). Try again and Ask again on a turn that isn't the cloud's
+- The brain keeps words sent on as local ones until a request carrying them may have written some of
+  itself to that model ([store](store.md#who-a-run-is-for)). Try again and Ask again on a turn that isn't the cloud's
   (`Mine::for_local`) follow the same rule outside the box: the first press sends nothing and the row
   names the model that would get the words now, and only a press under that name sends them, as
   `RepeatSentOn`. Another model gets a line of its own.
@@ -405,6 +405,9 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 - **It goes with the words, and comes back with them.** A sent link leaves the box. It shows again only
   if those words come home, refused or rolled back from a named task. Nothing comes home from a deleted
   task or after an erase, so neither does the link.
+- **A hold with no box showing takes none.** Once the panel or window that showed New closes, or the window
+  is minimized, input is for Kumo's chat, and so is a hold. The link stays on New. A window open on New
+  counts as showing even while another app covers it or it is on another desktop.
 - **A hold takes it as its keys come up**, so a link removed or replaced while the hold listens is what
   counts. The box hides it from then on. It's the draft's again if the hold ends before a run is named, or
   if its words come home after.
@@ -422,8 +425,8 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 ### An attached image
 
 The image that will go with a conversation's next typed message is `attach::Attachments`
-(`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`. Dormant: no view
-draws its button yet, and `ATTACH_IMAGES` is off.
+(`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`.
+NativeShell's message box draws it ([shell-nsh.md](shell-nsh.md), "The box's image").
 
 ~~~mermaid
 stateDiagram-v2

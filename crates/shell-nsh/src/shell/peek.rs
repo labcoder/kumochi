@@ -332,6 +332,11 @@ impl Peek {
         }
     }
 
+    /// Whether a panel or the window shows in the peek's place, and whether something holds it open.
+    pub(super) fn shows(&self) -> (bool, bool) {
+        (self.surfaces.hosted(), self.surfaces.peek_held())
+    }
+
     fn owns_input(&self, event: Event) -> bool {
         let pixels = self.mask.as_ref().and_then(|mask| mask.confirmed);
         match event {

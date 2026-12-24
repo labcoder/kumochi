@@ -474,19 +474,36 @@ struct LocalRow {
     unknown: bool,
 }
 
-/// Whether thread `t` is kept from every other thread's cloud requests, its title included: its
-/// choice is local, or it's a task holding a turn that isn't the cloud's, or words no run wrote.
-/// Kumo's chat can hold such turns among cloud ones, so its reads leave out the runs instead. A
-/// search asks this of every hit, so both lookups have an index of their own.
+/// Whether thread `t` is kept from every other thread's cloud requests whole, its title included:
+/// its choice is local, or it's a task whose first turn isn't the cloud's, since its title may be
+/// those words, or one holding words no run wrote. Any other turn that isn't the cloud's is left out
+/// by itself ([`CLOUD_EVENT`]). A search asks this of every hit, so both lookups have an index, and
+/// the first is skipped while no turn at all is anyone else's.
 pub(super) const LOCAL_THREAD: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
-    AND (t.local_tag IS NOT NULL
-         OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)
+    AND (EXISTS(SELECT 1 FROM runs WHERE cloud = 0)
+         AND EXISTS(SELECT 1 FROM runs l WHERE l.cloud = 0
+                    AND l.id = (SELECT min(id) FROM runs WHERE thread = t.id))
          OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
                    AND w.kind IN ('user', 'assistant_text'))))";
 
-/// Whether thread `t`'s own requests go to a model on this computer alone: [`LOCAL_THREAD`] less a
-/// task that holds only turns sent on to a cloud model that never got them, which its own cloud
-/// requests leave out one by one.
+/// Whether event `e` is of a run every cloud model may read, which other threads' cloud requests
+/// ask of each event of a task. While every run is, no event's own is looked up.
+pub(super) const CLOUD_EVENT: &str = "(e.run IS NOT NULL
+    AND (NOT EXISTS(SELECT 1 FROM runs WHERE cloud = 0)
+         OR EXISTS(SELECT 1 FROM runs c WHERE c.id = e.run AND c.cloud = 1)))";
+
+/// When task `t` was last used, as a cloud model may be told it: a turn that isn't the cloud's
+/// doesn't count.
+pub(super) const CLOUD_USE: &str = "CASE
+    WHEN EXISTS(SELECT 1 FROM runs WHERE cloud = 0)
+         AND EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)
+    THEN coalesce((SELECT e.created_ms FROM events e JOIN runs c ON c.id = e.run
+                   WHERE e.thread = t.id AND c.cloud = 1 ORDER BY e.id DESC LIMIT 1), t.created_ms)
+    ELSE t.updated_ms END";
+
+/// Whether thread `t`'s own requests go to a model on this computer alone. A task that holds only
+/// turns sent on to a cloud model that never got them isn't one: its own cloud requests leave those
+/// out one by one.
 pub(super) const TIED: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
     AND (t.local_tag IS NOT NULL
          OR EXISTS(SELECT 1 FROM runs l
@@ -564,9 +581,10 @@ pub(super) fn sent_on(connection: ConnectionKind, model: &ModelSlug) -> String {
 }
 
 impl Store {
-    /// The first request carrying `run`'s words was granted to `to`, the cloud model the user sent
-    /// them on to: from here the run is ordinary cloud history. Nothing else moves a run stored
-    /// for a local model to the cloud, so one whose request is never granted stays local for good.
+    /// `to`, the cloud model the user sent `run`'s words on to, has them or may: from here the run is
+    /// ordinary cloud history. Nothing else moves a run stored for a local model to the cloud, so one
+    /// whose words never left stays local for good. Returns its live thread when the run had already
+    /// ended, since the end was the last thing to refresh its page.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -574,15 +592,22 @@ impl Store {
         &mut self,
         run: RunId,
         to: &ScreenRecipient,
-    ) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE runs SET cloud = 1, sent_on = NULL WHERE id = ?1 AND sent_on = ?2",
-            params![
-                sql_id(run.0, StoreError::NoRun)?,
-                sent_on(to.connection, &to.slug)
-            ],
-        )?;
-        Ok(())
+    ) -> Result<Option<ThreadId>, StoreError> {
+        let ended = self
+            .conn
+            .query_row(
+                "UPDATE runs SET cloud = 1, sent_on = NULL WHERE id = ?1 AND sent_on = ?2
+                 RETURNING CASE WHEN state <> 'active' THEN
+                     (SELECT id FROM threads WHERE id = runs.thread AND state = 'live') END",
+                params![
+                    sql_id(run.0, StoreError::NoRun)?,
+                    sent_on(to.connection, &to.slug)
+                ],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(ended.map(|id| ThreadId(row_id(id))))
     }
 
     /// Moves `run`, in Kumo's chat and still going, to the local server `tag` names, as if its turn

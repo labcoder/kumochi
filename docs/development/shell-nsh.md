@@ -1670,14 +1670,21 @@ geometry opens the peek (no Chat panel or drag preview), the pump owes one `Next
 While it stays open, a newly displayed completion or failure speaks. Completions and run
 failures use the connection and run identity, so two runs can both say “Done” or the same
 failure. A refresh, a change to the task title, model or Retry offer, or the return to an
-existing Needs you notice after a completion doesn't speak. The alert carries only the
-localized status, never the task title, and its `Debug` prints a length.
+existing Needs you notice after a completion doesn't speak. That alert carries only the
+localized status, never the task title.
+
+A hold's reply that nothing speaks is announced too, whole and once, when it's complete
+(`shell/reply.rs`): the peek's card shows only its newest lines. A reply that was stopped, came
+back empty, failed in a task or broke off is announced as that line. It names no opening, so it's
+said even after the peek closed, but not once Chat, a task or the window shows, a newer hold
+began or the shell is quitting. `Debug` prints an announcement's length, never its text.
 
 The adapter delivers in pump order and defers an alert during a nested native placement.
 On Windows, before raising it, the UI thread checks the opening read back as shown, the pump's live
 witness, and whether the link is quitting or restarting after an erase. Closing, replacing the
-peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued alert.
-This does not cancel speech Windows already accepted.
+peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued status.
+This does not cancel speech Windows already accepted, but an alert UI Automation still holds names
+nothing from then on.
 An announcement is polite where the platform has a polite level for a window without focus.
 There is no live region on the status sentence, where it would speak the title unasked. Chat
 takes focus as it opens, so Narrator reads its composer, whose accessible name is its placeholder.
@@ -2123,20 +2130,40 @@ bypass the wait. This doesn't disable Pick another model, on the card or on a me
 disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
 the message box takes the focus if the link held it.
 Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
-It scrolls above the pinned message box when there's room for its action and the box's minimum
-height. Below that, the card and the same mounted editor scroll in one viewport. The space below
-the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
-returns the viewport to the box. The footer also reveals an already focused editor when the dock
+`typing::Room` shares a height too short for everything, in this order: the message box at its
+smallest with its question and notices, three lines of the conversation with the space Copy keeps
+under the newest message, the card down to its title line, then a task's heading. So as the room
+below the header shrinks, the empty place kept for Dismiss one… closes, the card shrinks and
+scrolls in its own viewport, a task's name drops to one line (its tooltip has the whole name), the
+heading scrolls away above the conversation, and last the card and the same mounted editor scroll
+in one viewport. That viewport rests with none of the card in view; the wheel and Tab bring it.
+The heading and the conversation share the page's viewport, and the box and its rows the footer's, so
+scrolling one never moves the other. Both rest at their end, where the newest words and the box
+are, until the reader scrolls, and a move to another address starts there again. Pressing the
+Tasks tab with a task open brings its heading back. A dock under about 400 points tall can't
+always give three lines: the box stays whole and the conversation takes what it leaves. The room
+below the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
+returns the footer to the box. The footer also reveals an already focused editor when the dock
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
-the same box. The header and virtual history stay outside that viewport, and the editor's top
+the same box. The header and virtual history stay outside the footer, and the editor's top
 focus-ring clearance is inside the composer's scroll clip in either layout. A local-draft reminder
 takes priority over automatically revealing the editor: its start comes into view on arrival
 and when the footers switch between shared and separate scrolling. The editor can sit partly out
 of view while that warning is up. In a shared footer the reminder is a reading stop, with arrow
 keys to scroll through wrapped copy. Send and a fresh Enter on the same editor still answer it,
 but held Enter does not.
-The Latest slot still keeps its height while its control comes and goes.
+The Latest slot still keeps its height while its control comes and goes, except where the footer
+is shared: there the slot lies over the list's end and takes no height, so Latest coming or going
+moves nothing. The list's end is blank under it: a settled message keeps Copy's height there, and
+under anything else, such as words still being written, the list adds as much itself. Further up,
+the rows end above Latest while it shows, and a strip under it takes the pointer, so nothing it hides
+can be pressed or hovered. The strip is Latest's height with its margins, which three lines are kept
+beside. The list's top fade is off at that least height, so all three show at full strength. The
+strip isn't inside the list, so a wheel over it scrolls the page with the heading. It is also the
+list's `scrollbar_inset`, which the thumb and a control that Tab reaches keep clear of. A list too
+short for three lines keeps its words under Latest. What stands over the box, such as a reminder or a
+kept message, is counted before the split, so the card gives way to it before the conversation does.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -3259,7 +3286,9 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,
   one line; titles needn't be unique) and answers `Next::Renamed`. No reason closes the editor and
   hands Rename the focus: the rename went, or nothing changed. A reason keeps it open with the text
-  under the field in a polite live region: the title's rule, offline, or a full control queue. The
+  under the field in a polite live region: the title's rule, offline, or a full control queue. In
+  a short dock the heading stays where it is while the field is open, and the field is revealed as
+  it opens, with room above it for its focus ring. The
   brain doesn't answer a rename; Browse reads its list again until the new title shows.
 
 ```mermaid
@@ -3718,7 +3747,9 @@ only when it changes, from the drawing owner's repaint sample and receipt and th
 targets the picker lists. A failed display read is retried on the next changed sample, not on an
 idle pump turn. With no target or no working connection, drawing host or stage, the button is not
 mounted. In a tall panel its place between the header and the conversation keeps the same height
-without it, so the conversation and composer do not move. The header stays where the overlay
+without it, so the conversation and composer do not move. When the panel can't fit everything
+under it, the empty place closes (`Room::tight`), and the content moves down when the button
+comes. The header stays where the overlay
 draws Kumo; Settings and the task list keep their whole height.
 
 A panel under 240 points tall, by its own window's height, uses header icons instead (`HeaderEnd`):
@@ -3979,17 +4010,43 @@ applies each call's steps at once.
   there too.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
-  or `Done`) still releases its input there, but when its speech is bound on the open pair and
-  can sound, the turn stays with that run (`owner::answered_ending`): it ends `Spoken`, the
-  1.5 s linger, once the run is `Done` with its frontier `heard`; `Dropped` once its reply
-  shows with no speech announced before it (`Shown::speaks`, so a text- or drawing-only reply
-  ends the turn at its first text or step, as before), the run fails or stops, its speech stops
-  or can't sound, another run takes the pair's output, or the pair goes. A newer hold takes the turn
-  over without ending it. While Listening, Kumo listens and line one says
-  so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
+  or `Done`) still releases its input there, but the turn stays with that run
+  (`shell/reply.rs`). A reply announced as spoken (`Shown::speaks`) ends it as
+  `owner::answered_ending` says: `Spoken`, the 1.5 s linger, once the run is `Done` with its
+  frontier `heard`; `Dropped` once the run fails or stops, its speech stops or can't sound, another
+  run takes the pair's output, or the pair goes. A reply nothing speaks shows on the card in the
+  state's place, below. A newer hold takes the turn over without ending it. While Listening, Kumo
+  listens and line one says so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
   the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
   is failed and line one is the notice's sentence in the destructive colour. A cancel, or a hold
   refused because hold-to-talk is off, shows nothing more.
+- **An unspoken reply.** The card writes out the words after the run's last tool work, without
+  their Markdown, and shows the newest two lines, or one where large text leaves room for no
+  more. Once lines have rolled off, "Click for the rest in Chat" shows under them where it fits.
+  `voice::reply::Writing` keeps the pace and only a place in the reply's text: 35 letters a
+  second, eased faster when the reply is ahead, so the last word comes within about 10 seconds of
+  the reply's end. Words show whole; a run of more than 16 letters without a space shows as it's
+  written. It asks for a wake every 50 ms while letters wait and for none after. It lets go of old
+  text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
+  break or a space, where the lines can wrap anew once and the marks around the cut can show.
+  `ui/written.rs` is one wrapped text that eases up a line as each fills; with reduced motion
+  nothing eases and a line shows once it's whole. What the reply came to is its `Outcome`, which
+  names the line that takes the words' place and the time the card stays:
+
+  | Outcome | The card shows | It closes after |
+  | --- | --- | --- |
+  | `Said` in words | the newest words | 6 to 12 s from the last word written, by the reply's length |
+  | `Said` in drawings only | the state | at once |
+  | `Empty` | "No answer came back." | 6 s |
+  | `Stopped` | "Stopped" | 6 s |
+  | `Failed` | the failure's line, or "The reply failed." in a task | 6 s |
+  | `BrokeOff`: the pair went before the end | the connection's status over "The answer broke off." | 6 s |
+
+  The pointer keeps the card open past its time. Chat, Tasks, Settings or the window showing at any
+  time from the hold's start (`HoldOwner::covered`) keeps the reply off the card and unannounced
+  for good, and so does a newer hold. A reply that stops, fails or breaks off says so at once,
+  without waiting for the writing. The card takes no Esc: plain Esc stays with the app in front
+  unless a drawing or speech wants it. The text is never logged.
 - **Lost keys.** `KeysLost` cancels a pending hold, so its Esc goes back and its gate retires.
 
 ## Quit
@@ -4623,6 +4680,10 @@ the next frame, after the rest of the batch. An offset within the range doesn't 
 stays in place while a page hides and returns. The Mac case opens a small window, so it's a
 main-thread target: `cargo test -p nsh-platform-macos --test scroll_range`.
 
+Upstream, a control that gets the focus is scrolled to within 16 points of its scroll view's edge,
+even where a bar floats over that edge. With the patches, both backends keep it clear of the view's
+`scrollbar_inset` too (`scroll::clear_of_bars`), so Chat's Latest never covers what Tab reaches.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -4678,7 +4739,7 @@ file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
 starts; macOS registers none, so it refuses there. The
-shell asks only for an attached image ("The box's image"), so not while `ATTACH_IMAGES` is off.
+shell asks only for an attached image ("The box's image").
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running

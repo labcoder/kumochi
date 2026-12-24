@@ -80,7 +80,7 @@ impl Component for Tab {
         match part {
             Part::Overview => content(state, laid, send).into_element(),
             Part::Sidebar => sidebar(state, laid, send).into_element(),
-            Part::Head => task_header(state, laid, send).into_element(),
+            Part::Head => task_header(state, laid, || false, send).into_element(),
         }
     }
 }
