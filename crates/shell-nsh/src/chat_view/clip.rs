@@ -61,8 +61,8 @@ struct Store {
     open: Open,
     player: Signal<Player<VideoFile>>,
     stretch: Stretch,
-    /// The message whose expanded video covers the host the conversation shows in.
-    expanded: Signal<Option<RowKey>>,
+    /// An expanded video covers the host the conversation shows in.
+    covered: Signal<bool>,
 }
 
 impl Clips {
@@ -71,7 +71,7 @@ impl Clips {
             open,
             player: signal(Player::default()),
             stretch,
-            expanded: signal(None),
+            covered: signal(false),
         }))
     }
 
@@ -89,18 +89,18 @@ impl Clips {
         }
     }
 
-    pub(super) fn expanded(self) -> Option<RowKey> {
-        self.0.with(|store| store.expanded).get()
+    pub(super) fn covered(self) -> bool {
+        self.0.with(|store| store.covered).get()
     }
 
-    /// Covers the host with the video of `row` while the caller's owner lives.
-    pub(super) fn cover(self, row: RowKey) {
-        let expanded = self.0.with(|store| store.expanded);
-        expanded.set(Some(row));
+    /// Covers the host while the caller's owner lives.
+    pub(super) fn cover(self) {
+        let covered = self.0.with(|store| store.covered);
+        covered.set(true);
         cleanup(move || {
             // The conversation can be gone by the time its last card is.
-            if expanded.try_get().is_some() {
-                expanded.set(None);
+            if covered.try_get().is_some() {
+                covered.set(false);
             }
         });
     }
@@ -185,7 +185,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
         })
     });
     let turn = computed(move || playing.with(|playing| playing.as_ref().map(|(turn, _)| *turn)));
-    let expansion = Expansion::new(list, key, turn, button);
+    let expansion = Expansion::new(list, turn, button);
     let runs = computed(move || refused.get().is_none() && matches!(state(), Some((_, false))));
     let controls = signal(None::<Controls>);
     stop_out_of_sight(frame, clips, key, expansion);
@@ -279,7 +279,6 @@ fn why_not(refused: Memo<Option<NoPlay>>, strings: Rc<Strings>) -> impl IntoElem
 #[derive(Clone, Copy)]
 struct Expansion {
     list: Stored<List>,
-    row: RowKey,
     turn: Memo<Option<Turn>>,
     /// The play that was expanded, its visit, and the height its card had in the message.
     opened: Signal<Option<(Turn, u64, Points)>>,
@@ -296,7 +295,7 @@ struct Expansion {
 }
 
 impl Expansion {
-    fn new(list: List, row: RowKey, turn: Memo<Option<Turn>>, play: ElementRef) -> Self {
+    fn new(list: List, turn: Memo<Option<Turn>>, play: ElementRef) -> Self {
         let visit = list.visit;
         let opened = signal(None);
         let now = computed(move || {
@@ -305,7 +304,6 @@ impl Expansion {
         });
         let expansion = Self {
             list: stored(list),
-            row,
             turn,
             opened,
             now,
@@ -318,6 +316,14 @@ impl Expansion {
         effect(move || {
             if now.with(Option::is_none) && opened.with_untracked(Option::is_some) {
                 expansion.go_back(play);
+            }
+        });
+        // The history can drop the message as newer ones come, and the card goes with it.
+        cleanup(move || {
+            if let Some((_, during, _)) = opened.get_untracked()
+                && untracked(|| visit.try_get()) == Some(Some(during))
+            {
+                list.field.focus();
             }
         });
         expansion
@@ -400,15 +406,15 @@ impl Expansion {
             .child(dynamic(move || {
                 let (visit, _) = self.now.get()?;
                 hold_escape(self.list.get().conversation, visit, move || self.close());
-                Some(behind(clips, self.row, move || self.close()))
+                Some(behind(clips, move || self.close()))
             }))
             .child(card)
     }
 }
 
 /// The dimmed chat behind an expanded card. A press on it and Esc close the card.
-fn behind(clips: Clips, row: RowKey, close: impl Fn() + Copy + 'static) -> impl IntoElement {
-    clips.cover(row);
+fn behind(clips: Clips, close: impl Fn() + Copy + 'static) -> impl IntoElement {
+    clips.cover();
     overlay()
         .absolute()
         .inset_0()

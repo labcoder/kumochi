@@ -766,57 +766,84 @@ fn an_expanded_video_plays_on_as_the_chat_grows_and_stops_where_no_one_sees_it()
 }
 
 /// The history keeps the newest 200 messages, and starts anew where a page follows on from none of
-/// them. Mutations: tell it nothing as the video expands; tell it nothing as it goes back.
+/// them. Mutation: leave the focus where the card was.
 #[test]
-fn an_expanded_videos_message_stays_while_newer_ones_take_the_place_of_others() {
-    let come = |m: &mut Mounted, from: u64| {
-        let page: Vec<_> = (from..from + 50)
-            .rev()
-            .map(|id| PageEvent {
-                id: EventId(id),
-                created_ms: 0,
-                run: None,
-                kind: PageEventKind::AssistantText,
-                text: format!("Row {id}."),
-                cut: false,
-                written: false,
-            })
-            .collect();
-        m.shell.chat.fixture_update(|threads, _| {
-            threads.run_state(MAIN);
-            assert_eq!(serve(threads, &page, Some(EventId(from))), 1);
-        });
-        m.tell(|conversation, _| conversation.changed());
-        m.look();
-        m.hear_list();
-    };
+fn an_expanded_video_closes_whole_once_the_history_drops_its_message() {
     for (pages, starts) in [
-        ("that follow on", [2, 45, 90, 135, 180, 225]),
-        ("that don't", [100, 200, 300, 400, 500, 600]),
+        ("that follow on", vec![2, 45, 90, 135, 180]),
+        ("that don't", vec![100]),
     ] {
-        for expand in [true, false] {
-            let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
-            play(&mut m, &asked);
-            loaded(&mut m);
-            let video = *m.videos.keys().next().unwrap();
-            m.press("Expand");
-            m.hear_list();
-            if !expand {
-                m.press("Close");
-                m.hear_list();
-            }
-            for from in starts {
-                come(&mut m, from);
-            }
-            assert_eq!(m.videos.contains_key(&video), expand, "{pages}");
-            assert_eq!(m.text_of("one.mp4").is_some(), expand, "{pages}");
-            if expand {
-                assert_eq!(paused(&m), [false], "{pages}");
-                m.press("Close");
-                assert!(!covered(&mut m), "{pages}");
-            }
+        let (mut m, asked) = chat(&[
+            (PageEventKind::User, ONE),
+            (PageEventKind::AssistantText, "Row 2."),
+        ]);
+        play(&mut m, &asked);
+        loaded(&mut m);
+        m.press("Expand");
+        let layers = m.layers.len();
+        m.focused.clear();
+        for from in starts {
+            assert_eq!(paused(&m), [false], "{pages}: it plays until then");
+            assert!(covered(&mut m), "{pages}");
+            let page: Vec<_> = (from..from + 50)
+                .rev()
+                .map(|id| PageEvent {
+                    id: EventId(id),
+                    created_ms: 0,
+                    run: None,
+                    kind: PageEventKind::AssistantText,
+                    text: format!("Row {id}."),
+                    cut: false,
+                    written: false,
+                })
+                .collect();
+            m.shell.chat.fixture_update(|threads, _| {
+                threads.run_state(MAIN);
+                assert_eq!(serve(threads, &page, Some(EventId(from))), 1);
+            });
+            m.tell(|conversation, _| conversation.changed());
+            m.look();
         }
+        assert!(
+            m.videos.is_empty() && m.button("Close").is_none(),
+            "{pages}"
+        );
+        assert!(
+            !covered(&mut m) && m.shell.chat.expanded().is_none(),
+            "{pages}"
+        );
+        assert_eq!(
+            m.layers.len(),
+            layers - 2,
+            "{pages}: nor what dimmed the chat"
+        );
+        let message_box = m.named(AccessibilityRole::Group, "Message box");
+        assert_eq!(m.focused, [message_box.unwrap()], "{pages}");
     }
+}
+
+/// The system gives the list the keys it listens for from a card in its row, wherever that is
+/// drawn. Mutation: have the list act on them under a video.
+#[test]
+fn keys_and_the_wheel_move_no_chat_under_an_expanded_video() {
+    let (mut m, _asked) = between();
+    let (offsets, line) = (m.offsets.clone(), m.top("Line 10 "));
+    m.press("Expand");
+    drop(m.sent.take());
+    for key in ["End", "Home", "PageUp", "PageDown", "ArrowUp", "ArrowDown"] {
+        m.key(key);
+        m.look();
+        assert_eq!((&m.offsets, m.top("Line 10 ")), (&offsets, line), "{key}");
+    }
+    m.notch(-1.0);
+    m.look();
+    assert!(
+        m.sent.take().is_empty(),
+        "nor does it ask for older messages"
+    );
+    m.press("Close");
+    m.key("End");
+    assert_ne!(m.offsets, offsets, "they move it again");
 }
 
 /// Mutation: keep the controls on one line.

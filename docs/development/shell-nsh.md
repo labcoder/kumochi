@@ -4582,9 +4582,12 @@ flowchart LR
 - **It goes back** on Close, Esc or a press beside it, with the visit it was opened in, and when its
   play ends. `Chat::expanded` tells the pump, as for a [picture](#diagram-pictures). The chat can move
   on under it, so going back is looked at as a scroll is, and a card out of sight then stops.
-- **Its message stays.** The list keeps the row that holds an open overlay, wherever it scrolls. The
-  history drops old messages as new ones come, but not the one a reader is at, so `List::tell` names
-  the expanded video's message as that one. The chat still follows its end meanwhile.
+- **Its message can go.** The list keeps the row that holds an open overlay, wherever it scrolls. The
+  history keeps the newest 200 messages, and once it drops the video's the card goes back whole: the
+  video stops, the chat is uncovered and the message box takes the focus.
+- **The chat's keys.** The system gives the list its keys from a card in its rows, wherever that is
+  drawn. While a picture or a video is over the chat, the list acts on neither them nor the wheel
+  (`List::hears`).
 - **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
 - **Controls.** One button through every state, so a press never takes the focus from under the
   keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They

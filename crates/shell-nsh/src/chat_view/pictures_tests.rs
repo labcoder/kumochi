@@ -141,7 +141,7 @@ pub(in super::super) struct Mounted {
     woken: Arc<AtomicBool>,
     asked: mpsc::Receiver<Asked>,
     tell: async_channel::Sender<Told>,
-    sent: Sent,
+    pub(in super::super) sent: Sent,
     props: HashMap<NodeId, Box<ViewProps>>,
     text: HashMap<NodeId, String>,
     pub(in super::super) parents: HashMap<NodeId, NodeId>,
@@ -385,6 +385,7 @@ impl Mounted {
         self.videos.remove(&id);
         self.fills.remove(&id);
         self.applied.remove(&id);
+        self.layers.retain(|&layer| layer != id);
     }
 
     /// Makes a dialog as large as its window, as the system does.
@@ -495,7 +496,7 @@ impl Mounted {
     }
 
     /// The shell hears what the list said, until it says no more.
-    pub(in super::super) fn hear_list(&mut self) {
+    fn hear_list(&mut self) {
         loop {
             let said = self.sent.take();
             if said.is_empty() {
