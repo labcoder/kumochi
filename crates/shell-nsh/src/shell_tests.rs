@@ -1330,9 +1330,10 @@ const ON_AN_APP: pull::Origin = pull::Origin::App(SEAT);
 fn a_press_on_kumo_starts_a_pull_from_either_perch() {
     let now = Instant::now();
     let open = peek_at(1.0).1;
-    for origin in [pull::Origin::Dock, ON_AN_APP] {
+    for (origin, seat) in [(pull::Origin::Dock, None), (ON_AN_APP, Some(SEAT))] {
         let (mut shell, _) = placed(LinkHandle::detached(), now);
         shell.native(NativeEvent::DockPlaced(Some(open)), now);
+        shell.native(NativeEvent::Perched(seat), now);
         assert!(press_kumo(&mut shell, 7, origin, now).is_some());
         assert_eq!(shell.pulls.held(), Some(7));
     }
