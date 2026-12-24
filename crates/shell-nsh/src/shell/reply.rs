@@ -34,8 +34,6 @@ pub(super) struct Answered {
     wake: Option<Instant>,
     /// None while it holds the peek's turn.
     outcome: Option<Outcome>,
-    /// Chat, Tasks, Settings or the window showed since, so the card is out of it.
-    covered: bool,
     /// The peek closed on its outcome.
     closed: bool,
     /// Kept while the announcement may be said; none before it's owed.
@@ -91,6 +89,8 @@ impl Shell {
     /// Follows the answer to the last hold, with the run state just applied if any: ends the
     /// peek's turn it holds, keeps its words for the card, and owes its one announcement.
     pub(super) fn answer_settle(&mut self, state: Option<(RunId, Phase)>, now: Instant) {
+        let (hosted, held) = (self.peek.as_ref()).map_or((false, false), Peek::shows);
+        self.hold.covered |= hosted;
         let Some(mut answer) = self.hold.answered.take() else {
             return;
         };
@@ -104,8 +104,6 @@ impl Shell {
         }) {
             answer.ended = Some(phase);
         }
-        let (hosted, held) = (self.peek.as_ref()).map_or((false, false), Peek::shows);
-        answer.covered |= hosted;
         if answer.speaks == Some(true) {
             drop(runs);
             let level = pair
@@ -150,7 +148,7 @@ impl Shell {
                 cleared || runs.thread() != answer.thread,
             )
         };
-        if left || (answer.covered && (words.is_some() || outcome.is_some())) {
+        if left || (self.hold.covered && (words.is_some() || outcome.is_some())) {
             drop(runs);
             if answer.outcome.is_none() {
                 self.peek_event(PeekEvent::TurnEnded(Ending::Dropped), now);

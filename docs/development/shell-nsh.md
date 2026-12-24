@@ -4018,10 +4018,11 @@ applies each call's steps at once.
   | `Failed` | the failure's line, or "The reply failed." in a task | 6 s |
   | `BrokeOff`: the pair went before the end | the connection's status over "The answer broke off." | 6 s |
 
-  The pointer keeps the card open past its time. Chat, a task or the window showing, or a
-  newer hold, takes the reply off the card for good. A reply that stops, fails or breaks off
-  says so at once, without waiting for the writing. The card takes no Esc: plain Esc stays
-  with the app in front unless a drawing or speech wants it. The text is never logged.
+  The pointer keeps the card open past its time. Chat, Tasks, Settings or the window showing at any
+  time from the hold's start (`HoldOwner::covered`) keeps the reply off the card and unannounced
+  for good, and so does a newer hold. A reply that stops, fails or breaks off says so at once,
+  without waiting for the writing. The card takes no Esc: plain Esc stays with the app in front
+  unless a drawing or speech wants it. The text is never logged.
 - **Lost keys.** `KeysLost` cancels a pending hold, so its Esc goes back and its gate retires.
 
 ## Quit

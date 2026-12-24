@@ -61,6 +61,9 @@ pub(super) struct HoldOwner {
     pub(super) failed: Option<(Instant, Text)>,
     /// The run that took the last hold over: its speech or its words hold the peek's turn.
     pub(super) answered: Option<Answered>,
+    /// Chat, Tasks, Settings or the window showed since the last hold began, so its reply stays off
+    /// the peek.
+    pub(super) covered: bool,
     /// The admitted hold's microphone until its running receipt is decided.
     mic: Option<Started>,
     /// Speaker stops for runs the brain took a stop of, offered in order; a hold's resume waits
@@ -1368,6 +1371,7 @@ impl Shell {
                 Step::TurnBegan => {
                     self.hold.failed = None;
                     self.hold.answered = None;
+                    self.hold.covered = false;
                     self.wake_stage();
                 }
                 Step::TurnEnded(answered) => {

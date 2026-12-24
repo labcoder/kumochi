@@ -76,6 +76,22 @@ fn answering(now: Instant) -> (Shell, Heard) {
     (shell, heard)
 }
 
+fn open_chat(shell: &mut Shell, now: Instant) -> (u64, Asked) {
+    shell.native(NativeEvent::OpenTyping, now);
+    let id = shell.panel().expect("the panel opens").opening.id();
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(id)), now);
+    (id, at(shell, now))
+}
+
+/// Closes Chat as another app coming to the front does.
+fn close_chat(shell: &mut Shell, id: u64, now: Instant) {
+    let left = TypingEvent::Deactivated(id, Front::Other);
+    for event in [TypingEvent::Activated(id), left, TypingEvent::Hidden(id)] {
+        shell.native(NativeEvent::Typing(event), now);
+    }
+    assert!(shell.panel().is_none(), "Chat closed");
+}
+
 /// Steps the pump at each wake it asks for from `from` until the reply is written out, and says
 /// when that was, what it asked for on the way and how many steps it took.
 #[track_caller]
@@ -269,19 +285,12 @@ fn a_reply_leaves_for_good_once_chat_opens() {
         }
         let shown = at(&mut shell, now);
         assert_eq!(shown.said.len(), usize::from(complete));
-        shell.native(NativeEvent::OpenTyping, now);
-        let id = shell.panel().expect("the panel opens").opening.id();
-        shell.native(NativeEvent::Typing(TypingEvent::Shown(id)), now);
-        let opened = at(&mut shell, now);
+        let (id, opened) = open_chat(&mut shell, now);
         assert!(shown.said.iter().all(|said| !said.is_current(None)));
         if begun && !complete {
             end(&mut shell);
         }
-        let left = TypingEvent::Deactivated(id, Front::Other);
-        for event in [TypingEvent::Activated(id), left, TypingEvent::Hidden(id)] {
-            shell.native(NativeEvent::Typing(event), now);
-        }
-        assert!(shell.panel().is_none(), "Chat closed");
+        close_chat(&mut shell, id, now);
         let mut closed = at(&mut shell, now);
         if !begun {
             text(&mut shell, LONG);
@@ -291,6 +300,32 @@ fn a_reply_leaves_for_good_once_chat_opens() {
         assert!(closed.copy.is_none_or(|copy| copy.reply.is_none()));
         assert_eq!(opened.said.len() + closed.said.len(), 0, "{complete}");
         assert!(shell.hold.answered.is_none(), "{complete}");
+    }
+}
+
+/// A hold that began in Chat, or went there while Kumo was thinking, keeps its reply off the peek
+/// once Chat closes; the next hold on the bare peek shows its own. Mutations: watch for Chat only
+/// from the first word; never forget it.
+#[test]
+fn a_reply_stays_off_the_peek_when_chat_showed_during_its_hold() {
+    for began in [true, false] {
+        let now = Instant::now();
+        let (mut shell, heard) = placed_ready(now);
+        let before = began.then(|| open_chat(&mut shell, now).0);
+        let (mut shell, _heard) = released_on((shell, heard), now);
+        answer(&mut shell, Phase::Thinking);
+        let id = before.unwrap_or_else(|| open_chat(&mut shell, now).0);
+        close_chat(&mut shell, id, now);
+        let _ = at(&mut shell, now);
+        answer(&mut shell, Phase::Answering);
+        text(&mut shell, LONG);
+        end(&mut shell);
+        let asked = at(&mut shell, now);
+        assert!(asked.copy.is_none_or(|copy| copy.reply.is_none()));
+        assert_eq!((asked.said.len(), shell.hold.covered), (0, true));
+        shell.apply_hold([Step::TurnBegan], now);
+        let _ = at(&mut shell, now);
+        assert!(!shell.hold.covered, "a new hold starts over");
     }
 }
 
