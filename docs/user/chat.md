@@ -183,8 +183,9 @@ that task. Changing your words closes the question the same way as Not now. If t
 
 On Windows, Kumochi tries to draw the first two finished diagrams in each completed answer as you
 scroll to them: SVG drawings and Mermaid flowcharts. **Show code** under a picture turns it back to
-its code, and **Show picture** returns it, drawing it again if need be. **Larger** draws a wide one
-bigger; scroll sideways in it, or Tab to it and use the Left and Right keys. Pictures are drawn on
+its code, and **Show picture** returns it, drawing it again if need be. **Expand**, or a
+click on the picture, opens it bigger over the chat; scroll in it, or Tab to it and use the arrow keys.
+**Close**, Esc or a click beside it closes it. Pictures are drawn on
 this computer, and nothing in a diagram can load anything from the web. A diagram Kumochi can't draw
 safely stays code, and so do all diagrams on a Mac.
 

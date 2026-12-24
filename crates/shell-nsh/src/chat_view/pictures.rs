@@ -17,6 +17,7 @@ use kumochi_shell_core::svg_draw::{
 };
 use kumochi_shell_core::threads::chat::RowKey;
 use nsh_core::element::{ImageSrc, Memo, Owner, Signal, Stored, signal, spawn, stored};
+use nsh_core::geometry::Points;
 
 use super::answer::diagram::Kind;
 use super::answer::picture::Spot;
@@ -79,6 +80,8 @@ impl Ink {
 pub(super) struct Form {
     pub(super) fit: Fit,
     pub(super) ink: Ink,
+    /// It is for the view over the chat, so a failure says nothing about the one in the message.
+    pub(super) expanded: bool,
 }
 
 /// A diagram's source. The same text in the other language is another diagram.
@@ -98,8 +101,6 @@ pub(super) struct Shown {
     /// The title the SVG gives itself.
     pub(super) title: Option<String>,
     pub(super) ink: Ink,
-    /// The width and height it is drawn at when no box limits it, in the source's units.
-    pub(super) natural: [f32; 2],
 }
 
 impl Shown {
@@ -110,7 +111,6 @@ impl Shown {
             size,
             title: svg.title(),
             ink,
-            natural: svg.size(),
         }
     }
 }
@@ -141,6 +141,17 @@ struct Card {
 /// A diagram's place: its answer, and how many of the answer's come before it.
 pub(super) type Place = (RowKey, usize);
 
+/// The picture shown over the chat.
+#[derive(Clone, PartialEq)]
+pub(super) struct Opened {
+    /// The visit it was opened in, which ends as its host hides.
+    pub(super) visit: u64,
+    pub(super) at: Place,
+    pub(super) source: Written,
+    /// The width of its card.
+    pub(super) width: Points,
+}
+
 struct Store {
     draw: Option<Draw>,
     /// Bumped by every change a card shows or waits for.
@@ -155,8 +166,9 @@ struct Store {
     refused: HashSet<u64>,
     /// The diagrams the person turned back to code.
     read: HashSet<Place>,
-    /// The diagrams the person made larger.
-    large: HashSet<Place>,
+    opened: Option<Opened>,
+    /// The opened picture couldn't be drawn for its view, which goes on showing the message's.
+    stuck: bool,
     hasher: RandomState,
     /// The stretch of the conversation all this is from, and how many came before it, since the
     /// same thread can be read again.
@@ -259,7 +271,8 @@ impl Pictures {
             spots: HashMap::new(),
             refused: HashSet::new(),
             read: HashSet::new(),
-            large: HashSet::new(),
+            opened: None,
+            stuck: false,
             hasher: RandomState::new(),
             stretch: Stretch::default(),
             turns: 0,
@@ -298,12 +311,6 @@ impl Pictures {
         self.0.with(|store| store.settled(source, form))
     }
 
-    /// Whether nothing more of `source` is drawn while the conversation is open.
-    pub(super) fn given_up(self, source: &Written) -> bool {
-        self.changed().get();
-        self.0.with(|store| store.given_up(source))
-    }
-
     /// Whether the person turned this diagram's picture back to its code.
     pub(super) fn reads_code(self, place: Place) -> bool {
         self.changed().get();
@@ -320,18 +327,23 @@ impl Pictures {
         self.change();
     }
 
-    /// Whether the person made this diagram's picture larger.
-    pub(super) fn enlarged(self, place: Place) -> bool {
+    /// The picture shown over the chat.
+    pub(super) fn opened(self) -> Option<Opened> {
         self.changed().get();
-        self.0.with(|store| store.large.contains(&place))
+        self.0.with(|store| store.opened.clone())
     }
 
-    /// Makes a picture larger, or its usual size again.
-    pub(super) fn resize(self, place: Place) {
+    /// Whether the opened picture stays at the size it has in its message.
+    pub(super) fn stuck(self) -> bool {
+        self.changed().get();
+        self.0.with(|store| store.stuck)
+    }
+
+    /// Shows a picture over the chat, or none.
+    pub(super) fn open(self, opened: Option<Opened>) {
         self.0.with(|store| {
-            if !store.large.remove(&place) {
-                store.large.insert(place);
-            }
+            store.opened = opened;
+            store.stuck = false;
         });
         self.change();
     }
@@ -427,14 +439,12 @@ impl Pictures {
             let draw = store.draw.clone()?;
             let cancel = Cancel::new();
             store.running = Some(cancel.clone());
-            // What this makes larger goes back to its usual size when that fails.
-            let large = store.large.contains(&at).then_some(at);
-            Some((draw, store.owner, cancel, large))
+            Some((draw, store.owner, cancel))
         });
         if shows {
             self.change();
         }
-        let Some((draw, owner, cancel, large)) = started else {
+        let Some((draw, owner, cancel)) = started else {
             return;
         };
         let (tell, told) = async_channel::bounded(1);
@@ -449,21 +459,21 @@ impl Pictures {
         owner.run(|| {
             drop(spawn(async move {
                 let drawn = told.recv().await.unwrap_or(Drawn::Refused);
-                self.landed(turn, source, form, large, drawn);
+                self.landed(turn, source, form, drawn);
             }));
         });
     }
 
-    fn landed(self, turn: u64, source: Written, form: Form, large: Option<Place>, drawn: Drawn) {
+    fn landed(self, turn: u64, source: Written, form: Form, drawn: Drawn) {
         self.0.with(|store| {
             store.running = None;
             if store.turns != turn {
                 return;
             }
             match drawn {
-                // It says nothing about the diagram at its usual size, or about any other.
-                Drawn::Refused | Drawn::Unknown if large.is_some() => {
-                    store.large.retain(|place| Some(*place) != large);
+                Drawn::Refused | Drawn::Unknown if form.expanded => {
+                    let opened = store.opened.as_ref();
+                    store.stuck |= opened.is_some_and(|opened| opened.source == source);
                 }
                 Drawn::Picture(shown) => {
                     store.busy = 0;
@@ -499,7 +509,7 @@ impl Pictures {
             store.kept.clear();
             store.refused.clear();
             store.read.clear();
-            store.large.clear();
+            store.opened = None;
             store.busy = 0;
             if let Some(cancel) = &store.running {
                 cancel.cancel();

@@ -48,10 +48,11 @@ pub(super) enum Stopped {
     Refused,
 }
 
-/// What a press of Esc goes to, in Esc's order: a pending hold, the File issue question, an open
-/// question, a playing voice sample, then the panel's own decision.
+/// What a press of Esc goes to, in Esc's order: a pending hold, what is expanded over the chat, the
+/// File issue question, an open question, a playing voice sample, then the panel's own decision.
 enum EscapeTaker {
     Hold,
+    Expanded,
     Consent,
     Question,
     Sample,
@@ -98,6 +99,10 @@ impl Shell {
                 self.hold_cancel();
                 return (Escape::Ignore, reached);
             }
+            EscapeTaker::Expanded => {
+                self.chat.close_expanded();
+                return (Escape::Ignore, reached);
+            }
             EscapeTaker::Consent => {
                 self.issue_cancel();
                 return (Escape::Ignore, reached);
@@ -142,6 +147,8 @@ impl Shell {
     fn escape_taker(&self, panel: Panel) -> EscapeTaker {
         if self.hold.state.escape_owner().is_some() {
             EscapeTaker::Hold
+        } else if self.chat.expanded().is_some() {
+            EscapeTaker::Expanded
         } else if self.issue_consent_open() {
             EscapeTaker::Consent
         } else if self.asking() {

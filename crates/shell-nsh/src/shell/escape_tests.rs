@@ -186,6 +186,26 @@ fn esc_on_a_live_run_fences_it_stops_its_speaker_and_kumo_is_ready_once_it_is_qu
     );
 }
 
+/// Mutation: let Kumo's stop come before what is expanded.
+#[test]
+fn esc_closes_what_is_expanded_first_and_stops_kumo_on_the_next_press() {
+    let (mut shell, heard) = spoken();
+    let _ = shell.apply(run_state(5, Phase::Answering));
+    speak(&shell, Some((5, Instant::now() + LONG)));
+    tick(&mut shell, Instant::now());
+    shell.chat.expand(Some(1));
+    let before = shell.chat.version();
+    press(&mut shell, SpeechEscapeOwner::Panel);
+    assert_eq!(shell.chat.expanded(), None);
+    assert_ne!(shell.chat.version(), before, "the view hears of it");
+    assert!(controls(&heard).is_empty() && speaker_stops(&shell).is_empty());
+    press(&mut shell, SpeechEscapeOwner::Panel);
+    assert!(matches!(
+        controls(&heard).as_slice(),
+        [ControlToBrain::Stop { run: RunId(5), .. }]
+    ));
+}
+
 /// Mutations: tell the brain about a tail; stop a tail as a live run.
 #[test]
 fn esc_on_an_ended_runs_tail_stops_only_its_speaker() {
