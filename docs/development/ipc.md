@@ -246,8 +246,9 @@ binaries.
 The appended `HoldScreen { gesture, outcome }` says what a screen hold, or a voice hold whose model
 can't be sent images, carried into its turn, once: `Attached` for the window's image when a send carrying it settles after attempting a
 write, or, when its
-run's first request starts, `NotIncluded` with one of seven fixed classes, the last of them, `ModelCantSee`, appended for a hold whose
-thread is pinned to a model that can't be sent images. Nothing in it names a window. A history
+run's first request starts, `NotIncluded` with one of eight fixed classes. The last two are appended: `ModelCantSee` for a hold whose
+thread is pinned to a model that can't be sent images, and `Mirrored` for a display under the pointer
+that is mirrored. Nothing in it names a window. A history
 page carries the same value on the turn's user event as the appended
 `PageEventKind::HeldTurn { screen }` (tag 6), read from the run's stored `screen`
 ([store](store.md#tables)). The value is stored with the turn, before any request exists. A
@@ -417,8 +418,11 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
 
 `ScreenReleaseVisible` (tag 48) appends the same release with a display and a visible path
 instead of the opaque `PointerPath`. Each retained point has one nonzero opacity byte. The path
-is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,602 bytes.
-The release pointer and its visible samples must be inside the named display. All lease, model,
+is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,613 bytes.
+`display`, after the pointer, is an optional `DisplayId`: an opaque nonzero 64-bit name for the display the
+pointer was on, read with the pointer in one read of the arrangement. The Mac sends Quartz's
+display ID and Windows sends none. The trail's display is only a rectangle, which another display
+can take over. The release pointer and its visible samples must be inside the named display. All lease, model,
 notice and deadline checks are shared. Neither release records its ink; the new variant does
 not change tag 30 or the cross-build bootstrap. NativeShell uses the visible variant even if
 it drew the budget fallback stroke: that receipt records full opacity for every point. A nonempty
@@ -1833,11 +1837,11 @@ Each `TextSubmit` now carries `turn: u32`, counted from one per connection, and
 sends `None` for a message with no picture: a queued pair refuses `Screen` only with the shared
 `TYPED_SCREEN` switch off, and refuses `Include` always. A
 `Screen` turn's words leave room for the release and the model such words were sent on to, at
-their longest encoding (132 bytes, not 64), a refusal before its run is named gives them back,
+their longest encoding (143 bytes, not 64), a refusal before its run is named gives them back,
 and Esc follows any `Stop` with `CancelPictured { through }` only when a turn it stops asked for
 the screen before its run was named. No shell sends `Include { lease }`. The appended
 `Screen(Box<TypedRelease>)` carries a typed send's covered screen: its `lease`, the send's
-`t_qpc`, `excluded_qpc`, the `pointer` and the offer `notice` the check was ticked under. Its
+`t_qpc`, `excluded_qpc`, the `pointer`, its `display` as in `ScreenReleaseVisible`, and the offer `notice` the check was ticked under. Its
 `Debug` prints only the lease. The brain refuses `Include` on every pair, and
 `Screen` too with `TYPED_SCREEN` off, in order with the plain turns around them: the turn is counted and
 answered by `TurnRefused` and then `CaptureFailed { Turn(turn), Cancelled }`, which ends the

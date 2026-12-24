@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::geometry::ReleasePointer;
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{AppearanceSettings, DockPosition, GestureId, LeaseGeneration};
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::escape::{Escape, EscapeAsk, SpeechEscapeOwner};
@@ -383,6 +383,8 @@ pub(crate) enum HoldKey {
         qpc: u64,
         /// Where the pointer was as the keys came up; none for an end the keys didn't see.
         pointer: Option<ReleasePointer>,
+        /// The display that pointer was on; none where the system names none.
+        display: Option<DisplayId>,
         /// The chord's keys still down through the release, which the screen watch ignores.
         held: TalkHeld,
         /// Read in the layout still in front, with the talk Esc trusted once it went back: only then

@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use block2::RcBlock;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, Message};
@@ -146,13 +146,21 @@ impl DisplayWatch {
 /// exactly, or while the primary doesn't. Any thread.
 #[must_use]
 pub fn cursor() -> Option<PhysicalPoint> {
+    pointed().map(|(point, _)| point)
+}
+
+/// [`cursor`], with the display it's on by the ID the screen worker checks. One read of the
+/// arrangement gives both, so a change can't put another display under the point in between.
+#[must_use]
+pub fn pointed() -> Option<(PhysicalPoint, Option<DisplayId>)> {
     // shortcut: each read lists and maps the displays again, about 70 µs and a few allocations in
     // a debug build; keep the mapping behind `DisplayWatch` once the Mac's drawing host samples
     // the pointer every stage tick.
     let event = CGEvent::new(None)?;
     let at = CGEvent::location(Some(&event));
     let desktop = Desktop::map(&screens().ok()?).ok()?;
-    desktop.physical([at.x, at.y]).map(|(_, point)| point)
+    let (display, point) = desktop.physical([at.x, at.y])?;
+    Some((point, display.name()))
 }
 
 /// The primary display's whole rectangle on physical pixels, at the origin, and its scale, read
@@ -432,10 +440,12 @@ mod tests {
         );
         let pixel_width = f64::from(u32::try_from(origin.pixels[0]).expect("fits"));
         assert_eq!(f64::from(scale), pixel_width / origin.points[0]);
-        let point = cursor().expect("the pointer is on a display that maps");
+        let (point, name) = pointed().expect("the pointer is on a display that maps");
         let mapped = kumochi_protocol::geometry::quartz::displays(&screens);
         assert!(
-            mapped.iter().any(|display| display.bounds.contains(point)),
+            mapped
+                .iter()
+                .any(|display| display.bounds.contains(point) && display.name() == name),
             "{screens:?} {mapped:?}"
         );
     }

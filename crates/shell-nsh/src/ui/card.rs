@@ -611,12 +611,13 @@ pub(crate) mod tests {
     }
 
     /// Every sentence the peek shows on two lines: why a hold's screen was left out, or a drawing's.
-    const NOTICES: [Text; 10] = [
+    const NOTICES: [Text; 11] = [
         Text::ScreenNotIncludedModel,
         Text::ScreenNotIncludedNotReady,
         Text::ScreenNotIncludedNothingThere,
         Text::ScreenNotIncludedCantShare,
         Text::ScreenNotIncludedPictureTooLarge,
+        Text::ScreenNotIncludedMirrored,
         Text::ScreenNotIncludedTurnedOff,
         Text::ShowScreenChanged,
         Text::DrawingReplacementFailed,

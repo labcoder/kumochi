@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use kumochi_protocol::constants::TYPED_SCREEN;
-use kumochi_protocol::geometry::ReleasePointer;
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin, ThreadId};
 use kumochi_shell_core::custody::{EditorId, SlotKey, Source};
 use kumochi_shell_core::link::Outgoing;
@@ -84,6 +84,7 @@ pub(super) struct ScreenSend {
     check: ScreenCheck,
     t_qpc: u64,
     pointer: ReleasePointer,
+    display: Option<DisplayId>,
     /// The input counter after the last exclude, once covered.
     excluded_qpc: Option<u64>,
 }
@@ -269,11 +270,11 @@ impl Shell {
         };
         let pair = self.open_session().map(|session| session.generation());
         let t_qpc = self.counter.and_then(|read| u64::try_from(read()).ok());
-        let pointer = match &self.scenes {
-            Scenes::Drawn(drawings) => (drawings.cursor)().map(|(point, _)| ReleasePointer(point)),
+        let pointed = match &self.scenes {
+            Scenes::Drawn(drawings) => (drawings.pointed)(),
             Scenes::Refused(_) => None,
         };
-        let (Some(pair), Some(t_qpc), Some(pointer)) = (pair, t_qpc, pointer) else {
+        let (Some(pair), Some(t_qpc), Some((pointer, display))) = (pair, t_qpc, pointed) else {
             let text = Some(Text::TypedScreenFailed);
             return self.chat.0.borrow_mut().unsent(owed, source.editor, text);
         };
@@ -288,6 +289,7 @@ impl Shell {
             check,
             t_qpc,
             pointer,
+            display,
             excluded_qpc: None,
         });
         if self
@@ -335,6 +337,7 @@ impl Shell {
             ticked,
             t_qpc,
             pointer,
+            display,
             excluded_qpc,
             check,
             ..
@@ -349,7 +352,7 @@ impl Shell {
         else {
             return self.typed_refused(turn, owed, source, lease);
         };
-        let release = ticked.release(lease, t_qpc, excluded_qpc, pointer);
+        let release = ticked.release(lease, t_qpc, excluded_qpc, pointer, display);
         let audio = self.link.audio_session();
         let sent = {
             let mut m = self.chat.0.borrow_mut();

@@ -807,6 +807,7 @@ screen-not-included-cant-share = Screen not included: that window can't be share
 screen-not-included-unreadable = Screen not included: something is drawn over the window under your pointer, so I couldn't tell which one you meant
 screen-not-included-too-large = Screen not included: the window image was too large
 screen-not-included-changed = Screen not included: the window changed
+screen-not-included-mirrored = Screen not included: screenshots don't work on a mirrored display yet
 screen-not-included-turned-off = Screen not included: you turned screen sharing off
 screen-history-attached = A screenshot of the window under your pointer may have been sent with this message. { $app } does not save the image in chat history.
 show-screen = { $assistant } can see what you see

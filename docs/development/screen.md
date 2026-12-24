@@ -288,8 +288,12 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   `kumochi_protocol::geometry::quartz::displays`, the one the shell places with
   ([presence.md](presence.md)). A point on no display that maps refuses `Layout`: past the
   desktop, in the gap beside a display below the largest scale, or on a display left out for a
-  fractional scale, a fractional rectangle or being a mirror's copy. A point on a mirrored
-  display refuses `Layout` too, though the shell places onto one: whether ScreenCaptureKit's
+  fractional scale, a fractional rectangle or being a mirror's copy. A display's rectangle isn't
+  its own: it depends on the arrangement and the largest scale, so when a display leaves,
+  another can take over its rectangle. So the release names its display by Quartz's ID, and the
+  first read, before anything is asked of the system, refuses `DisplayChanged` unless the display
+  under the point has that ID. A release that names none is refused the same way. A point on a
+  mirrored display refuses `Mirrored`, though the shell places onto one: whether ScreenCaptureKit's
   picture of a mirrored display has its mode's pixel size hasn't been measured, and capture of
   one waits on that measurement. A display that can't be captured refuses only its own points. In
   order, it checks the nonzero stamp, the display's size (`Invalid` over 8,192 pixels, before
@@ -505,8 +509,10 @@ The brain's side is the hold client below. OCR and Supersede remain A6c.
 `Capturer::capture_display` takes one frame of the monitor nearest a point, with the pointer
 drawn. It reads the monitor's bounds and effective DPI, makes a capture item for that monitor,
 refuses `DisplayChanged` unless the item's size equals the bounds, and returns the bounds with
-the frame. The worker's `Display { key, ticket, point, excluded, ink }` request runs it
-under the ticket rules: an expired, reused or stale ticket refuses. The hold client's `display` sends it for a screen hold's release (below).
+the frame. The worker's `Display { key, ticket, point, display, excluded, ink }` request runs it
+under the ticket rules: an expired, reused or stale ticket refuses. `display` is the ID the shell
+read with the point. The Mac worker checks it; Windows is sent none, so a monitor that takes over
+another's rectangle and DPI before the capture still passes there (OSC-1994). The hold client's `display` sends it for a screen hold's release (below).
 
 Only the shell's exclusion lease keeps Kumochi's windows out of a display frame, and exclusion
 takes effect when Windows next redraws. So the capture takes `excluded`, the performance-counter
@@ -783,6 +789,7 @@ After the terminal, or for any other lease, a lapse is ignored.
 | Class | Worker answers |
 |---|---|
 | `NotReady` | `Expired`, `Unsupported` (which also turns display capture off until the brain restarts, below), `NotPermitted` and `Layout` (which don't, since a grant or a display change can come later), `Busy`, a fault, a loss or the deadline, a lapsed lease, a recognition or release too old for its lease, a refused release, or still `Armed` when the words are; `Reused` too, with a `debug_assert`, because only a brain bug sends it |
+| `Mirrored` | `Mirrored` (macOS) |
 | `NothingThere` | `NoWindow`, which no worker sends now |
 | `CantShare` | `Excluded` (macOS), and `Minimized`, `Cloaked`, `Elevated` and `Protected`, which no worker sends now |
 | `Unreadable` | `Ambiguous` and `Unmasked`, which no worker sends now |

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::foreground;
 use kumochi_shell_core::platform::macos::desktop::{self, TransparencyWatch};
 use kumochi_shell_core::platform::macos::keys::input_stamp;
@@ -97,6 +97,10 @@ impl Watch for Mac {
     fn primary_display() -> Option<(PhysicalRect, f32)> {
         let (bounds, scale) = desktop::primary_display()?;
         Some((bounds, f32::from(u16::try_from(scale).ok()?)))
+    }
+
+    fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
+        desktop::pointed().map(|(point, display)| (ReleasePointer(point), display))
     }
 }
 

@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::geometry::ReleasePointer;
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::TalkEscape;
 use kumochi_shell_core::input::hold::{Delivery, Fence, HoldPresses, Intent};
@@ -50,6 +50,10 @@ pub(crate) trait ChordKeys {
     fn legacy() -> Legacy;
     /// Where the pointer is as the keys see an event; none when it can't be read.
     fn pointer() -> Option<ReleasePointer>;
+    /// The same at a release, with the display it's on where the system names one.
+    fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
+        Self::pointer().map(|pointer| (pointer, None))
+    }
     /// The input stamp the brain reads with a hold's edges.
     fn input_stamp() -> u64;
 }
@@ -429,12 +433,14 @@ impl<K: ChordKeys> Hold<K> {
                 }
                 Intent::End { gesture, cancelled } => {
                     self.give_talk_back();
+                    let pointed = K::pointed();
                     hold(HoldKey::End {
                         gesture,
                         cancelled,
                         released_at: at.instant,
                         qpc: K::input_stamp(),
-                        pointer: K::pointer(),
+                        pointer: pointed.map(|(pointer, _)| pointer),
+                        display: pointed.and_then(|(_, display)| display),
                         held: at.held,
                         continuous: at.layout_current() && keys.escape_trusted(),
                     });
@@ -491,6 +497,7 @@ impl<K: ChordKeys> Hold<K> {
                 released_at: at,
                 qpc,
                 pointer: None,
+                display: None,
                 held: TalkHeld::default(),
                 continuous: false,
             });
@@ -550,7 +557,7 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use async_channel::Receiver;
-    use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
+    use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, ReleasePointer};
     use kumochi_protocol::message::{GestureId, ShortcutChord};
     use kumochi_shell_core::escape::TalkEscape;
     use kumochi_shell_core::input::shortcut::{self as custom, Modifier, Wants};
@@ -565,6 +572,7 @@ pub(crate) mod tests {
     use crate::platform::shortcut::Lease;
 
     const POINTER: Option<ReleasePointer> = Some(ReleasePointer(PhysicalPoint([3, 4])));
+    const DISPLAY: Option<DisplayId> = DisplayId::new(5);
     pub(crate) const STAMP: u64 = 77;
 
     thread_local! {
@@ -605,6 +613,10 @@ pub(crate) mod tests {
 
         fn pointer() -> Option<ReleasePointer> {
             POINTER
+        }
+
+        fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
+            POINTER.map(|pointer| (pointer, DISPLAY))
         }
 
         fn input_stamp() -> u64 {
@@ -770,6 +782,31 @@ pub(crate) mod tests {
             .filter(|told| matches!(told, NativeEvent::Keys { .. }))
             .count();
         assert_eq!(sent, 0);
+    }
+
+    /// The end names the display its pointer was read on.
+    /// Mutation: send none.
+    #[test]
+    fn an_end_names_the_display_its_pointer_was_read_on() {
+        let (hold, heard) = wired(ready());
+        let keys = Fake { refuse: false };
+        let due = chord(&hold, &keys, Edge::Down, Instant::now()).expect("a deadline");
+        deliver(&hold, &keys, Event::Deadline, due);
+        chord(&hold, &keys, Edge::Up, due);
+        let ends: Vec<_> = told(&heard)
+            .into_iter()
+            .filter_map(|told| match told {
+                NativeEvent::Hold {
+                    key:
+                        HoldKey::End {
+                            pointer, display, ..
+                        },
+                    ..
+                } => Some((pointer, display)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [(POINTER, DISPLAY)]);
     }
 
     /// The keys' talk Esc, pointer and input stamp reach a recognized hold and its end; refused

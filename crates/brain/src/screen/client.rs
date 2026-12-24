@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use kumochi_protocol::geometry::PhysicalPoint;
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
@@ -166,9 +166,10 @@ impl HoldClient {
         self.inner.lost()
     }
 
-    /// Captures the display nearest `point` for `owner`, drawn after `excluded`, the shell's
-    /// exclusion stamp, with `ink` to paint when it's sealed, under a ticket that runs out at
-    /// `deadline` or [`MAX_TTL`] after the worker receives it, whichever is sooner.
+    /// Captures the display nearest `point`, which the shell named `display`, for `owner`,
+    /// drawn after `excluded`, the shell's exclusion stamp, with `ink` to paint when it's sealed,
+    /// under a ticket that runs out at `deadline` or [`MAX_TTL`] after the worker receives it,
+    /// whichever is sooner.
     ///
     /// # Errors
     /// `Refused(Stale)` for a retired hold or typed turn, without asking the worker; otherwise
@@ -178,6 +179,7 @@ impl HoldClient {
         &self,
         owner: Owner,
         point: PhysicalPoint,
+        display: Option<DisplayId>,
         excluded: u64,
         ink: impl Into<super::ink::ReleaseInk>,
         deadline: CaptureDeadline,
@@ -187,6 +189,7 @@ impl HoldClient {
                 key,
                 ticket,
                 point,
+                display,
                 excluded,
                 ink,
             },
@@ -194,6 +197,7 @@ impl HoldClient {
                 key,
                 ticket,
                 point,
+                display,
                 excluded,
                 ink,
             },

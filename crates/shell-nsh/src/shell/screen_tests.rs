@@ -8,7 +8,7 @@ use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, ReleasePointer};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_protocol::message::{
     CaptureFailure, ChoiceRead, ChoiceRev, ConnectionKind, ControlToBrain, ControlToShell,
     DataToBrain, DataToShell, DockPosition, Effort, GestureId, HoldStatus, Incarnation,
@@ -49,6 +49,8 @@ const PRIMARY_BOUNDS: PhysicalRect = PhysicalRect {
     origin: [0, 0],
     size: [2560, 1440],
 };
+/// The display the pointer was read on.
+const NAMED: Option<DisplayId> = DisplayId::new(5);
 /// The input counter before the cover's first answer.
 const BASE: i64 = 1_000;
 /// The slots this shell has windows in.
@@ -423,6 +425,7 @@ fn unread_with(
     let (painter, stage) = fixture::painter();
     let mut drawings = Drawings::new(staged(), painter, spawn, system_dark);
     drawings.cursor = Box::new(|| None);
+    drawings.pointed = || None;
     drawings.display_at = |_| None;
     drawings.primary = || Some((PRIMARY_BOUNDS, 1.0));
     shell.scenes = Scenes::Drawn(Box::new(drawings));
@@ -567,6 +570,7 @@ fn end(at: PhysicalPoint, released_at: Instant) -> HoldKey {
         released_at,
         qpc: 3,
         pointer: Some(ReleasePointer(at)),
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     }
@@ -1272,6 +1276,7 @@ fn a_fenced_end_while_starting_stops_the_watch_and_sends_nothing() {
         released_at: now,
         qpc: 4,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: false,
     };
@@ -2251,6 +2256,7 @@ fn a_release_the_keys_read_discontinuous_sends_no_screen() {
         released_at: now,
         qpc: 3,
         pointer: Some(ReleasePointer(ACROSS)),
+        display: None,
         held: TalkHeld::default(),
         continuous: false,
     };
@@ -2815,6 +2821,62 @@ fn a_stable_secondary_display_releases_without_the_primary_trail() {
     }
 }
 
+/// The release names the display its keys saw the pointer on, whether it goes at once or waits
+/// for its frozen line. Mutations: drop the display as the release waits; name none.
+#[test]
+fn a_hold_s_release_names_the_display_its_keys_saw_the_pointer_on() {
+    for pending in [false, true] {
+        let now = Instant::now();
+        let down = now.checked_sub(Duration::from_millis(1250)).unwrap();
+        let (mut shell, stage, heard) = screen_ready(down);
+        let (join, _) = screen_hold(&mut shell, &stage, down);
+        if pending {
+            let Scenes::Drawn(drawings) = &mut shell.scenes else {
+                unreachable!("the shell draws");
+            };
+            drawings.cursor = Box::new(move || Some((ACROSS, down)));
+            shell.stage(stage.tick_at(down, Some(Duration::from_millis(8))));
+            shell.drawn();
+        }
+        told(&heard);
+        shell.link.microphone_gate().release(G1);
+        let mut up = end(ACROSS, now);
+        if let HoldKey::End { display, .. } = &mut up {
+            *display = NAMED;
+        }
+        key(&mut shell, up, now);
+        assert_eq!(shell.picture_due().is_some(), pending);
+        if pending {
+            shell.stage_at(stage.hold_answer(1251, None).expect("moving frame"), now);
+            shell.drawn();
+            let frozen = stage.hold_answer(1250, Some(now)).expect("frozen frame");
+            shell.stage_at(frozen, now + Duration::from_nanos(1));
+        }
+        let excludes = snapshots(&mut shell, now);
+        land(&mut shell, excludes, now);
+        let exclude = drawing_exclude(&stage);
+        drawing_excluded(&mut shell, &stage, exclude, now);
+        let lease = start(&mut shell).expect("the watch starts");
+        receipt(&mut shell, join, now);
+        watch_started(&mut shell, lease, now);
+        let sent = told(&heard);
+        let [
+            ControlToBrain::ScreenReleaseVisible {
+                pointer, display, ..
+            },
+            ControlToBrain::KeyUp { .. },
+        ] = &sent[..]
+        else {
+            panic!("one screen release, then one key-up: {sent:?}");
+        };
+        assert_eq!(
+            (*pointer, *display),
+            (ReleasePointer(ACROSS), NAMED),
+            "pending: {pending}"
+        );
+    }
+}
+
 #[test]
 fn a_refused_primary_stroke_cannot_release_on_a_stable_secondary_display() {
     for (key_first, cut) in [(false, false), (true, false), (false, true)] {
@@ -3351,6 +3413,7 @@ fn typed_ready(now: Instant) -> Typed {
         unreachable!("the shell draws");
     };
     drawings.cursor = Box::new(move || Some((ACROSS, now)));
+    drawings.pointed = || Some((ReleasePointer(ACROSS), NAMED));
     drawings.open();
     let asked: Vec<_> = (stage.controls().into_iter())
         .filter(|asked| !matches!(asked, Asked::Tick))
@@ -3557,6 +3620,7 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
         t_qpc: u64::try_from(BASE).expect("positive"),
         excluded_qpc: 1_004,
         pointer: ReleasePointer(ACROSS),
+        display: NAMED,
         notice,
     };
     assert_eq!(
@@ -4993,7 +5057,7 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
 /// and at the limit it cuts and waits. Mutation: check the plain frame.
 #[test]
 fn a_ticked_press_over_speech_reads_the_pictured_limit_before_it_cuts() {
-    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 132;
+    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 143;
     for (len, cuts) in [(limit + 1, false), (limit, true)] {
         let now = Instant::now();
         let (mut typed, source) = ticked_box(now);

@@ -15,7 +15,7 @@ use crate::screen::frame::RawFrame;
 use crate::screen::mask::MaskSink;
 use crate::screen::reader::ThreadedReader;
 use crate::supervise::write_message;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, WindowRef};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, WindowRef};
 
 mod display;
 mod replacement;
@@ -53,6 +53,7 @@ fn context_for(id: u64, owner: Owner) -> Request {
         },
         ticket: TicketWire::new(CaptureId(id), id, [91; 16], 30_000, FAR),
         point: PhysicalPoint([1, 1]),
+        display: None,
         excluded: 1,
         ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
     }
@@ -145,12 +146,16 @@ struct Fake {
     sampled: mpsc::Sender<thread::ThreadId>,
     _local: Rc<()>,
 }
+/// A display the shell named that the fake doesn't find under the point.
+const GONE: Option<DisplayId> = DisplayId::new(404);
+
 impl Capturer for Fake {
     /// One frame of the fake's monitor, after the `foreground` gate before sampling and the
-    /// `capture` gate after; one reserved point simulates a changed display.
+    /// `capture` gate after; one reserved point, and the display [`GONE`], simulate a changed one.
     fn capture_display(
         &mut self,
         point: PhysicalPoint,
+        display: Option<DisplayId>,
         _: u32,
         _: u64,
         _: Deadline,
@@ -167,7 +172,7 @@ impl Capturer for Fake {
         if let Some(gate) = self.capture.take() {
             gate.wait();
         }
-        if point == PhysicalPoint([-1, 1]) {
+        if point == PhysicalPoint([-1, 1]) || display == GONE {
             return Err(Refusal::DisplayChanged.into());
         }
         if let Some(failure) = self.completion.take() {
@@ -833,6 +838,7 @@ fn protocol_debug_redacts_the_outer_tree_and_ticket() {
         key: key(1),
         ticket: TicketWire::new(CaptureId(1), 1, *nonce, 30_000, FAR),
         point: PhysicalPoint([1, 1]),
+        display: None,
         excluded: 1,
         ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
     };
