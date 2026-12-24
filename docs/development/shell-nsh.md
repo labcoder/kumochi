@@ -2009,9 +2009,9 @@ and both of Privacy's questions at 125, 175 and 225%, and fails on text or a con
 shortened, overlaps, or is cut by anything around it.
 
 Every button in words grows with its text, in one place (`height` in `ui/button.rs`): it is never
-shorter than its label's line, so a compact button is 28 points tall up to 150% text and 42 at 225%. What keeps room for one, such as Latest's slot, Copy's
-row and the place for Dismiss one…, reads `compact_height` and grows with it. An icon button stays
-28 points square.
+shorter than its label's line, so a compact button is 28 points tall up to 150% text and 42 at
+225%. What keeps room for one, such as Latest's slot, Copy's row and the place for Dismiss one…,
+reads `compact_height` and grows with it. An icon button stays 28 points square.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
 its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
