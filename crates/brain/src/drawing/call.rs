@@ -373,6 +373,8 @@ pub(super) struct RunLedger {
     /// A call failed, so the next calls are the repair round.
     failed: bool,
     exhausted: bool,
+    /// The build whose compact call was refused for marks on one spot. A later one's are drawn.
+    same_spot: Option<BuildKey>,
     /// The shell refused a step it committed, or the scene holding one.
     pub(super) shell_refused: bool,
     /// A replacement it drew failed before anything of it was shown, so this thread's earlier
@@ -589,7 +591,14 @@ impl Drawing {
         } else {
             Err(small::SmallError::StaleTarget)
         };
-        match small::create_or_add(args, &name, current) {
+        let (run, build) = (call.run, call.build);
+        let told = self
+            .runs
+            .iter()
+            .find(|ledger| ledger.run == run)
+            .and_then(|ledger| ledger.same_spot);
+        // A round's calls were written together, so only a later one has read the refusal.
+        match small::create_or_add(args, &name, current, told.is_none() || told == build) {
             Ok(small::Expansion { plan, notes }) => {
                 self.calls[at].small = Some(notes);
                 match plan {
@@ -610,6 +619,9 @@ impl Drawing {
                 }
             }
             Err(error) => {
+                if matches!(error, small::SmallError::SameSpot) {
+                    self.ledger(run).same_spot = build;
+                }
                 self.end(at, Some(error.call_error()), out);
                 None
             }
@@ -1625,6 +1637,7 @@ impl Drawing {
                     rejected: 0,
                     failed: false,
                     exhausted: false,
+                    same_spot: None,
                     shell_refused: false,
                     loss: None,
                     loss_told: false,

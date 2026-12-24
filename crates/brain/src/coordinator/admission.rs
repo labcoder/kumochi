@@ -46,6 +46,8 @@ pub struct BuildContext {
     pub(crate) drawings: crate::drawing::Digest,
     pub(crate) picture_models: Vec<(Route, Vec<ModelSlug>)>,
     pub(crate) key_results: Vec<(CallId, crate::dispatch::ToolOutput)>,
+    /// The run's stored rounds that held a refused compact drawing.
+    pub(crate) refused_draws: u32,
 }
 
 impl PartialEq for BuildContext {
@@ -59,6 +61,7 @@ impl PartialEq for BuildContext {
             && self.drawings == other.drawings
             && self.picture_models == other.picture_models
             && self.key_results == other.key_results
+            && self.refused_draws == other.refused_draws
     }
 }
 impl Eq for BuildContext {}
@@ -328,6 +331,7 @@ impl Coordinator {
         } else {
             current.tools.key_results.clone()
         };
+        let refused_draws = current.refused_draws;
         let (drawings, picture_models) = (self.drawing.digest(thread), self.picture_models());
         let mut build = Build::new(key, exposed, None, control.clone());
         build.screen_digests = drawings
@@ -360,6 +364,7 @@ impl Coordinator {
             drawings,
             picture_models,
             key_results,
+            refused_draws,
         })));
     }
 

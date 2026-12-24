@@ -662,6 +662,54 @@ Drawings on screen: [{"begin":{"name":"box"},"objects":[]}]"#,
     }
 }
 
+/// An answer whose drawings were refused gets the tool for three more rounds, or fewer once they
+/// don't fit beside it, then only words.
+#[test]
+fn an_answer_keeps_the_tool_for_three_refused_retries_while_they_fit() {
+    const TOLD: &str = "You can't draw any more in this answer";
+    let mut world = world("ctx-local-refused");
+    let (task, _) = world.run(None, "ask", None);
+    on_local(&mut world, task);
+    let current = local_round(&mut world, task, ToolOutput::Text("drawn: []".to_owned()));
+    let run = local_snapshot(task);
+    let none = crate::drawing::Digest::default();
+    let at = |refused_draws, bound| {
+        let limits = Limits {
+            bound,
+            refused_draws,
+            ..Window::of(None).limits()
+        };
+        limited(&world, &run, (task, current), &none, limits)
+    };
+    let offer = |built: &Built| {
+        let request = &built.request;
+        assert!(!request.instructions.contains("is too small"));
+        (request.tools.len(), request.instructions.contains(TOLD))
+    };
+    for (refused, offered) in [
+        (0, (1, false)),
+        (1, (1, false)),
+        (3, (1, false)),
+        (4, (0, true)),
+    ] {
+        let built = at(refused, BOUND).expect("built");
+        assert_eq!(offer(&built), offered, "{refused}");
+    }
+
+    // The oldest turn goes first, so what's left is the answer's own turn and round.
+    let mut whole = at(1, BOUND).expect("built").request;
+    whole.input.drain(..whole.input.len() - 4);
+    let bound = crate::context::bound::request_bytes(&whole);
+    assert_eq!(offer(&at(1, bound).expect("fits")), (1, false));
+    assert!(matches!(
+        at(0, bound - 1),
+        Err(BuildError::TooLarge { room: None })
+    ));
+    let words = at(1, bound - 1).expect("words fit");
+    assert_eq!(offer(&words), (0, true));
+    assert!(crate::context::bound::request_bytes(&words.request) < bound);
+}
+
 /// The store stops reading at a run boundary by what it holds, which counts what a narration's row
 /// keeps beside its text though no request carries that: older runs left unread are left out, even
 /// when all that was read fits.

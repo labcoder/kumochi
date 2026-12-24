@@ -484,6 +484,7 @@ fn page_forwarding_leaves_the_current_run_and_its_pending_writes_alone() {
                 drawings: crate::drawing::Digest::default(),
                 picture_models: Vec::new(),
                 key_results: Vec::new(),
+                refused_draws: 0,
             }))
         ])
     );

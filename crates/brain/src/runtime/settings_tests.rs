@@ -1006,6 +1006,7 @@ fn build(run: u64, attempt: u64, snapshot: Option<RunSnapshot>) -> BuildContext 
         drawings: crate::drawing::Digest::default(),
         picture_models: Vec::new(),
         key_results: Vec::new(),
+        refused_draws: 0,
     }
 }
 

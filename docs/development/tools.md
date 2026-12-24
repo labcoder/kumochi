@@ -196,9 +196,12 @@ same checked records. Labels match exactly; numbered stages become ordinary step
 stages start at 1 and an addition's at any number. Links are grouped by stage number, whatever order
 they came in; a gap, or a link with no number after a later stage, is refused. Empty lists
 are ignored. When the links contain items they win and the result says the shapes were skipped,
-unless a shape has words that no link names: that call is refused and asks for every box in `links`.
-Shapes that don't read never refuse the links. The schema asks for each shape's color and position; the color `default` is none, and the reader
-still takes a shape without either. Adding a link already in the diagram writes nothing. A text shape merges only with one identical shape label
+unless a shape has words that no link names: that call is refused, and the refusal gives the links to
+add. Shapes that don't read never refuse the links. The schema asks for each link's stage and each
+shape's color and position; the color `default` is none, and the reader still takes a link or a shape
+without them. A shape drawing declares the default canvas, so a lone mark stays on its side. Two marks
+of one size on one spot, words aside, are refused until a round after the refusal; from then on the
+answer's marks are drawn as sent. Nothing is moved. Adding a link already in the diagram writes nothing. A text shape merges only with one identical shape label
 at the same position.
 
 Links with no matching box names start a new drawing. Additions are only to a diagram whose first

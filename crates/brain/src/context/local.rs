@@ -23,10 +23,14 @@ use crate::store::{Reader, StoreError};
 /// templates refuse a user's message that doesn't follow the assistant's words.
 const NO_REPLY: &str = "[No final reply was recorded.]";
 
+/// The refused drawings an answer may hold: the first and three retries.
+const REFUSED_DRAWS: u32 = 4;
+
 /// Builds the next request of local `run` in `thread` within `limits`, keeping the newest whole
 /// runs that fit, then ends `snapshot`. It reads the runs stored for this server, and what was said
 /// in cloud ones; another local server's are left out. The model is offered `draw` alone, or no
-/// tool and an instruction saying it can't draw. When it may, the current run's turn says which
+/// tool and an instruction saying it can't draw. After [`REFUSED_DRAWS`], or sooner when the turn and
+/// its refusals no longer fit beside the tool, it answers in words. When it may, the current run's turn says which
 /// `drawings` are on screen: those `picture`, this run's own route and model when it may be sent
 /// the screen, sees, or the ones off the screen.
 ///
@@ -45,13 +49,19 @@ pub(crate) fn build_local(
     drawings: &Digest,
     limits: Limits,
 ) -> Result<Built, BuildError> {
-    let built = assemble(
-        &snapshot,
-        run,
-        (thread, current),
-        (picture, drawings),
-        limits,
-    )?;
+    let refused = limits.refused_draws > 0;
+    let words = Limits {
+        refused_draws: REFUSED_DRAWS,
+        ..limits.clone()
+    };
+    let made = |limits| {
+        let (turn, scenes) = ((thread, current), (picture, drawings));
+        assemble(&snapshot, run, turn, scenes, limits)
+    };
+    let built = match made(limits) {
+        Err(BuildError::TooLarge { .. }) if refused => made(words),
+        built => built,
+    }?;
     snapshot.end()?;
     Ok(built)
 }
@@ -61,8 +71,14 @@ fn assemble(
     run: &RunSnapshot,
     (thread, current): (ThreadId, RunId),
     (picture, drawings): (Option<&PictureRecipient>, &Digest),
-    Limits { bound, draw }: Limits,
+    Limits {
+        bound,
+        draw,
+        refused_draws,
+    }: Limits,
 ) -> Result<Built, BuildError> {
+    let spent = refused_draws >= REFUSED_DRAWS;
+    let draw = draw.filter(|_| !spent);
     let source = snapshot
         .source(thread)?
         .filter(|source| source.live)
@@ -93,7 +109,7 @@ fn assemble(
     if !items.iter().all(|item| holds(&item.body, run.connection)) {
         return Err(BuildError::LocalContent);
     }
-    let instructions = local_instructions(run, draw.as_ref());
+    let instructions = local_instructions(run, draw.is_some(), spent);
     let tools = Vec::from_iter(draw);
     let mut total = fixed_bytes(&instructions, &tools);
     let mut kept: Vec<Vec<InputItem>> = Vec::new();

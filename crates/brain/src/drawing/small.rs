@@ -23,6 +23,10 @@ pub enum SmallError {
     Invalid,
     #[error("Shapes beside links are not drawn, and some have words no link names.")]
     LooseBox(Vec<String>),
+    #[error(
+        "Two marks of the same size are on one spot. Give each its own position, or make the inner one smaller, and call draw again."
+    )]
+    SameSpot,
     #[error("Drawing arguments are too large.")]
     TooLarge,
     #[error("Nothing to draw.")]
@@ -200,7 +204,7 @@ impl Position {
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 enum Size {
     Small,
@@ -417,7 +421,7 @@ pub(super) fn expand(
     new_name: &WireId,
     current: Option<&SceneState>,
 ) -> Result<Expansion, SmallError> {
-    expand_inner(raw, new_name, |_| Ok(current), Offer::Redraw)
+    expand_inner(raw, new_name, |_| Ok(current), Offer::Redraw, false)
 }
 
 pub(super) struct Diagram<'a> {
@@ -425,16 +429,19 @@ pub(super) struct Diagram<'a> {
     pub(super) started_here: bool,
 }
 
+/// Expands a compact call; `apart` refuses marks that share a spot and a size.
 pub(super) fn create_or_add(
     raw: &[u8],
     new_name: &WireId,
     current: Result<Vec<Diagram<'_>>, SmallError>,
+    apart: bool,
 ) -> Result<Expansion, SmallError> {
     expand_inner(
         raw,
         new_name,
         |links| diagram_for(&current?, links),
         Offer::CreateAdd,
+        apart,
     )
 }
 
@@ -471,6 +478,7 @@ fn expand_inner<'a>(
     new_name: &WireId,
     target: impl FnOnce(&[Link]) -> Result<Option<&'a SceneState>, SmallError>,
     offer: Offer,
+    apart: bool,
 ) -> Result<Expansion, SmallError> {
     let Args {
         alt,
@@ -513,6 +521,9 @@ fn expand_inner<'a>(
             (link_stages(graph, &links, first, &mut ids)?, begin, replace)
         }
         (None, Some(shapes)) if !redraw => {
+            if apart && share_a_spot(&shapes) {
+                return Err(SmallError::SameSpot);
+            }
             let mut begin = begin(new_name, &alt, Others::Keep);
             // Without a size the marks alone are fitted, which centers a mark asked for on one side.
             begin["size"] = json!(DEFAULT_CANVAS);
@@ -570,6 +581,13 @@ fn lost(shapes: &[Shape], links: &[Link]) -> Vec<String> {
         }
     }
     lost
+}
+
+/// Whether two marks, words aside, have one position and one size.
+fn share_a_spot(shapes: &[Shape]) -> bool {
+    let mut taken = BTreeSet::new();
+    let mut marks = shapes.iter().filter(|shape| shape.kind != Kind::Text);
+    marks.any(|mark| !taken.insert((mark.position, mark.size)))
 }
 
 fn begin(name: &WireId, alt: &Text, others: Others) -> Value {

@@ -725,6 +725,31 @@ fn a_later_call_goes_on_with_the_stages_of_this_answers_drawing() {
 }
 
 #[test]
+fn marks_on_one_spot_are_refused_until_the_model_has_read_so_once_an_answer() {
+    const SEAL: &str = r#"{"alt":"Seal","shapes":[{"kind":"square"},{"kind":"circle"}]}"#;
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let mut call = |run, round, id| {
+        drawing.local_author(RunId(run), LOCAL);
+        let mut input = local(run, id, drawing.small_targets(THREAD, LOCAL), SEAL);
+        let Input::SmallCall { build, .. } = &mut input else {
+            unreachable!()
+        };
+        build.round = round;
+        let out = store.run(&mut drawing, input);
+        (out.calls[0].drawn.len(), out.calls[0].error.clone())
+    };
+    let refused = (
+        0,
+        Some(super::super::small::SmallError::SameSpot.call_error()),
+    );
+    assert_eq!(call(1, 1, "one"), refused);
+    assert_eq!(call(1, 1, "beside it"), refused);
+    assert_eq!(call(1, 2, "meant"), (1, None));
+    assert_eq!(call(2, 1, "next answer"), refused);
+}
+
+#[test]
 fn a_later_answer_cannot_append_an_arrow_by_matching_earlier_box_names() {
     const BEFORE: &str = r#"{"alt":"Ferry diagram","links":[{"from":"Beacon","to":"Ferry"},{"from":"Ferry","to":"Wharf"},{"from":"Wharf","to":"Raft"}]}"#;
     const REPLACE: &str = r#"{"alt":"Replace one arrow","redraw":true,"links":[{"from":"Beacon","to":"Raft"},{"from":"Ferry","to":"Wharf"},{"from":"Wharf","to":"Raft"}]}"#;

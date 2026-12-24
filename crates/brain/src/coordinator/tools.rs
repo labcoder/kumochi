@@ -385,11 +385,13 @@ impl Coordinator {
         if calling && round >= rounds && !closes {
             return self.fail(run, Failure::Budget, effects);
         }
-        current.draw_failed |= current
+        let failed = current
             .tools
             .open
             .iter()
             .any(|open| open.name == ToolName::Draw && !open.clean_draw(&current.draw_calls));
+        current.draw_failed |= failed;
+        current.refused_draws += u32::from(failed && compact_build.is_some());
         current.finishing = !calling;
         let mut items = std::mem::take(&mut current.tools.items);
         items.sort_by_key(|(index, _)| *index);
