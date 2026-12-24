@@ -4694,6 +4694,12 @@ Upstream, a control that gets the focus is scrolled to within 16 points of its s
 even where a bar floats over that edge. With the patches, both backends keep it clear of the view's
 `scrollbar_inset` too (`scroll::clear_of_bars`), so Chat's Latest never covers what Tab reaches.
 
+Upstream, that scroll also keeps the end it first worked out. Rows built on the way can change
+height, and the list then moves the running scroll with its rows, away from the control: Shift+Tab to
+an older answer's Copy code stopped with the button out of view (OSC-1967). With the patches, the
+scroll remembers what it shows and looks for it again on each frame (`scroll::reveal_again`), so it
+ends with the whole control in view. Any other scroll of that view ends this one and is left alone.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are

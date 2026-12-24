@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; keyboard scrolling of a focused viewport (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; keyboard scrolling of a focused viewport; a focus scroll follows a target that moves (docs/development/shell-nsh.md).
 //! Scroll views: the Windows side of [`nsh_core::scroll`], which holds
 //! their offsets, wheel / touchpad / touch / keyboard scrolling with
 //! momentum, snapping, the core's scroll requests and scroll events.
@@ -21,10 +21,10 @@
 use std::rc::Rc;
 
 use nsh_core::{
-    Color, Command, EventKind, EventPayload, Point, Points, ScrollBehavior, Size, StickyCell,
-    ViewKind,
+    Bounds, Color, Command, EventKind, EventPayload, Point, Points, ScrollBehavior, Size,
+    StickyCell, ViewKind,
     geometry::{Percentage, Radians, point},
-    scroll::{self as shared, INDICATOR_THICK, KeyMove, ScrollHost, ScrollState},
+    scroll::{self as shared, INDICATOR_THICK, KeyMove, ScrollHost, ScrollState, Target},
 };
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 
@@ -86,6 +86,12 @@ impl ScrollHost for Host<'_> {
     fn report_zoom(&self, scale: f32) {
         let id = self.view.id();
         self.surface.control(|c| c.zoom(id, scale));
+    }
+
+    fn reveal_again(&self, target: Target) {
+        if let Some(view) = self.surface.view(target.view) {
+            reveal_with(self.surface, &view, target.area, true);
+        }
     }
 
     fn moved(&self, offset: Point<Points>) {
@@ -726,18 +732,25 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
 /// as iOS and Android do for the focused field: text inputs call it when
 /// they get the focus.
 pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
-    let size = target.state().frame.size;
-    reveal_area(surface, target, (0.0, 0.0, size.width.0, size.height.0));
+    reveal_with(surface, target, None, false);
 }
 
-/// As [`reveal`], for `(x, y, width, height)` of `target` (its coordinates):
-/// a focused link's characters.
-pub(crate) fn reveal_area(
-    surface: &Rc<Surface>,
-    target: &NshView,
-    (x, y, w, h): (f32, f32, f32, f32),
-) {
-    let Some(bounds) = target.to_root().and_then(|m| m.bounds(x, y, w, h)) else {
+/// As [`reveal`], for `area` of `target` (its coordinates): a focused link's
+/// characters.
+pub(crate) fn reveal_area(surface: &Rc<Surface>, target: &NshView, area: Bounds<Points>) {
+    reveal_with(surface, target, Some(area), false);
+}
+
+/// Shows `area` of `target`, or all of it; `again` on the way there, as
+/// [`shared::reveal_again`] says.
+fn reveal_with(surface: &Rc<Surface>, target: &NshView, area: Option<Bounds<Points>>, again: bool) {
+    let id = target.id();
+    let Bounds { origin, size } =
+        area.unwrap_or_else(|| Bounds::new(Point::default(), target.state().frame.size));
+    let Some(bounds) = target
+        .to_root()
+        .and_then(|m| m.bounds(origin.x.0, origin.y.0, size.width.0, size.height.0))
+    else {
         return;
     };
     // Content moved by the scroll views inside, which bounds measured now
@@ -760,7 +773,14 @@ pub(crate) fn reveal_area(
         } else {
             (bounds.1 - oy - moved_y, bounds.3)
         };
-        let moved = shared::reveal(&Host::new(surface, &view), Points(start), Points(len)).0;
+        let host = Host::new(surface, &view);
+        let aim = Target { view: id, area };
+        let (start, len) = (Points(start), Points(len));
+        let moved = if again {
+            shared::reveal_again(&host, aim, start, len).0
+        } else {
+            shared::reveal_target(&host, aim, start, len).0
+        };
         if horizontal {
             moved_x += moved;
         } else {
@@ -1184,6 +1204,49 @@ mod tests {
 
     fn offset(view: &NshView) -> f32 {
         view.state().scroll.as_ref().unwrap().y.0
+    }
+
+    #[test]
+    fn a_focus_scroll_ends_on_a_target_that_moved_while_it_ran() {
+        let surface = Surface::new(Default::default());
+        let view = mounted_scroll(&surface, 0.0);
+        apply(
+            &surface,
+            &[
+                MountItem::ScrollContent {
+                    id: 30,
+                    size: nsh_core::geometry::size(Points(100.0), Points(1000.0)),
+                },
+                MountItem::Create {
+                    id: 31,
+                    kind: ViewKind::View,
+                },
+                MountItem::Insert {
+                    parent: 30,
+                    child: 31,
+                    before: None,
+                },
+                MountItem::Frame {
+                    id: 31,
+                    frame: crate::geom::rect(0.0, 300.0, 100.0, 24.0),
+                },
+                scroll_to(600.0),
+            ],
+        );
+        reveal(&surface, &surface.view(31).expect("the target"));
+        surface.step_frame_clients_at(surface.clock() + 0.05);
+        assert!((300.0..600.0).contains(&offset(&view)), "on its way");
+        apply(
+            &surface,
+            &[MountItem::ScrollBy {
+                id: 30,
+                dx: Points(0.0),
+                dy: Points(-168.0),
+            }],
+        );
+        surface.step_frame_clients_at(surface.clock() + 1.0);
+        let start = 300.0 - offset(&view);
+        assert!((0.0..=76.0).contains(&start), "the target is at {start}");
     }
 
     #[test]
