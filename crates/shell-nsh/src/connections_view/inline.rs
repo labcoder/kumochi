@@ -558,6 +558,17 @@ pub(super) fn row(
     let strings = catalog();
     let (owner, exposed) = mount;
     let admission = computed(move || projection.with(|p| p.admission.clone()));
+    let notice = computed(move || row.with(|row| row.notice));
+    let offered = move || {
+        let (mut offered, recovery) =
+            row.with(|row| (row.actions.clone(), row.status == Status::Failed));
+        offered.retain(|a| match a.kind() {
+            ActionKind::Disconnect => mode == Mode::Settings,
+            ActionKind::Check => recovery,
+            _ => false,
+        });
+        offered
+    };
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
         .p(px(8.0))
@@ -589,18 +600,13 @@ pub(super) fn row(
                 })
             },
         ))
-        .child(dynamic(move || {
-            let mut row = row.get();
-            let recovery = row.status == Status::Failed;
-            row.actions.retain(|a| match a.kind() {
-                ActionKind::Disconnect => mode == Mode::Settings,
-                ActionKind::Check => recovery,
-                _ => false,
-            });
+        .child(
             view()
-                .children(row.notice.map(|n| muted(catalog().get(n))))
-                .child(actions(row, press.clone()))
-        }))
+                .child(dynamic(move || {
+                    view().children(notice.get().map(|n| muted(catalog().get(n))))
+                }))
+                .child(actions(Provider::ClaudeKey, offered, press)),
+        )
 }
 
 fn entry(
