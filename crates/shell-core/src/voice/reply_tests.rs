@@ -166,6 +166,8 @@ fn a_step_reads_little_of_a_long_run() {
     for (name, text, most) in [
         ("blank lines", blank("\n"), 53),
         ("lines of spaces", blank("  \n"), 85),
+        ("returns", blank("\r"), 52),
+        ("returns and line feeds", blank("\r\n"), 61),
         (
             "spaces",
             format!("Early.{}Late.", " ".repeat(32_000)),

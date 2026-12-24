@@ -158,16 +158,29 @@ fn a_short_reply_shows_until_it_has_been_read() {
     assert!(later.wakes.is_empty() && later.copy.is_none(), "all quiet");
 }
 
-/// A run of blank lines is said as one, in code too. Mutation: read them all for the announcement.
+/// A run of blank lines is said as one, in code too, and only what Markdown calls blank is: spaces
+/// and tabs, not a no-break space. Mutations: read them all for the announcement; call every
+/// Unicode space blank.
 #[test]
 fn a_run_of_blank_lines_is_said_as_one() {
-    let now = Instant::now();
-    let (mut shell, _heard) = answering(now);
-    let run = "\n".repeat(100);
-    text(&mut shell, &format!("```\none{run}two\n```"));
-    end(&mut shell);
-    let done = at(&mut shell, Instant::now());
-    assert_eq!(done.said(), ["one\n\ntwo"]);
+    let run = |line: &str| format!("```\none{}two\n```", line.repeat(100));
+    for (markdown, said) in [
+        (run("\n"), "one\n\ntwo"),
+        (run("\r\n"), "one\n\ntwo"),
+        (run("\r"), "one\n\ntwo"),
+        (
+            "Intro\n\u{a0}\n\n    [keep](required)".to_owned(),
+            "Intro\n\u{a0}\n\n[keep](required)",
+        ),
+        ("One\r\n\r\nTwo".to_owned(), "One\n\nTwo"),
+    ] {
+        let now = Instant::now();
+        let (mut shell, _heard) = answering(now);
+        text(&mut shell, &markdown);
+        end(&mut shell);
+        let done = at(&mut shell, Instant::now());
+        assert_eq!(done.said(), [said], "{markdown:?}");
+    }
 }
 
 /// A long reply that comes at once is said whole when it's complete, written out to its last
