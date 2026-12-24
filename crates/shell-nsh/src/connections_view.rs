@@ -316,6 +316,12 @@ fn actions(
                 let check = element_ref();
                 check.on_focus_in(move || held.set(Some(shown.get_untracked())));
                 check.on_focus_out(move || held.set(None));
+                effect(move || {
+                    let now = shown.get();
+                    if held.with_untracked(Option::is_some) {
+                        held.set(Some(now));
+                    }
+                });
                 button.element_ref(&check)
             } else {
                 button

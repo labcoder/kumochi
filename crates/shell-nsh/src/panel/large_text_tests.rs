@@ -2407,11 +2407,21 @@ fn looking_for_a_server_keeps_the_focus() {
         });
         assert_eq!(now, Some(false), "busy: {busy}");
     }
-    let mut inputs = page.page.items.iter().filter_map(|item| match item {
-        MountItem::Input { config, .. } => Some(config.submit()),
+    let items = &page.page.items;
+    let address = items.iter().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref()
+                == Some(&*catalog().get(Text::LocalAddress)) =>
+        {
+            Some(*id)
+        }
         _ => None,
     });
-    assert!(inputs.all(|submit| submit == nsh_core::SubmitBehavior::Submit));
+    let submit = items.iter().rev().find_map(|item| match item {
+        MountItem::Input { id, config } if Some(*id) == address => Some(config.submit()),
+        _ => None,
+    });
+    assert_eq!(submit, Some(nsh_core::SubmitBehavior::Submit));
 }
 
 /// Whatever the server on this computer answers, its address and buttons stay where they were, and

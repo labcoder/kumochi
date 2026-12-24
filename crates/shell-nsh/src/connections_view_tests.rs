@@ -552,12 +552,16 @@ fn a_rows_buttons_stay_while_the_row_says_something_else() {
     }
 }
 
-/// Someone who presses Check stays on it while the row checks and offers nothing, and as it comes back
-/// under other words. Until then its name says it's unavailable and a press does nothing, and it goes
-/// once the focus leaves. Mutations: offer only what the row does; keep it without the focus; send its
-/// press; know it by its words; name it the same throughout.
-#[test]
-fn a_focused_check_stays_while_its_row_checks() {
+type CheckedRow = (
+    Provider,
+    Option<crate::platform::shell::connections::Inline>,
+    [LinkEvent; 3],
+    [&'static str; 2],
+);
+
+/// Each kind of row that offers Check, takes it away while it checks, then offers it again: what it
+/// hears for each, and the button's name before and after.
+fn checked_rows() -> [CheckedRow; 3] {
     use crate::platform::shell::connections::Inline;
     use kumochi_protocol::message::{GitHubLogin, GitHubView};
     let key = |anthropic| LinkEvent::Connections {
@@ -580,7 +584,7 @@ fn a_focused_check_stays_while_its_row_checks() {
         busy: false,
     };
     let key_name = "Anthropic API key, Check connection";
-    let cases = [
+    [
         (
             Provider::ClaudeKey,
             None,
@@ -609,8 +613,16 @@ fn a_focused_check_stays_while_its_row_checks() {
             ],
             ["GitHub, Refresh", "GitHub, Check again"],
         ),
-    ];
-    for (provider, inline, events, [before, after]) in cases {
+    ]
+}
+
+/// Someone who presses Check stays on it while the row checks and offers nothing, and as it comes back
+/// under other words. Until then its name says it's unavailable and a press does nothing, and it goes
+/// once the focus leaves. Mutations: offer only what the row does; keep it without the focus; send its
+/// press; know it by its words; name it the same throughout.
+#[test]
+fn a_focused_check_stays_while_its_row_checks() {
+    for (provider, inline, events, [before, after]) in checked_rows() {
         let now = Instant::now();
         let mut model = Connections::default();
         model.set_session(Some(1));
@@ -645,6 +657,9 @@ fn a_focused_check_stays_while_its_row_checks() {
             items.iter().rev().find_map(|item| match item {
                 MountItem::ViewProps { id: it, props } if *it == id => {
                     props.accessibility.label.as_deref().map(str::to_owned)
+                }
+                MountItem::AccessibilityLabel { id: it, label } if *it == id => {
+                    label.as_deref().map(str::to_owned)
                 }
                 _ => None,
             })
@@ -685,7 +700,7 @@ fn a_focused_check_stays_while_its_row_checks() {
         assert_eq!(PRESSED.take().len(), 1);
 
         assert!(!show(&mut core, &mut items, &events[1]));
-        assert!(core.listens(check, EventKind::Press));
+        assert_eq!(named(&items, check), Some(format!("{after}, unavailable")));
         focus(&mut core, &mut items, 0, EventKind::Blur);
         assert!(
             !core.listens(check, EventKind::Press),
