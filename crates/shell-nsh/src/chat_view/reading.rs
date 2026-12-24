@@ -4,16 +4,16 @@ use kumochi_shell_core::threads::{
     HistoryEdge,
     chat::{Edges, Mapping, Reading, Row, RowKey, Tail},
 };
-use nsh_core::element::{ElementRef, ReaderScrollEvent, px, request_animation_frame, spawn};
+use nsh_core::element::{
+    ElementRef, ReaderScrollEvent, px, request_animation_frame, spawn, untracked,
+};
 use nsh_core::geometry::{Points, Size, percentage};
 use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 
 use crate::ui::control::RING_REACH;
 
 use super::pictures::Place;
-use super::{
-    Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
-};
+use super::{Input, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport};
 
 /// The engine moves a list no nearer to a clamp than half a point, so an edge is in view from there.
 const CLAMP: f32 = 0.5;
@@ -137,7 +137,7 @@ impl List {
                 return None;
             }
             self.sizes.with(|sizes| {
-                let mut left = from_end.0 - LIST_BOTTOM;
+                let mut left = (from_end - self.bottom.get().blank.get_untracked()).0;
                 for (i, &(key, _)) in p.rows.iter().enumerate().rev() {
                     let size = *sizes.get(&key).filter(|s| s.width == width)?;
                     left -= size.height.0;
@@ -522,7 +522,7 @@ impl List {
         let measured = self.element.measure_scroll_position();
         let must = toward == HistoryEdge::Newer;
         let end = (must || c.page.with_untracked(|p| p.older || p.newer))
-            .then(|| (self.element.measure(), self.bottom.measure()));
+            .then(|| (self.element.measure(), self.bottom.get().end.measure()));
         spawn(async move {
             let position = measured.await;
             let mut at = Edges {
@@ -694,8 +694,9 @@ impl List {
                 return;
             }
             let top = buttons.page.y - list.page.y - px(LIST_TOP + RING_REACH);
+            let hidden = untracked(|| self.hidden().bottom);
             let below = buttons.page.y + buttons.frame.size.height + px(RING_REACH)
-                - (list.page.y + list.frame.size.height);
+                - (list.page.y + list.frame.size.height - hidden);
             let distance = if below.0 > 0.0 {
                 below
             } else {
