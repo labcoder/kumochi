@@ -225,8 +225,8 @@ capture) or the appended `TurnedOff` (the user's switch, `show_screen`). The app
 picture: a hold reads it as `TurnedOff` (`ScreenHolds::for_hold`), and a typed message that asks for
 the screen reads it as `On` (`for_typed`), for that message only. The appended `TypedOff` is that
 switch off while no picture could go: a hold reads it as `TurnedOff` too, and a typed message as the
-`ModelCantSee` or `NotReady` it carries. The brain sends either only once
-typed screen is switched on (`TYPED_SCREEN`, OSC-1105) and the switch is known to be saved off, and
+`ModelCantSee` or `NotReady` it carries. The brain sends either only while
+`TYPED_SCREEN` is on, as it is, and the switch is known to be saved off, and
 `Off(TurnedOff)` otherwise. A switch that only reads as off, because the file can't be read, its
 value isn't a boolean or a save wasn't confirmed, offers nothing, and neither does one whose save is
 still out: that save withdraws every picture as it commits. `ScreenHolds` is for the standing
@@ -1824,21 +1824,20 @@ shell's performance-counter reading when the key moved, for latency checks only.
 
 Each `TextSubmit` now carries `turn: u32`, counted from one per connection, and
 `screen: ScreenChoice`. The shell advances the count only after a successful enqueue and
-currently always sends `None`: a queued pair refuses `Screen` until the shared `TYPED_SCREEN`
-switch, off until the owner accepts typed screen, turns on, and refuses `Include` always. A
+sends `None` for a message with no picture: a queued pair refuses `Screen` only with the shared
+`TYPED_SCREEN` switch off, and refuses `Include` always. A
 `Screen` turn's words leave room for the release and the model such words were sent on to, at
 their longest encoding (132 bytes, not 64), a refusal before its run is named gives them back,
 and Esc follows any `Stop` with `CancelPictured { through }` only when a turn it stops asked for
 the screen before its run was named. No shell sends `Include { lease }`. The appended
 `Screen(Box<TypedRelease>)` carries a typed send's covered screen: its `lease`, the send's
 `t_qpc`, `excluded_qpc`, the `pointer` and the offer `notice` the check was ticked under. Its
-`Debug` prints only the lease. Until typed screen admission (OSC-1105), the brain refuses both
-screen choices on every pair, in order with the plain turns around them: the turn is counted and
+`Debug` prints only the lease. The brain refuses `Include` on every pair, and
+`Screen` too with `TYPED_SCREEN` off, in order with the plain turns around them: the turn is counted and
 answered by `TurnRefused` and then `CaptureFailed { Turn(turn), Cancelled }`, which ends the
 shell's lease, and nothing is captured. `CancelPictured { through }`, a content-free control the
 tap records in full, says no screen may be captured or sent for a `Screen` turn at or below
-`through`; the brain records it per connection. Behind a brain switch that is off until the
-owner accepts typed screen, a `Screen` turn is checked first, in a hold release's order: its
+`through`; the brain records it per connection. A `Screen` turn is checked first, in a hold release's order: its
 words, a lease above the connection's newest (a hold's release counts) that didn't lapse before
 the turn came, no stop covering it, the offer it was ticked under and the gate. Then its
 thread's choice is read as a hold's is and must be the offered model on its kind's sign-in, then

@@ -2420,7 +2420,7 @@ async fn the_threads_choice_rechecks_the_gate_and_a_closed_gate_closes_the_part_
     let (mut rig, sol, luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     // The switch off then leaves an offer for typed messages only, which no hold may use.
-    brain.holds.typed.on = true;
+    brain.holds.typed.on = Some(true);
     // The pin, the switch, and how the part ends: open (`None`), or closed with its line, if any.
     let cases = [
         (Some(luna), true, Some(Some(ScreenClass::ModelCantSee))),
@@ -2944,7 +2944,14 @@ async fn the_gate_is_sent_once_per_connection_and_again_only_when_it_changes() {
     assert!(output.is_empty(), "an unchanged gate isn't resent");
     set(&mut brain, SettingsOp::SetShowScreen(false));
     brain.screen_holds_changed(&mut link).unwrap();
-    assert_eq!(control(&mut output), off(ScreenOff::TurnedOff));
+    let typed = ScreenHolds::TypedOnly {
+        model: ModelName::new("GPT-6 Sol").unwrap(),
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("gpt-6-sol").unwrap(),
+        revision: kumochi_protocol::message::NoticeRevision::FIRST.next(),
+    };
+    assert_eq!(typed.for_hold(), Err(ScreenOff::TurnedOff));
+    assert_eq!(control(&mut output), ControlToShell::ScreenHolds(typed));
     set(&mut brain, SettingsOp::SetShowScreen(true));
     set(&mut brain, SettingsOp::SetDefaultModel(luna));
     brain.screen_holds_changed(&mut link).unwrap();

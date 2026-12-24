@@ -2344,6 +2344,43 @@ fn a_typed_picture_goes_with_its_own_line() {
     assert!(lines[0].contains("They chose to include it"), "{lines:?}");
 }
 
+/// A typed picture's request is a hold's, but for the line saying who included it. Mutation: put a
+/// typed picture's image or line anywhere else.
+#[test]
+fn a_typed_pictures_request_is_a_holds_but_for_its_line() {
+    use crate::context::{Attached, InputItem, PictureRecipient, Role, Route};
+    let request = |typed: bool| {
+        let mut core = ready_for("captured");
+        if typed {
+            let recipient = PictureRecipient {
+                route: Route::chatgpt(0),
+                model: ModelSlug::new("captured").unwrap(),
+            };
+            core.submit_typed_picture(3, Some(T), image(), recipient);
+        } else {
+            let hold = prepared(&core, Some(T));
+            core.submit_hold(hold, "words".into(), Some(image()))
+                .unwrap();
+        }
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        let effects = core.handle(typed_build(&core)).unwrap();
+        (effects.into_iter())
+            .find_map(|effect| match effect {
+                Effect::StartEngine { request } => Some(request.request),
+                _ => None,
+            })
+            .expect("the request starts")
+    };
+    let line = |attached| InputItem::Message {
+        role: Role::Developer,
+        text: crate::context::screen_picture_line(1280, 720, attached).unwrap(),
+    };
+    let (mut typed, hold) = (request(true), request(false));
+    let at = (typed.input.iter()).position(|item| *item == line(Attached::Typed));
+    typed.input[at.expect("its line")] = line(Attached::Hold);
+    assert!(typed == hold, "{typed:?}\n{hold:?}");
+}
+
 /// A file the user attached, as its run carries it.
 fn attached_image() -> crate::context::Screen {
     let jpeg = crate::test_support::sealed_jpeg(8, 8);
