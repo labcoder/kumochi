@@ -1,7 +1,7 @@
 use super::*;
 use crate::link::{LinkState, Session};
 use crate::presence::kumo::Voice;
-use kumochi_protocol::message::{Incarnation, RunOrigin, TaskRun};
+use kumochi_protocol::message::{DataToShell, Incarnation, RunOrigin, TaskRun};
 
 const MAIN: ThreadId = ThreadId(41);
 const TASK: ThreadId = ThreadId(42);
@@ -90,8 +90,30 @@ fn publish(
     );
 }
 
+/// The runs as a shell that heard the same frames holds them; an answer has shown its first words.
+fn runs(attention: &Attention) -> Runs {
+    let mut runs = Runs::default();
+    if let Some(main) = attention.main {
+        runs.settings(main);
+    }
+    if let Some(last) = attention.last_run.as_ref().filter(|last| last.live) {
+        runs.apply_state(last.run, last.thread, last.phase, None);
+        if last.phase == Phase::Answering {
+            let delta = "Hello.".into();
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run: last.run,
+                    delta,
+                },
+                0,
+            );
+        }
+    }
+    runs
+}
+
 fn view(attention: &Attention, now: Instant, ms: i64) -> Projection<'_> {
-    attention.project(Facts::READY, now, wall(ms))
+    attention.project(&runs(attention), Facts::READY, now, wall(ms))
 }
 
 /// An attention whose main chat's run 7 failed.
@@ -403,8 +425,13 @@ fn a_committed_follow_up_retires_the_old_done_and_respects_foreground_feedback()
         run: Run::Done(now),
         ..Facts::READY
     };
-    assert_eq!(attention.project(foreground, now, wall(AT)).notice, None);
-    let after_hop = attention.project(foreground, now + DONE, wall(AT + 1500));
+    assert_eq!(
+        attention
+            .project(&runs(&attention), foreground, now, wall(AT))
+            .notice,
+        None
+    );
+    let after_hop = attention.project(&runs(&attention), foreground, now + DONE, wall(AT + 1500));
     assert_eq!(after_hop.notice, Some(&needs_you));
     assert_eq!(after_hop.facts.mood(now + DONE), Mood::NeedsYou);
     for (facts, mood) in [
@@ -437,7 +464,7 @@ fn a_committed_follow_up_retires_the_old_done_and_respects_foreground_feedback()
             Mood::Failed,
         ),
     ] {
-        let got = attention.project(facts, now, wall(AT));
+        let got = attention.project(&runs(&attention), facts, now, wall(AT));
         assert_eq!(got.facts.mood(now), mood);
         assert_eq!(got.notice, None);
     }
