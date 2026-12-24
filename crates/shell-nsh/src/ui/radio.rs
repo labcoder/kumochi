@@ -9,13 +9,15 @@ use nsh_core::element::{
 
 use kumochi_shell_core::button::motion;
 use nsh_core::PointerEvents;
+use nsh_core::geometry::auto;
 
 use super::control::{clear, focus_ring, hovered, pressed};
 use super::setting::large_text;
 use super::text::caption;
 use super::theme::{Size, length};
 
-/// The width a card asks for at larger text, taking the next line where it has less.
+/// The width a card asks for at larger text, taking the next line where it has less. At 100% it is
+/// never narrower than its label.
 const LARGE_TEXT_MIN: f32 = 160.0;
 
 /// A choice drawn as `preview` in a card, its ring and `label` under it. The card is only a
@@ -35,6 +37,7 @@ pub(crate) fn card(
     let [x1, y1, x2, y2] = motion::EASE_OUT;
     chosen(checked.clone(), disabled, pick)
         .flex_1()
+        .min_w(auto())
         .style_when(large_text, |style| {
             style.basis(px(LARGE_TEXT_MIN)).min_w(px(0.0))
         })
@@ -76,6 +79,7 @@ pub(crate) fn card(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
+                .style_when(|| !large_text(), Styled::whitespace_nowrap)
                 .child(ring(checked).flex_shrink_0())
                 .child(label_text(label, ink)),
         )

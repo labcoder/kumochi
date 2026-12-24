@@ -28,7 +28,7 @@ use crate::platform::shell::GrantPress;
 use crate::ui::dropdown::dropdown;
 use crate::ui::kumo::view::about_face;
 use crate::ui::radio::card;
-use crate::ui::setting::{self, large_text, title};
+use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{LiveAppearance, Size, draws, effective, length};
@@ -600,7 +600,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
-                .style_when(large_text, Styled::flex_wrap)
+                .flex_wrap()
                 .gap(px(12.0))
                 .children(choices.into_iter().map(|(value, text, picture)| {
                     let save = save.clone();
