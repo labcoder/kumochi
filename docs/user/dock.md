@@ -40,8 +40,8 @@ take him, such as one with no room on its title bar or one whose title bar Kumoc
 Then no label shows.
 
 To move him, press on him where he sits and drag him to another window. If you let go over
-nothing, he goes back to the dock. Esc puts him back where he was sitting. A click beside him goes
-to the app, as usual.
+nothing, he goes back to the dock. Esc puts him back where he was sitting, and a plain click leaves
+him there. A click beside him goes to the app, as usual.
 
 He comes back to the dock by himself when you open the peek or a panel, or when his window is
 closed or minimized, or hidden on a Mac. While another window covers his, he is covered too.
