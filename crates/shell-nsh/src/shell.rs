@@ -565,7 +565,7 @@ impl Shell {
             _ => None,
         };
         let spoken = self.voice.observe(&key, event);
-        let reason = self.chat.runs().hold_screen_reason();
+        let reason = self.reason_to_say();
         let spoken = (self.voice).with_reason(spoken, &key, reason, &mut self.hold.reasoned);
         let lines = key.changed(&mut self.copy).map(Next::PeekCopy);
         let spoken = spoken.map(Next::Announce);

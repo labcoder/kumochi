@@ -1701,8 +1701,9 @@ failure. A refresh, a change to the task title, model or Retry offer, or the ret
 existing Needs you notice after a completion doesn't speak. That alert carries only the
 localized status, never the task title.
 
-Why a live hold's screen was left out is announced as the peek shows it, once for that hold, and
-after the status when the peek opens with it. A repeated event, a changed reason or another opening
+Why a live hold's screen was left out is announced once for that hold, while the peek shows it and
+only once the keys are up, since the hold's open microphone could take the words down as the
+person's own. It follows the status when the peek opens with it. A repeated event, a changed reason or another opening
 doesn't say it again.
 
 A hold's reply that nothing speaks is announced too, whole and once, when it's complete

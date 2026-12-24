@@ -5890,10 +5890,11 @@ fn a_reason_too_long_for_the_peek_stays_off_it() {
     assert_eq!(peek_second(&mut shell), None);
 }
 
-/// A screen reader hears why the live hold's screen was left out as the peek shows it, once for the
-/// hold: with the status when it's already there as the peek opens, and not again for a second
-/// event, a change of reason, another opening or an answer that has started. Mutations: never say
-/// it; forget which hold was heard; say it in place of the status.
+/// A screen reader hears why the live hold's screen was left out once its keys are up, so its
+/// microphone can't take the words down, and once for the hold: with the status when the peek opens
+/// with it, and not again for a second event, a change of reason, another opening or an answer that
+/// has started. A hold that ends with its keys down says nothing. Mutations: never say it; say it
+/// with the keys down; forget which hold was heard; say it in place of the status.
 #[test]
 fn a_live_hold_s_reason_is_announced_once() {
     let now = Instant::now();
@@ -5951,14 +5952,34 @@ fn a_live_hold_s_reason_is_announced_once() {
     left_out(&mut shell, ScreenClass::Changed);
     assert_eq!(said(&mut shell), Vec::<String>::new(), "the answer started");
 
-    let (mut shell, _stage, _heard) = screen_ready(now);
-    batch(
-        &mut shell,
-        [holds(ScreenHolds::Off(ScreenOff::ModelCantSee))],
-    );
-    esc_held(&mut shell);
-    warm(&mut shell, G1, now);
-    recognize(&mut shell, G1, Some(ReleasePointer(ORIGIN)), now);
+    let blind = || {
+        let (mut shell, _stage, heard) = screen_ready(now);
+        batch(
+            &mut shell,
+            [holds(ScreenHolds::Off(ScreenOff::ModelCantSee))],
+        );
+        esc_held(&mut shell);
+        let pointer = Some(ReleasePointer(ORIGIN));
+        let join = listening_at(&mut shell, G1, pointer, now);
+        assert_eq!(
+            shell.chat.runs().hold_screen_text(),
+            Some(Text::ScreenNotIncludedModel)
+        );
+        (shell, heard, join)
+    };
+
+    let (mut shell, _heard, _join) = blind();
+    open(&mut shell, 1);
+    let listening = said(&mut shell);
+    assert_eq!(listening.len(), 1, "{listening:?}");
+    assert!(!listening[0].contains(model), "the microphone is open");
+    release(&mut shell, ACROSS, now);
+    assert_eq!(said(&mut shell), [model]);
+    batch(&mut shell, [holds(ScreenHolds::Off(ScreenOff::TurnedOff))]);
+    assert_eq!(said(&mut shell), Vec::<String>::new(), "a changed reason");
+
+    let (mut shell, _heard, _join) = blind();
+    release(&mut shell, ACROSS, now);
     assert_eq!(said(&mut shell), Vec::<String>::new(), "no peek to read");
     open(&mut shell, 1);
     let opening = said(&mut shell);
@@ -5966,6 +5987,14 @@ fn a_live_hold_s_reason_is_announced_once() {
         panic!("one alert: {opening:?}");
     };
     assert!(opening.ends_with(model) && opening.len() > model.len());
-    batch(&mut shell, [holds(ScreenHolds::Off(ScreenOff::TurnedOff))]);
-    assert_eq!(said(&mut shell), Vec::<String>::new(), "a changed reason");
+
+    let (mut shell, _heard, join) = blind();
+    open(&mut shell, 1);
+    said(&mut shell);
+    super::tests::cancel(&mut shell, join, now);
+    let cancelled = said(&mut shell);
+    assert!(
+        !cancelled.iter().any(|said| said.contains(model)),
+        "{cancelled:?}"
+    );
 }

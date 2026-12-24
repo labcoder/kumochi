@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use kumochi_protocol::message::{GestureId, RunId};
 use kumochi_shell_core::strings::Text;
 
-use super::{DockGeometry, copy};
+use super::{DockGeometry, Shell, copy};
 use crate::words::with_catalog;
 
 /// The status, never the task or connection detail, with why a live hold's screen was left out; or
@@ -114,6 +114,16 @@ pub(super) enum PeekVoice {
         spoken: Spoken,
     },
     Quit,
+}
+
+impl Shell {
+    /// Why the live hold's screen was left out, once its keys are up: said sooner, its open
+    /// microphone could take the words down as the person's own.
+    pub(super) fn reason_to_say(&self) -> Option<(GestureId, Text)> {
+        let pending = self.hold.state.pending.as_ref()?;
+        let released = pending.released().map(|_| pending.token().gesture());
+        (self.chat.runs().hold_screen_reason()).filter(|(hold, _)| released == Some(*hold))
+    }
 }
 
 impl PeekVoice {
