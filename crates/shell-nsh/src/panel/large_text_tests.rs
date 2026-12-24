@@ -2144,6 +2144,8 @@ fn a_focused_local_model_keeps_its_radio() {
 /// and while anything else in the shell does. Mutation: read the screen where a button is made.
 #[test]
 fn privacys_buttons_stay_while_their_rows_say_something_else() {
+    type Shown = fn(&mut Screen);
+
     let mut page = Saving::open(Section::Privacy, 520.0, 1.0);
     page.show(|s| (s.status, s.assistant) = (EraseStatus::Available, "Kumo".to_owned()));
     let buttons = |page: &Saving| {
@@ -2159,7 +2161,6 @@ fn privacys_buttons_stay_while_their_rows_say_something_else() {
         })
     };
     let mounted = buttons(&page);
-    type Shown = fn(&mut Screen);
     let changes: [(Shown, Option<Text>); 4] = [
         (|s| s.appearance_error.kumo_rate = true, None),
         (
