@@ -73,7 +73,7 @@ impl Sheet {
         let unit = widest / f64::from(BODY);
         let step = f64::from(scale).ceil();
         let whole = |part: f64| ((part / step).ceil() * step + step) as i32;
-        let room = label_room(f64::from(text.max(1.0)));
+        let room = label_room(f64::from(text));
         let [label, high, gap] = room.map(|part| part * largest);
         let half = (across * unit).max(label / 2.0);
         let over = (rise * unit).max(HEAD * widest + gap + high);
