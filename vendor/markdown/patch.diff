@@ -66,6 +66,41 @@ index ed30982..331e199 100644
                  let marker = skip::to(&tokenizer.events, index, &[Name::ListItemMarker]);
                  // Guaranteed to be a valid ASCII byte.
                  let marker = tokenizer.parse_state.bytes[tokenizer.events[marker].point.index];
+diff --git a/src/construct/definition.rs b/src/construct/definition.rs
+index c981a9f0d..f67ad9646 100644
+--- a/src/construct/definition.rs
++++ b/src/construct/definition.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: a footnote the document did not open is text, not a link definition.
+ //! Definition occurs in the [content] content type.
+ //!
+ //! ## Grammar
+@@ -186,6 +187,25 @@ pub fn label_after(tokenizer: &mut Tokenizer) -> State {
+                 &[Name::DefinitionLabelString],
+             );
+ 
++            // The document opens a footnote before this unless it is past the nesting limit, or
++            // indented under a definition. Its words are text there, not a link's address.
++            if tokenizer
++                .parse_state
++                .options
++                .constructs
++                .gfm_footnote_definition
++                && Slice::from_position(
++                    tokenizer.parse_state.bytes,
++                    &Position::from_exit_event(&tokenizer.events, tokenizer.tokenize_state.end),
++                )
++                .as_str()
++                .strip_prefix('^')
++                .is_some_and(|label| !label.is_empty() && !label.contains(['\t', '\n', ' ']))
++            {
++                tokenizer.tokenize_state.end = 0;
++                return State::Nok;
++            }
++
+             tokenizer.enter(Name::DefinitionMarker);
+             tokenizer.consume();
+             tokenizer.exit(Name::DefinitionMarker);
 diff --git a/src/construct/document.rs b/src/construct/document.rs
 index 561cf3470..a564f891a 100644
 --- a/src/construct/document.rs

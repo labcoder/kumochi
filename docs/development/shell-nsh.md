@@ -2340,8 +2340,9 @@ task snippets. Its `patch.diff` keeps adjacent list items separate after an uncl
 and uses the moved opening event when a stray Setext underline becomes part of another heading.
 Both fixes keep the parsed text instead of dropping it or changing the saved answer. It also opens
 at most 32 quotes and list items in one another and reads the marks past them as text: Chat draws no
-deeper, and the reader's time grows with the square of the depth. Remove the pin when a release
-contains both fixes and a nesting limit, and the answer regressions pass against it.
+deeper, and the reader's time grows with the square of the depth. A footnote it doesn't open is text
+too, not a link definition, which would hide its words. Remove the pin when a release contains both
+fixes and a nesting limit, and the answer regressions pass against it.
 
 ```mermaid
 flowchart LR

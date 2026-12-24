@@ -1192,6 +1192,20 @@ mod tests {
         assert_eq!(read(&marks(8_000)).plain_text(), marks(7_968));
     }
 
+    /// Mutations: read an unopened footnote as a link's address; read every `[^` so.
+    #[test]
+    fn a_footnote_past_the_nesting_limit_keeps_its_words() {
+        for (line, shown) in [
+            ("[^n]: keep", "[^n]: keep"),
+            ("[^a]: [^n]: keep", "[^a]: [^n]: keep"),
+            ("[n]: address", ""),
+            ("[^a b]: address", ""),
+        ] {
+            let quoted = format!("{}{line}", "> ".repeat(32));
+            assert_eq!(read(&quoted).plain_text(), shown, "{line}");
+        }
+    }
+
     #[test]
     fn markdown_reads_a_different_list_after_an_open_fence() {
         let answer = read("1. Run this:\n   ```sh\n   npm i\n- Then restart\n");
