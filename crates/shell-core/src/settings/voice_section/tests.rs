@@ -598,22 +598,32 @@ fn receive_graphics_card(state: &mut Settings, english: PartState, card: Option<
 fn the_graphics_cards_voice_is_offered_beside_the_voice_it_stands_in_for() {
     let mut state = connected();
     let absent = PartState::NotInstalled;
-    let failed = PartState::Failed {
-        key: ErrorKey::VoiceDownload,
-        installed: false,
-    };
+    let failed = |key, installed| PartState::Failed { key, installed };
+    let undownloaded = failed(ErrorKey::VoiceDownload, false);
+    let unloadable = failed(ErrorKey::VoiceLoad, true);
+    let downloading = PartState::Downloading { done: 1, total: 2 };
+    let (install, retry) = (Some(VoiceAction::Install), Some(VoiceAction::Retry));
+    let cancel = Some(VoiceAction::Cancel);
     for (english, card, shown) in [
-        (PartState::Ready, None, false),
-        (PartState::Ready, Some(absent), true),
-        (absent, Some(absent), false),
-        (failed, Some(absent), false),
-        (absent, Some(PartState::Ready), true),
+        (PartState::Ready, None, None),
+        (PartState::Ready, Some(absent), Some((install, false))),
+        (PartState::Loading, Some(absent), Some((install, false))),
+        (unloadable, Some(undownloaded), Some((retry, false))),
+        (absent, Some(absent), None),
+        (undownloaded, Some(absent), None),
+        (absent, Some(undownloaded), None),
+        (absent, Some(unloadable), Some((None, true))),
+        (absent, Some(PartState::Ready), Some((None, true))),
+        (absent, Some(downloading), Some((cancel, false))),
     ] {
         receive_graphics_card(&mut state, english, card);
-        let section = state.voice_section(ONLINE);
+        let row = state.voice_section(ONLINE).graphics_card;
+        let offers = row.map(|row| (row.setup.map(|setup| setup.action), row.remove.is_some()));
+        assert_eq!(offers, shown, "{english:?} {card:?}");
+        let refused = shown.is_none_or(|(setup, _)| setup.is_none());
         assert_eq!(
-            section.graphics_card.is_some(),
-            shown,
+            state.voice_setup_intent(SpokenRepliesGpu).is_none(),
+            refused,
             "{english:?} {card:?}"
         );
     }

@@ -203,6 +203,23 @@ impl Settings {
         )
     }
 
+    /// Whether the voice of the saved language is installed. The graphics card's voice speaks only
+    /// beside it.
+    pub(super) fn has_spoken_voice(&self) -> bool {
+        matches!(
+            self.voice_part_state(self.spoken_part()),
+            Some(
+                PartState::Loading
+                    | PartState::Ready
+                    | PartState::Unloaded
+                    | PartState::Failed {
+                        installed: true,
+                        ..
+                    }
+            )
+        )
+    }
+
     pub fn spoken_language_choice(&self) -> Option<SpokenLanguage> {
         let saved = self.view.as_ref()?.spoken_language;
         self.pending
@@ -397,6 +414,9 @@ impl Settings {
                 VoiceAction::Cancel
             }
         };
+        if part == SpokenRepliesGpu && action != VoiceAction::Cancel && !self.has_spoken_voice() {
+            return None;
+        }
         Some(VoiceIntent {
             generation: self.voice?.0,
             part,

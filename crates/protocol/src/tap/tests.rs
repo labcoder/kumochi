@@ -732,7 +732,7 @@ fn headers_must_be_this_version() {
         );
     }
     let mut out = Vec::new();
-    for old in [2, 3] {
+    for old in [2, 3, 4] {
         let file = [b'K', b'T', b'A', b'P', old, 0xFF, 0xFF];
         let refused = dump(&mut &file[..], &mut out).expect_err("an older version");
         assert_eq!(

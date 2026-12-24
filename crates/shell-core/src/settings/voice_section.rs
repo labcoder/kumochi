@@ -186,10 +186,11 @@ impl Settings {
             .map(|_| self.voice_languages(host));
         let mut graphics_card = self
             .voice_part_state(SpokenRepliesGpu)
-            .filter(|state| {
+            .filter(|_| {
                 host.models.spoken_replies
-                    && (*state != PartState::NotInstalled
-                        || self.voice_remove_intent(self.spoken_part()).is_some())
+                    && (self.has_spoken_voice()
+                        || self.voice_setup_intent(SpokenRepliesGpu).is_some()
+                        || self.voice_remove_intent(SpokenRepliesGpu).is_some())
             })
             .map(|_| self.voice_model(SpokenRepliesGpu, host));
         // One Cancel stops every setup, so only the first row that has one shows it.
