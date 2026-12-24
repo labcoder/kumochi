@@ -27,13 +27,6 @@ pub(super) enum Press {
     Shown((Place, Mapping)),
 }
 
-fn keeps_local_inset(key: RowKey) -> bool {
-    matches!(
-        key,
-        RowKey::Answer(_) | RowKey::AnswerAfter(..) | RowKey::Notice(_, Some(_))
-    )
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScrollIntent {
     Read(HistoryEdge),
@@ -61,6 +54,10 @@ impl List {
     pub(super) fn restore(self) {
         let c = self.conversation;
         let reading = c.reading.get_untracked();
+        // A list with no room yet keeps its place for when it has some.
+        if reading != Reading::Following && c.known_end.get().is_some() && !self.has_room() {
+            return;
+        }
         if reading != Reading::Following
             && let Some((index, from_top)) = self.held_row()
         {
@@ -102,13 +99,14 @@ impl List {
         }
     }
 
+    fn has_room(self) -> bool {
+        self.column_width().0 > 0.0 && self.height.get_untracked().0 > 0.0
+    }
+
     /// Where the held row stands now and how far below the list's top it belongs.
     fn held_row(self) -> Option<(u32, Points)> {
         let (c, width) = (self.conversation, self.column_width());
-        let place = c
-            .known_end
-            .get()
-            .filter(|_| width.0 > 0.0 && self.height.get_untracked().0 > 0.0)?;
+        let place = c.known_end.get().filter(|_| self.has_room())?;
         let index = c
             .page
             .with_untracked(|p| p.rows.iter().position(|&(k, _)| k == place.key))?;
@@ -164,6 +162,7 @@ impl List {
                             key,
                             size,
                             inset: px((-left).max(-LIST_TOP)),
+                            joined: false,
                         });
                     }
                 }
@@ -288,6 +287,7 @@ impl List {
                 key,
                 inset: event.inset,
                 size: event.row_size,
+                joined: false,
             };
             self.confirm_row(place);
             self.keep_row(anchor, place);
@@ -357,27 +357,52 @@ impl List {
             .replace(layout.map(|layout| (layout, place)));
     }
 
-    /// Keeps a measured row that isn't a message in place by the first message under it, which an
-    /// older page's rows can't replace or part from the reader. A message holds its own place, and
-    /// a row not measured at this width is never moved.
-    fn keep_row(self, anchor: Option<HistoryAnchor>, mut place: RowPlace) {
-        let (c, start, width) = (self.conversation, place.key, self.column_width());
-        if anchor.is_none() || keeps_local_inset(start) {
-            c.known_end.replace(Some(place));
-            return;
-        }
-        c.known_end.replace(c.page.with_untracked(|p| {
+    /// Keeps the place of a measured row the anchor can't: the anchor holds a depth only in its own
+    /// message. An older page can replace a day's or loading line, or part it from the reader, so
+    /// those are kept by the first other row under them, and any other row by itself.
+    fn keep_row(self, anchor: Option<HistoryAnchor>, place: RowPlace) {
+        let line = |key| {
+            matches!(
+                key,
+                RowKey::Day(_) | RowKey::Greeting | RowKey::Loading(_) | RowKey::Notice(_, None)
+            )
+        };
+        let known = match (anchor, place.key) {
+            (Some(at), RowKey::Event(event)) if event == at.event => None,
+            (Some(_), key) if line(key) => self.place_under(place, |key| !line(key)),
+            _ => Some(place),
+        };
+        self.conversation.known_end.replace(known);
+    }
+
+    /// `place` as the distance to the row under its own, which nothing older can come between.
+    pub(super) fn row_under(self, place: RowPlace) -> Option<RowPlace> {
+        self.place_under(place, |key| key != place.key)
+    }
+
+    /// `place` as the distance to the first row under its own that `holds`, if every row above that
+    /// one has been measured at this width. The row itself can be too far down to have been.
+    fn place_under(self, mut place: RowPlace, holds: impl Fn(RowKey) -> bool) -> Option<RowPlace> {
+        let (start, width) = (place.key, self.column_width());
+        place.inset = place.at_width(width);
+        self.conversation.page.with_untracked(|p| {
             self.sizes.with(|sizes| {
-                for &(key, row) in p.rows.iter().skip_while(|(key, _)| *key != start) {
-                    let size = *sizes.get(&key).filter(|s| s.width == width)?;
-                    if matches!(row, Row::Mine(_) | Row::Kumo(_)) {
-                        return (key != start).then_some(RowPlace { key, size, ..place });
+                for &(key, _) in p.rows.iter().skip_while(|(key, _)| *key != start) {
+                    if holds(key) {
+                        // Told for this width, so it isn't estimated for it a second time.
+                        return Some(RowPlace {
+                            key,
+                            inset: place.inset,
+                            size: Size::new(width, place.size.height),
+                            joined: false,
+                        });
                     }
+                    let size = sizes.get(&key).filter(|s| s.width == width)?;
                     place.inset -= size.height;
                 }
                 None
             })
-        }));
+        })
     }
 
     fn advance_within_row(self, basis: Option<(RowLayout, RowPlace)>, movement: Points) {
@@ -459,6 +484,7 @@ impl List {
             key,
             inset: at.offset,
             size,
+            joined: false,
         })
     }
 

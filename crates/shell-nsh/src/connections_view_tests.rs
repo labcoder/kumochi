@@ -1,10 +1,10 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use kumochi_protocol::message::{
     AccountView, ClaudeCodeView, ConnectionsView, KeyRejection, KeyView,
 };
-use kumochi_shell_core::connections::{Connections, Surface};
+use kumochi_shell_core::connections::{Action, ActionKind, Connections, Provider, Surface};
 use kumochi_shell_core::link::LinkEvent;
 use nsh_core::element::{
     Component, Interactive, IntoElement, NoEvent, ParentElement, Root, Scope, view,
@@ -13,7 +13,8 @@ use nsh_core::{Core, EventKind, MountItem, Points, Size};
 
 use super::{Mode, Mount, Projection, Settings};
 use crate::platform::TextEngine;
-use crate::platform::shell::connections::Admission;
+use crate::platform::shell::connections::{Admission, Input};
+use crate::words::catalog;
 
 struct ProviderRows;
 
@@ -435,5 +436,117 @@ fn narrow_connections_keep_all_offered_actions_in_bounds_and_in_tab_order() {
             }
             assert_eq!(labels, expected, "{width}pt, {key:?}");
         }
+    }
+}
+
+thread_local! {
+    static NEXT: Cell<Option<Projection>> = const { Cell::new(None) };
+    static PRESSED: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Settings' Connections: a press on the whole shows `NEXT`, and one on a row's button joins `PRESSED`.
+struct LiveRows;
+
+impl Component for LiveRows {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let settings = Settings::new(crate::platform::shortcut_section);
+        let send = |input| {
+            if let Input::Press(_, action) = input {
+                PRESSED.with_borrow_mut(|pressed| pressed.push(action));
+            }
+        };
+        view()
+            .on_press(move |(): &()| {
+                settings
+                    .connections
+                    .set(NEXT.take().expect("the next rows"));
+            })
+            .child(Mount::new(|| true, |_| {}).section(settings, || true, send, Mode::Settings))
+    }
+}
+
+/// A row's buttons stay mounted, and so keep the focus, while the row's words change, and a press is
+/// for the row as it shows then. Mutation: read the whole row where the buttons are made, or press the
+/// action a button was made with.
+#[test]
+fn a_rows_buttons_stay_while_the_row_says_something_else() {
+    use crate::platform::shell::connections::Inline;
+    let typed = Inline {
+        verified: false,
+        busy: false,
+    };
+    for inline in [None, Some(typed)] {
+        let now = Instant::now();
+        let mut model = Connections::default();
+        model.set_session(Some(1));
+        model.open(Surface::Settings, |_| false);
+        let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+        core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+        core.mount_root(&Root::new::<LiveRows>(|| ()));
+        let mut items = core.commit().expect("mounted connections").items;
+        let whole = items.iter().find_map(|item| match item {
+            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
+            _ => None,
+        });
+        let whole = whole.expect("the rows' own press");
+        let press = nsh_core::EventPayload::Press(nsh_core::PressEvent::default());
+        let mut mounted = None;
+        let mut checks = Vec::new();
+        for refused in [KeyRejection::Credit, KeyRejection::RateLimited] {
+            let event = LinkEvent::Connections {
+                generation: 1,
+                view: ConnectionsView {
+                    anthropic: KeyView::Rejected(refused),
+                    anthropic_revision: Some(1),
+                    claude_code: ClaudeCodeView::NotFound,
+                },
+            };
+            model.receive(&event, now, |_| false);
+            let rows = model.rows(now);
+            let row = rows.iter().find(|row| row.provider == Provider::ClaudeKey);
+            let row = row.expect("the key's row").clone();
+            NEXT.set(Some(Projection {
+                rows,
+                inline,
+                ..Projection::default()
+            }));
+            assert!(core.component_event(whole, EventKind::Press, &press));
+            items.extend(core.commit().map_or_default(|batch| batch.items));
+
+            let says = catalog().get(row.notice.expect("why it was refused"));
+            assert!(
+                items.iter().any(
+                    |item| matches!(item, MountItem::Text { text, .. } if text.text.as_str() == says)
+                ),
+                "{says}"
+            );
+            let buttons = [ActionKind::Check, ActionKind::Disconnect].map(|kind| {
+                let action = row.actions.iter().find(|action| action.kind() == kind);
+                let label = catalog().get(action.expect("offered").label());
+                let name = format!("{}, {label}", catalog().get(row.provider.title()));
+                let named = items.iter().rev().find_map(|item| match item {
+                    MountItem::ViewProps { id, props }
+                        if props.accessibility.label.as_deref() == Some(name.as_str()) =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                });
+                named.unwrap_or_else(|| panic!("no {name}"))
+            });
+            assert_eq!(*mounted.get_or_insert(buttons), buttons, "{says}");
+            assert!(core.component_event(buttons[0], EventKind::Press, &press));
+            checks.extend(
+                row.actions
+                    .iter()
+                    .find(|action| action.kind() == ActionKind::Check)
+                    .cloned(),
+            );
+        }
+        assert_eq!(PRESSED.take(), checks);
+        assert_ne!(checks[0], checks[1]);
     }
 }

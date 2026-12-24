@@ -527,17 +527,13 @@ fn connections_mount_disconnect_requires_its_own_cancel_first_consent() {
 
     let confirmation = app.press(opener);
     let stale = named(&confirmation, AccessibilityRole::Button, "Disconnect");
-    let new_rows = app.event(listed());
+    app.event(listed());
     assert!(
         !app.core.listens(stale, EventKind::Press),
         "new row retires consent"
     );
     assert!(app.controls.is_empty());
-    let confirmation = app.press(named(
-        &new_rows,
-        AccessibilityRole::Button,
-        "GitHub, Disconnect",
-    ));
+    let confirmation = app.press(opener);
     app.press(named(
         &confirmation,
         AccessibilityRole::Button,

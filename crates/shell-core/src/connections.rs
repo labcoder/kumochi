@@ -84,7 +84,7 @@ impl Status {
 
 /// What the control does. Disconnect is only dispatched after user confirmation. `SignIn` starts,
 /// replaces or enables a plan sign-in, starts GitHub's Connect, or first shows Claude Code's notice.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActionKind {
     PasteKey,
     Check,
