@@ -1,8 +1,9 @@
 //! Settings › Models, "On this computer": the user's own model server, found by its address and saved
 //! by picking one of its models.
 
+use kumochi_protocol::local_tier::LocalTier;
 use kumochi_protocol::message::{ErrorKey, LocalServer, UserError};
-use kumochi_shell_core::settings::{LocalPress, LocalSection, LocalStatus};
+use kumochi_shell_core::settings::{LocalPress, LocalRow, LocalSection, LocalStatus};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{radio_group, theme};
 use nsh_core::element::{
@@ -101,6 +102,7 @@ pub(super) fn section(
             asked.get().flatten().map(|server| {
                 view()
                     .gap(px(4.0))
+                    .child(caption(catalog().get(Text::LocalSwitching)))
                     .child(caption(catalog().get(Text::LocalUse)))
                     .child(pictures(screen, server, screenshots.clone()))
             })
@@ -196,43 +198,115 @@ fn in_use(
     })
 }
 
-/// The server's models. A row stays while its model is listed the same way, so a pick or another list
-/// keeps the focus on it.
+/// What Kumochi suggests for this computer, then the server's other models. A row stays while it says
+/// the same, so a pick or another list keeps the focus on it.
 fn models(
     screen: Signal<Screen>,
     press: impl Fn(LocalPress) + Clone + 'static,
 ) -> impl IntoElement {
+    let suggested = shown(screen, |local| local.suggested.clone());
     let rows = shown(screen, |local| local.rows.clone());
-    let any = shown(screen, |local| !local.rows.is_empty());
+    let suggests = move || suggested.with(|all| all.as_ref().is_some_and(|all| !all.is_empty()));
+    let lists = move || rows.with(|all| all.as_ref().is_some_and(|all| !all.is_empty()));
+    let unknown = shown(screen, LocalSection::memory_unknown);
     let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
+    let title = |text| heading(catalog().get(text), Size::TextCaption, Size::LeadingCaption);
     when(
-        move || any.get() == Some(true),
+        move || suggests() || lists(),
         move || {
-            let press = press.clone();
+            let (best, other) = (press.clone(), press.clone());
             radio_group()
                 .accessibility_label(catalog().get(Text::LocalTitle))
+                .child(when(suggests, move || {
+                    let best = best.clone();
+                    view()
+                        .child(dynamic(move || {
+                            if unknown.get() == Some(true) {
+                                caption(catalog().with_app(Text::LocalMemoryUnknown))
+                            } else {
+                                title(Text::LocalFits)
+                            }
+                        }))
+                        .child(each(
+                            move || suggested.get().unwrap_or_default(),
+                            |it| (it.tier, it.best, key(it.row.as_ref()), said(it.notes())),
+                            move |shown, _| {
+                                let it = shown.get_untracked();
+                                let name = catalog().get(match it.tier {
+                                    LocalTier::Light => Text::LocalLight,
+                                    LocalTier::Balanced => Text::LocalBalanced,
+                                    LocalTier::Strong => Text::LocalStrong,
+                                });
+                                let kind = if it.best {
+                                    Text::LocalBest
+                                } else {
+                                    Text::LocalLighter
+                                };
+                                model(
+                                    catalog().with_model(kind, &name),
+                                    said(it.notes()),
+                                    it.row,
+                                    move || {
+                                        shown.with(|it| it.row.as_ref().is_some_and(|r| r.chosen))
+                                    },
+                                    offline,
+                                    best.clone(),
+                                )
+                            },
+                        ))
+                        .child(caption(catalog().with_app(Text::LocalUntested)))
+                }))
+                .child(when(
+                    move || suggests() && lists(),
+                    move || view().pt(px(8.0)).child(title(Text::LocalAlso)),
+                ))
                 .child(each(
                     move || rows.get().unwrap_or_default(),
-                    |row| {
-                        let id = row.model.as_str().to_owned();
-                        (row.address.to_string(), id, row.remote, row.text_only)
-                    },
+                    |row| (key(Some(row)), said(row.notes.iter().copied())),
                     move |shown, _| {
                         let row = shown.get_untracked();
-                        let notes = [
-                            row.remote.then_some(Text::LocalRemote),
-                            row.text_only.then_some(Text::LocalTextOnly),
-                        ];
-                        let press = press.clone();
-                        radio::row(
+                        model(
                             row.name.as_str().to_owned(),
-                            notes.into_iter().flatten().map(|text| catalog().get(text)),
+                            said(row.notes.iter().copied()),
+                            Some(row),
                             move || shown.with(|row| row.chosen),
-                            move || row.remote || offline(),
-                            move || press(LocalPress::Pick(row.address, row.model.clone())),
+                            offline,
+                            other.clone(),
                         )
                     },
                 ))
+        },
+    )
+}
+
+/// Which model a row is for.
+fn key(row: Option<&LocalRow>) -> Option<(String, String)> {
+    row.map(|row| (row.address.to_string(), row.model.as_str().to_owned()))
+}
+
+fn said(notes: impl Iterator<Item = Text>) -> Vec<String> {
+    notes.map(|text| catalog().with_app(text)).collect()
+}
+
+/// One model's radio; with no row on the server there's nothing to pick.
+fn model(
+    label: String,
+    notes: Vec<String>,
+    row: Option<LocalRow>,
+    chosen: impl Fn() -> bool + Clone + 'static,
+    offline: impl Fn() -> bool + Clone + 'static,
+    press: impl Fn(LocalPress) + 'static,
+) -> impl IntoElement {
+    let blocked = row.as_ref().is_none_or(|row| row.blocked);
+    radio::row(
+        label,
+        notes,
+        chosen,
+        move || blocked || offline(),
+        move || {
+            if let Some(row) = &row {
+                press(LocalPress::Pick(row.address, row.model.clone()));
+            }
         },
     )
 }
