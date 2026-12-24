@@ -145,6 +145,11 @@ pub(super) fn read(markdown: &str) -> Document {
     document
 }
 
+/// `markdown`'s words without its marks, as a reader hears them.
+pub(crate) fn plain(markdown: &str) -> String {
+    read(markdown).plain_text()
+}
+
 fn parsed(markdown: &str) -> Document {
     Parser::new()
         .options(options())

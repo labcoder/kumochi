@@ -12,7 +12,7 @@ use kumochi_protocol::message::{
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::choice::StoredChoice;
-use super::threads::{HOLDS_LOCAL, LOCAL_THREAD, Reader, TIED, kind_of, local_tag};
+use super::threads::{CLOUD_EVENT, HOLDS_LOCAL, LOCAL_THREAD, Reader, TIED, kind_of, local_tag};
 use super::{Generation, StoreError, rounds, row_id, sql_id};
 use crate::config::tuning::ContextTuning;
 use crate::context::{Body, ConnectionTag, Item, Summary};
@@ -36,7 +36,7 @@ pub(crate) struct Source {
     /// False while it's being deleted.
     pub(crate) live: bool,
     pub(crate) title: String,
-    /// No other thread's cloud request may read it or its title.
+    /// No other thread's cloud request may read any of it, its title included.
     pub(crate) local: bool,
     /// Its own requests go to a model on this computer alone.
     pub(crate) tied: bool,
@@ -331,7 +331,8 @@ impl Snapshot<'_> {
         Ok(app.and_then(|app| AppName::new(&app).ok()))
     }
 
-    /// The thread's newest `max` deletion notes after `after`, oldest first.
+    /// The thread's newest `max` deletion notes after `after`, oldest first, less any of a task that
+    /// was hidden whole, which no request was told of.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -346,7 +347,7 @@ impl Snapshot<'_> {
         let max = i64::try_from(max).map_err(|_| StoreError::Read)?;
         let mut statement = self.0.prepare(
             "SELECT id, strftime('%Y-%m-%d %H:%M', created_ms / 1000, 'unixepoch', 'localtime')
-             FROM events WHERE thread = ?1 AND id > ?2 AND kind = 'task_deleted'
+             FROM events WHERE thread = ?1 AND id > ?2 AND kind = 'task_deleted' AND body IS NULL
              ORDER BY id DESC LIMIT ?3",
         )?;
         let rows = statement.query_map(params![thread, after, max], |row| {
@@ -487,8 +488,9 @@ impl Snapshot<'_> {
         Ok((said, None))
     }
 
-    /// The messages of `thread` from `first` through `last`, under `cap` bytes. A live thread with
-    /// nothing in the range gives an empty excerpt; liveness is [`Snapshot::source`]'s question.
+    /// The messages of `thread`'s cloud runs from `first` through `last`, under `cap` bytes, less any
+    /// turn a later cloud one repeats. A live thread with nothing in the range gives an empty excerpt;
+    /// liveness is [`Snapshot::source`]'s question.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -507,14 +509,13 @@ impl Snapshot<'_> {
         ) else {
             return Ok(excerpt);
         };
-        let mut statement = self.0.prepare(
-            "SELECT id, kind, coalesce(text, '') FROM events
-             WHERE thread = ?1 AND id BETWEEN ?2 AND ?3
-             AND (run IS NULL OR run NOT IN (SELECT o.run FROM runs r JOIN events o
-                                             ON o.id = r.repeats
-                                             WHERE r.thread = ?1 AND o.run IS NOT NULL))
-             AND kind IN ('user', 'assistant_text') ORDER BY id",
-        )?;
+        let mut statement = self.0.prepare(&format!(
+            "SELECT e.id, e.kind, coalesce(e.text, '') FROM events e
+             WHERE e.thread = ?1 AND e.id BETWEEN ?2 AND ?3 AND {CLOUD_EVENT}
+             AND e.run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
+                               WHERE r.thread = ?1 AND r.cloud = 1 AND o.run IS NOT NULL)
+             AND e.kind IN ('user', 'assistant_text') ORDER BY e.id",
+        ))?;
         let mut rows = statement.query(params![thread, first, last])?;
         while let Some(row) = rows.next()? {
             let id = EventId(row_id(row.get(0)?));

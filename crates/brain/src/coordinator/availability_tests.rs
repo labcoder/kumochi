@@ -1325,6 +1325,65 @@ fn a_model_change_waits_for_a_turn_sent_on_by_name() {
     }
 }
 
+/// A held question never goes to the model its chat had before a change that was already waiting when
+/// it began: the hold is refused as busy until that change goes to the store, ahead of its read, and
+/// another chat's isn't. Mutations: admit it; refuse every chat's.
+#[test]
+fn a_hold_begun_behind_a_waiting_model_change_never_goes_to_the_old_model() {
+    use kumochi_protocol::message::{GestureId, HoldFailure, ScreenRecipient, ThreadOp};
+    use std::sync::{Arc, atomic::AtomicBool};
+    let local = ConnectionKind::LocalChat;
+    let mut core = Coordinator::new(ThreadId(1), T, RunId(9), Vec::new());
+    core.handle(chatgpt_signed_out()).expect("current");
+    let here = kind_ready(local, 7);
+    note_local(&mut core, &here);
+    core.handle(here).expect("current");
+    core.handle(claude_ready(5)).expect("current");
+    core.handle(Input::LocalTurn {
+        turn: 1,
+        thread: Some(T),
+        working: None,
+        sent_on: Some(ScreenRecipient {
+            connection: CLAUDE,
+            slug: ModelSlug::new("haiku").expect("valid"),
+        }),
+        text: "hi".into(),
+    })
+    .expect("a turn");
+    core.handle(Input::TurnStored { run: R }).expect("current");
+    let Input::ContextBuilt(old) = built_on(CLAUDE, "haiku") else {
+        unreachable!("a build result");
+    };
+    let cloud = old.snapshot.expect("a snapshot");
+    let picked = core
+        .handle(Input::ThreadOp(ThreadOp::SetModel {
+            request: 1,
+            thread: T,
+            choice: Some(ModelChoice {
+                model: ModelSlug::new("haiku").expect("valid"),
+                effort: Effort::Low,
+                connection: local,
+            }),
+        }))
+        .expect("a change");
+    assert_eq!(picked, Vec::new(), "it waits for the turn");
+    let hold = |core: &Coordinator, thread| {
+        let key = crate::coordinator::HoldKey {
+            epoch: 0,
+            gesture: GestureId(1),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        core.prepare_hold(key, Some(thread), 0, cloud.clone(), cancel)
+            .map(|op| matches!(op, StoreOp::ReadHold(_)))
+    };
+    assert_eq!(hold(&core, T), Err(HoldFailure::Busy));
+    assert_eq!(hold(&core, ThreadId(1)), Ok(true), "another chat");
+    let routed = core.handle(built_on(CLAUDE, "haiku")).expect("current");
+    let set = |effect: &Effect| matches!(effect, Effect::Store(StoreOp::SetModel { .. }));
+    assert!(routed.iter().any(set), "{routed:?}");
+    assert_eq!(hold(&core, T), Ok(true));
+}
+
 /// A repeat sent on by name behind a running turn goes to the store with that name, and its thread's
 /// model changes only once its own first build is routed. Mutations: drop the name of a repeat that
 /// waits; let the change through while the store has the repeat.
@@ -1624,6 +1683,64 @@ async fn a_local_runs_wall_clock_starts_at_its_first_output() {
     }
 }
 
+/// The shell hears once, ten seconds after a turn went to the model on this computer, that it still
+/// has no word: thinking is none. A word, a call, a stop or a lost shell ends the wait first, and a
+/// cloud turn has none though a local model is ready. Mutations: say it for any route; say it again;
+/// count thinking as a word; wait on past a word or a call.
+#[tokio::test(start_paused = true)]
+async fn the_shell_hears_once_that_a_local_turn_still_has_no_word() {
+    let ten = std::time::Duration::from_secs(10);
+    let local = ConnectionKind::LocalChat;
+    let started = |kind| {
+        let mut core = turn_after(vec![
+            kind_ready(ConnectionKind::ChatGpt, 4),
+            kind_ready(local, 5),
+        ]);
+        core.handle(built_on(kind, "haiku")).expect("current");
+        core
+    };
+    let says = |core: &mut Coordinator, event| {
+        core.handle(Input::Engine { key: key(1), event })
+            .expect("current");
+    };
+    let due = |core: &Coordinator| {
+        core.local_slow_at()
+            .map(|at| at - tokio::time::Instant::now())
+    };
+
+    let mut core = started(local);
+    assert_eq!(due(&core), Some(ten));
+    says(&mut core, TurnEvent::Began);
+    assert_eq!(due(&core), Some(ten), "thinking is no word");
+    assert_eq!(
+        core.handle(Input::LocalSlow),
+        Ok(vec![Effect::Control(ControlToShell::LocalSlow { run: R })])
+    );
+    assert_eq!(due(&core), None, "once");
+    assert_eq!(core.handle(Input::LocalSlow), Ok(Vec::new()));
+
+    let word = TurnEvent::TextDelta("Hi".to_owned());
+    let call = TurnEvent::ToolCallStarted {
+        call: crate::engines::CallId::new("call_0").expect("call"),
+        name: crate::engines::ToolName::Draw,
+    };
+    for event in [word, call] {
+        let mut core = started(local);
+        says(&mut core, event.clone());
+        assert_eq!(due(&core), None, "{event:?}");
+    }
+    let stop = Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    };
+    for input in [stop, Input::ShellLost] {
+        let mut core = started(local);
+        core.handle(input).expect("current");
+        assert_eq!(due(&core), None);
+    }
+    assert_eq!(due(&started(ConnectionKind::ChatGpt)), None, "a cloud turn");
+}
+
 /// A local route takes no picture with every switch on, even ready with an image model, while
 /// the same model on `ChatGPT` does.
 #[test]
@@ -1752,9 +1869,10 @@ fn a_replaced_local_server_ends_the_run_bound_to_the_old_one() {
 
 /// A run whose server gives no context size in its list asks for it once its first build is
 /// accepted, and builds again with the answer; a build after that asks nothing. Only the answer to
-/// the build that waits counts, once.
-#[test]
-fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_context() {
+/// the build that waits counts, once. The shell hears of a slow turn ten seconds after that question,
+/// which may load the model, not after the request. Mutation: start the wait again at the request.
+#[tokio::test(start_paused = true)]
+async fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_context() {
     use crate::context::window::Window;
 
     let local = kumochi_protocol::message::ConnectionKind::LocalChat;
@@ -1790,6 +1908,10 @@ fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_context() {
             if *asked == key && *local == unasked),
         "{asked:?}"
     );
+    let slow_at = core.local_slow_at();
+    let ten = std::time::Duration::from_secs(10);
+    assert_eq!(slow_at, Some(tokio::time::Instant::now() + ten));
+    tokio::time::advance(ten / 2).await;
     let answer = |key, size| Input::LocalSized {
         key,
         served: Ok(crate::coordinator::Served {
@@ -1810,6 +1932,16 @@ fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_context() {
         panic!("the request is built: {rebuilt:?}");
     };
     assert_eq!(build.arrived.window(), Some(Window::of(Some(32_768))));
+    let key_built = build.key;
+    let Input::ContextBuilt(sized_build) = built_on(local, "haiku") else {
+        unreachable!("a build result");
+    };
+    core.handle(Input::ContextBuilt(ContextBuilt {
+        key: key_built,
+        ..sized_build
+    }))
+    .expect("current");
+    assert_eq!(core.local_slow_at(), slow_at, "one wait");
     assert_eq!(
         core.handle(answer(key, Some(4_096))),
         Err(crate::coordinator::Stale),

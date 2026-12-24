@@ -26,8 +26,8 @@ use crate::platform::shell::seat::Perched;
 thread_local! {
     /// Every frame the window was sent to.
     pub(in crate::ui::kumo) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
-    /// The last pose it was sent to, and the revision of the seat it was for.
-    static POSED: Cell<Option<(Body, Option<u64>)>> = const { Cell::new(None) };
+    /// The last pose it was sent to, the revision of the seat it was for, and whether he rests there.
+    static POSED: Cell<Option<(Body, Option<u64>, bool)>> = const { Cell::new(None) };
     /// The watches whose label was told as shown.
     pub(super) static LABELLED: RefCell<Vec<WatchGen>> = const { RefCell::new(Vec::new()) };
     /// Whether the system refuses to move it.
@@ -37,7 +37,7 @@ thread_local! {
 /// The window sent to `pose`, and whether it got there.
 pub(super) fn placed(pose: &Pose) -> bool {
     PLACED.with_borrow_mut(|placed| placed.push(pose.sheet.frame(pose.body)));
-    POSED.set(Some((pose.body, pose.seat)));
+    POSED.set(Some((pose.body, pose.seat, pose.still)));
     !REFUSED.get()
 }
 
@@ -64,12 +64,12 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
     {
         let g = peek(Position::MiddleLeft, scale);
         let home = pull_body(g).expect("open");
-        let sheet = Sheet::new(home, scale, largest);
+        let sheet = Sheet::new(home, scale, largest, 1.0);
         let [left, top, ..] = sheet.cloud.map(f64::from);
         let step = f64::from(scale).ceil();
         assert!(left % step == 0.0 && top % step == 0.0, "on whole points");
         let wide = f64::from(scale);
-        let [label, high, gap] = LABEL.map(|part| part * wide);
+        let [label, high, gap] = label_room(1.0).map(|part| part * wide);
         let ([x, y], [width, height]) = (sheet.foot, sheet.size.map(f64::from));
         assert!(
             x >= label / 2.0 && x + label / 2.0 <= width && y + gap + high <= height,
@@ -129,6 +129,8 @@ struct Desktop {
     core: Core<ApproxTextEngine>,
     clock: Clock,
     window: Option<NodeId>,
+    /// The size it was opened at.
+    opened: Option<Size<Points>>,
     /// Each layer's floor centre across its box and his unit, the peek's first.
     layers: Vec<(NodeId, [f32; 2])>,
     /// Every text on screen, and its height in points.
@@ -142,15 +144,26 @@ struct Desktop {
 impl Desktop {
     /// The peek mounted with whatever `PULL` and `DOCK` hold.
     fn mounted(clock: Clock) -> Self {
-        Self::mounted_with(clock, access(app_capabilities()))
+        Self::mounted_at(clock, 1.0)
+    }
+
+    /// With the person's text `text` times as large.
+    fn mounted_at(clock: Clock, text: f32) -> Self {
+        Self::mounted_as(clock, access(app_capabilities()), text)
     }
 
     fn mounted_with(clock: Clock, access: Arc<Access>) -> Self {
+        Self::mounted_as(clock, access, 1.0)
+    }
+
+    fn mounted_as(clock: Clock, access: Arc<Access>, text: f32) -> Self {
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
         core.set_environment(Environment {
             os: System::MacOs,
+            font_scale: text,
             ..Environment::default()
         });
+        core.set_font_scale(text);
         core.set_access(access);
         core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
         core.mount_root(&Root::new::<Peek>(|| ()));
@@ -158,6 +171,7 @@ impl Desktop {
             core,
             clock,
             window: None,
+            opened: None,
             layers: Vec::new(),
             texts: Vec::new(),
             sources: HashMap::new(),
@@ -234,6 +248,7 @@ impl Desktop {
                     assert_eq!((got.focusable, got.activate), (Some(false), Some(false)));
                     assert_eq!(got.transparent, Some(true));
                     self.window = Some(id);
+                    self.opened = open.options.default_size;
                 }
                 MountItem::Text {
                     id, text, content, ..
@@ -311,7 +326,7 @@ fn he_is_drawn_once_from_the_grab_to_the_landing() {
     let mut desktop = Desktop::mounted(clock);
     desktop.run(3);
     let home = pull_body(g).expect("open");
-    let sheet = Sheet::new(home, 1.0, 1.0);
+    let sheet = Sheet::new(home, 1.0, 1.0, 1.0);
     assert_eq!(
         desktop.draws_him(),
         [true, false],
@@ -409,7 +424,7 @@ fn a_window_that_draws_before_the_system_has_it_leaves_him_on_the_peek() {
         clippy::as_conversions,
         reason = "a small window"
     )]
-    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0, 1.0).size[0] as f32);
+    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, 1.0).size[0] as f32);
     desktop.run(1);
     assert_eq!(desktop.draws_him(), [false, true]);
 }
@@ -440,7 +455,7 @@ fn he_outlives_the_peek_he_was_pulled_from_until_he_is_home() {
         clippy::as_conversions,
         reason = "a small window"
     )]
-    let width = Sheet::new(pull_body(g).expect("open"), 1.0, 1.0).size[0] as f32;
+    let width = Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, 1.0).size[0] as f32;
     desktop.shown(width);
     desktop.draws = true;
     desktop.run(10);
@@ -490,7 +505,7 @@ fn he_outlives_the_peek_he_was_pulled_from_until_he_is_home() {
 fn the_last_pose_as_he_lands_is_his_seat_itself() {
     /// Ten pixels off the hand each way, on whole ones.
     fn seat() -> Body {
-        let (held, _) = POSED.get().expect("moved");
+        let (held, ..) = POSED.get().expect("moved");
         Body {
             floor: held.floor.map(|side| side.round() + 10.0),
             width: 32.0,
@@ -513,7 +528,7 @@ fn the_last_pose_as_he_lands_is_his_seat_itself() {
         clippy::as_conversions,
         reason = "a small window"
     )]
-    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0, 1.0).size[0] as f32);
+    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, 1.0).size[0] as f32);
     desktop.run(90);
     let there = seat();
     tell.try_send(|pulls, at| {
@@ -522,7 +537,7 @@ fn the_last_pose_as_he_lands_is_his_seat_itself() {
     })
     .expect("pumped");
     desktop.run(90);
-    assert_eq!(POSED.take(), Some((there, Some(4))));
+    assert_eq!(POSED.take(), Some((there, Some(4), true)));
 }
 
 /// Mutations: name the window before his own shows; leave the name up over nothing; keep its size in
@@ -553,7 +568,7 @@ fn the_label_shows_with_him_while_a_window_would_take_him() {
         clippy::as_conversions,
         reason = "a small window"
     )]
-    let width = Sheet::new(pull_body(g).expect("open"), 1.0, 1.0).size[0] as f32;
+    let width = Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, 1.0).size[0] as f32;
     desktop.shown(width);
     desktop.draws = true;
     desktop.run(5);
@@ -595,7 +610,7 @@ fn the_label_shows_with_him_while_a_window_would_take_him() {
 fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
     for opened in [1.0_f32, 1.5, 2.0] {
         let g = peek(Position::TopCenter, opened);
-        let sheet = Sheet::new(pull_body(g).expect("open"), opened, opened);
+        let sheet = Sheet::new(pull_body(g).expect("open"), opened, opened, 1.0);
         let [wide, high] = sheet.size.map(f64::from);
         let body = Body {
             floor: [900.0, 400.0],
@@ -608,7 +623,7 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
         };
         for largest in [1.0_f32, 2.0, 3.5] {
             let there = f64::from(largest.max(opened));
-            let sheet = Sheet::new(pull_body(g).expect("open"), opened, largest);
+            let sheet = Sheet::new(pull_body(g).expect("open"), opened, largest, 1.0);
             let [x, y] = sheet.foot;
             let [wide, high] = sheet.size.map(f64::from);
             let unit = 48.0 * there / f64::from(BODY);
@@ -645,7 +660,7 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
 }
 
 /// Mutations: hang it under him whatever is there; let a side of the screen cut it; leave room over
-/// him for his picture alone, or for his width at rest.
+/// him for his picture alone, or for his width at rest; keep its room when text is larger.
 #[test]
 fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
     // The dock's display, the largest and the one he is over; at rest and at the spring's widest.
@@ -658,15 +673,19 @@ fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
         [1.5, 3.5, 3.5],
         [2.0, 2.0, 1.0],
     ];
-    for ([opened, largest, there], swing) in displays
-        .into_iter()
-        .flat_map(|display| [(display, 1.0), (display, 1.163)])
-    {
+    for ([opened, largest, there], swing, text) in displays.into_iter().flat_map(|display| {
+        [
+            (display, 1.0, 1.0),
+            (display, 1.163, 1.0),
+            (display, 1.0, 2.25),
+        ]
+    }) {
         let wide = f64::from(there);
         let sheet = Sheet::new(
             pull_body(peek(Position::TopCenter, opened)).expect("open"),
             opened,
             largest,
+            text,
         );
         let width = 48.0 * wide * swing;
         // A second display, down and right of the main one, with no taskbar.
@@ -690,17 +709,24 @@ fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
                 let [x, y, ..] = sheet.frame(body).map(f64::from);
                 let [left, top, across, down] = hung(sheet, body, area, [wide, 1.0]).map(f64::from);
                 let near = |a: f64, b: f64| (a - b).abs() < 0.51;
-                let at = format!("{opened} {largest} {there} {swing} {pointer:?} {grip:?}");
-                assert!(near(down, 32.0 * wide), "{at}");
+                let at = format!("{opened} {largest} {there} {swing} {text} {pointer:?} {grip:?}");
+                let tall = if text > 1.0 { 57.0 } else { 32.0 };
+                assert!(near(down, tall * wide), "{at}");
                 assert!(across >= 130.0 * wide, "room to read it: {at}");
+                // Nothing cuts it in the middle of a display this wide for it.
+                if (2799.0..2801.0).contains(&pointer[0]) && there < 2.0 {
+                    let whole = 320.0 * f64::from(text) * wide;
+                    assert!(near(across, whole), "{across} of {whole}: {at}");
+                }
                 assert!(x + left > low[0] - 0.51 && y + top > low[1] - 0.51, "{at}");
                 assert!(
                     x + left + across < high[0] + 0.51 && y + top + down < high[1] + 0.51,
                     "{at}"
                 );
+                let head = floor[1] - 0.68 * width;
                 assert!(
-                    y + top > floor[1] || y + top + down < floor[1] - 0.68 * width,
-                    "never over him: {at}"
+                    y + top > floor[1] || (head - y - top - down - 10.0 * wide).abs() < 0.51,
+                    "clear of him: {at}"
                 );
                 let [w, h] = sheet.size.map(f64::from);
                 assert!(
@@ -709,6 +735,32 @@ fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
                 );
             }
         }
+    }
+}
+
+/// Mutation: size his window for text as large as the design's, whatever the person chose.
+#[test]
+fn his_window_has_room_for_the_label_at_the_persons_text_size() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    for text in [1.0, 2.25] {
+        let pulls = KumoPull::enabled();
+        let g = peek(Position::TopCenter, 1.0);
+        pulls.placed(Some(g), clock.now());
+        assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+        let (_tell, inputs) = async_channel::unbounded();
+        PULL.replace(Some((pulls, inputs)));
+        let mut desktop = Desktop::mounted_at(clock.clone(), text);
+        desktop.run(5);
+        let room = desktop.opened;
+        let [wide, high] = Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, text).size;
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a small window"
+        )]
+        let sheet = size(px(wide as f32), px(high as f32));
+        assert_eq!(room, Some(sheet), "{text}");
     }
 }
 
@@ -741,7 +793,7 @@ fn a_return_with_no_way_back_leaves_no_second_kumo_where_he_was() {
             clippy::as_conversions,
             reason = "a small window"
         )]
-        desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0, 1.0).size[0] as f32);
+        desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, 1.0).size[0] as f32);
         desktop.draws = ready;
         desktop.run(1);
         assert_eq!(desktop.draws_him(), [!ready, ready]);
@@ -778,7 +830,7 @@ fn a_window_that_is_not_on_screen_leaves_him_on_the_peek() {
         clippy::as_conversions,
         reason = "a small window"
     )]
-    let width = Sheet::new(pull_body(g).expect("open"), 1.0, 1.0).size[0] as f32;
+    let width = Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, 1.0).size[0] as f32;
     for (visible, minimized, draws) in [
         (false, false, [true, false]),
         (true, false, [false, true]),
@@ -813,7 +865,7 @@ fn a_window_whose_first_move_is_refused_leaves_him_on_the_peek_until_one_works()
         clippy::as_conversions,
         reason = "a small window"
     )]
-    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0, 1.0).size[0] as f32);
+    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, 1.0).size[0] as f32);
     desktop.run(5);
     assert_eq!(PLACED.take().len(), 1, "one move under a still grip");
     assert_eq!(desktop.draws_him(), [true, false]);

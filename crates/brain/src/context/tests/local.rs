@@ -152,6 +152,25 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
 /// Stores a run of `task` whose local round on server 7 made draw call `call_0` and answered it
 /// with `output`, then the task's next turn; returns that turn's run.
 fn after_a_local_round(world: &mut World, task: ThreadId, output: ToolOutput) -> RunId {
+    let drawn = local_round(world, task, output);
+    world
+        .store
+        .end_run(
+            task,
+            drawn,
+            &[NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some("Done."),
+                body: None,
+            }],
+            RunEnd::Done,
+        )
+        .expect("ended");
+    local_run(world, task, "next", None).1
+}
+
+/// Stores that run up to its round's result and leaves it running.
+fn local_round(world: &mut World, task: ThreadId, output: ToolOutput) -> RunId {
     let (_, high) = world.store.high_water().expect("ids");
     let drawn = RunId(high.0 + 1);
     world
@@ -173,20 +192,81 @@ fn after_a_local_round(world: &mut World, task: ThreadId, output: ToolOutput) ->
             &[(CallId::new("call_0").expect("call"), output)],
         )
         .expect("a local round");
-    world
-        .store
-        .end_run(
-            task,
-            drawn,
-            &[NewEvent {
-                kind: EventKind::AssistantText,
-                text: Some("Done."),
-                body: None,
-            }],
-            RunEnd::Done,
-        )
-        .expect("ended");
-    local_run(world, task, "next", None).1
+    drawn
+}
+
+/// Who each item of `built`'s request is from, in order.
+fn roles(built: &Built) -> Vec<&'static str> {
+    let role = |item: &InputItem| match item {
+        InputItem::Message {
+            role: Role::User, ..
+        } => "user",
+        InputItem::Message {
+            role: Role::Assistant,
+            text,
+        } if text == "[No final reply was recorded.]" => "no reply",
+        InputItem::Message {
+            role: Role::Assistant,
+            ..
+        } => "assistant",
+        InputItem::Native(_) => "call",
+        InputItem::FunctionOutput { .. } => "result",
+        _ => "other",
+    };
+    built.request.input.iter().map(role).collect()
+}
+
+/// An older turn stopped or failed before the model's last words, with a drawing's result or with
+/// nothing at all, is closed by one line that says so, since some models' templates refuse a user's
+/// message there. The active turn's own follow-up and an answered turn get none, and the line counts
+/// toward the request's size. Mutations: close only a turn that drew; close the active one; add the
+/// line after the size is checked.
+#[test]
+fn an_older_turn_with_no_last_words_is_closed_by_a_line_that_says_so() {
+    let drawn = || ToolOutput::Text("drawn".to_owned());
+    for end in [
+        RunEnd::Interrupted(crate::store::Interruption::Stop),
+        RunEnd::Failed(crate::store::Failure::Engine),
+    ] {
+        let mut world = world("ctx-local-no-reply");
+        let (task, _) = world.run(None, "first ask", Some("first answer"));
+        on_local(&mut world, task);
+        let run = local_snapshot(task);
+        let round = local_round(&mut world, task, drawn());
+        let follow_up = built(&world, &run, (task, round), BOUND).expect("built");
+        assert_eq!(
+            roles(&follow_up),
+            ["user", "assistant", "user", "assistant", "call", "result"],
+            "the active turn is left as it is"
+        );
+        world.store.end_run(task, round, &[], end).expect("ended");
+        let (_, silent) = local_run(&mut world, task, "second ask", None);
+        let after_result = built(&world, &run, (task, silent), BOUND).expect("built");
+        let closed = [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "call",
+            "result",
+            "no reply",
+            "user",
+        ];
+        assert_eq!(roles(&after_result), closed);
+        let (_, current) = local_run(&mut world, task, "third ask", None);
+        let after_silence = built(&world, &run, (task, current), BOUND).expect("built");
+        assert_eq!(
+            roles(&after_silence),
+            [&closed[..], &["no reply", "user"]].concat()
+        );
+
+        let whole = crate::context::bound::request_bytes(&after_silence.request);
+        let fits = built(&world, &run, (task, current), whole).expect("built");
+        assert!(!fits.left_out);
+        let short = built(&world, &run, (task, current), whole - 1).expect("built");
+        assert!(short.left_out);
+        assert!(crate::context::bound::request_bytes(&short.request) < whole);
+    }
 }
 
 /// A local task's own stored round replays as its call and result between the round's text, and
@@ -201,7 +281,7 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
     // The store keeps the call's members in serde_json's map order, which a feature elsewhere
     // in the workspace can change, so the call is compared as the encoder reads it back.
     let mut input = built.request.input;
-    let InputItem::Native(item) = input.remove(3) else {
+    let InputItem::Native(item) = input.remove(4) else {
         panic!("the round's call follows its text");
     };
     let call = crate::connections::chat::request::Call::stored(item.bytes()).expect("a call");
@@ -214,6 +294,7 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
         input,
         vec![
             message(Role::User, "first ask"),
+            message(Role::Assistant, "[No final reply was recorded.]"),
             message(Role::User, "draw a box"),
             message(Role::Assistant, "Drawing."),
             InputItem::FunctionOutput {
@@ -720,6 +801,108 @@ fn kumo_never_quotes_a_local_tasks_history() {
             .expect("json")
             .contains("secret")
     );
+}
+
+/// A Kumo run's history result quotes a task's cloud turns and none of its others, and says no more
+/// follow, even when the local one repeats a cloud one. Mutations: quote every run; let a local
+/// repeat stand for the turn it repeats.
+#[test]
+fn kumo_quotes_only_the_cloud_turns_of_a_mixed_task() {
+    let mut world = world("ctx-mixed-quote");
+    let main = world.main;
+    let (task, _) = world.run(None, "cloud ask", Some("cloud reply"));
+    let asked = world.events(task)[0];
+    let (_, local) = local_run(&mut world, task, "secret ask", Some("secret reply"));
+    world
+        .store
+        .conn_for_tests()
+        .execute(
+            "UPDATE runs SET repeats = ?2, repeat = 'ask_again' WHERE id = ?1",
+            rusqlite::params![
+                i64::try_from(local.0).expect("small"),
+                i64::try_from(asked.0).expect("small")
+            ],
+        )
+        .expect("a repeat");
+    let ids = world.events(task);
+    let (_, kumo_run) = world.run(Some(main), "ask", None);
+    let last = *world.events(main).last().expect("an event");
+    let supplied = Supplied {
+        summary: None,
+        items: history(kumo_run, last, vec![whole(&ids, task)]),
+        ..Supplied::default()
+    };
+    let built = world
+        .build(
+            &snapshot(Origin::Kumo, None),
+            (main, kumo_run),
+            supplied,
+            BOUND,
+        )
+        .expect("built");
+    let quoted = quoted(&built);
+    assert_eq!(quoted[0]["text"], "user: cloud ask\nassistant: cloud reply");
+    assert_eq!(quoted[0]["events"], json!([ids[0].0, ids[1].0]));
+    assert_eq!(quoted[0]["continue_from"], json!(null));
+    assert!(
+        !serde_json::to_string(&quoted)
+            .expect("json")
+            .contains("secret")
+    );
+}
+
+/// Deleting a task Kumo's requests were told nothing of adds nothing to them either, while the user
+/// still sees its note; deleting one with a cloud start is told as before, whatever came later.
+/// Mutations: tell of every deletion; hold back a mixed task's.
+#[test]
+fn a_hidden_tasks_deletion_is_told_to_the_user_alone() {
+    type Make = fn(&mut World) -> ThreadId;
+    let began_local: Make = |world| {
+        let (task, run) = world.run(None, "ask", None);
+        mark_local(world, run, 7);
+        world.run(Some(task), "cloud", None);
+        task
+    };
+    let now_local: Make = |world| {
+        let (task, _) = world.run(None, "ask", None);
+        on_local(world, task);
+        task
+    };
+    let mixed: Make = |world| {
+        let (task, _) = world.run(None, "ask", None);
+        local_run(world, task, "local", None).0
+    };
+    let cloud: Make = |world| world.run(None, "ask", None).0;
+    for (make, told) in [
+        (began_local, false),
+        (now_local, false),
+        (mixed, true),
+        (cloud, true),
+    ] {
+        let mut world = world("ctx-hidden-deleted");
+        let main = world.main;
+        let task = make(&mut world);
+        world.store.begin_delete(task).expect("hidden");
+        world.store.finish_delete(task).expect("deleted");
+        let (_, run) = world.run(Some(main), "ask", None);
+        let built = world
+            .build(
+                &snapshot(Origin::Kumo, None),
+                (main, run),
+                Supplied::default(),
+                BOUND,
+            )
+            .expect("built");
+        let note = rendered_notes(&world).remove(0);
+        assert_eq!(built.request.input.contains(&note), told);
+        let page = kumochi_protocol::message::PageOf::Events {
+            thread: main,
+            before: None,
+        };
+        let page = world.store.pages().read_page(1, page, None);
+        let page = page.expect("a page");
+        assert!(format!("{page:?}").contains("TaskDeleted"), "{page:?}");
+    }
 }
 
 /// A local round is stored only as its calls, each answered once and in order, since that is

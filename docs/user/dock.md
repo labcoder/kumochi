@@ -13,7 +13,8 @@ While Kumo answers in Chat, its eyes can show the reply's mood: happy, sad or ex
 The mood fades 1.5 seconds after the reply finishes, and at once if the reply is interrupted,
 a new reply starts or the connection drops.
 On Windows the peek announces its status when it opens, and announces new completions
-and failures while it stays open. It doesn't announce task titles.
+and failures while it stays open. It doesn't announce task titles. It also announces a
+[reply it shows](voice.md#when-the-answer-isnt-read-aloud).
 
 To open Chat from the keyboard, double-tap the [shortcut](shortcut.md). You can
 also press **Windows+B**, use the arrow keys to reach Kumochi in the notification

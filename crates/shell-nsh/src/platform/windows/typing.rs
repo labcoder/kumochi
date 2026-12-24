@@ -101,8 +101,8 @@ impl crate::platform::Panels for super::Windows {
         binding::popout_hidden()
     }
 
-    fn popout_restore(current: impl Fn() -> bool) -> bool {
-        binding::restore_popout(current)
+    fn popout_restore(_asked: bool, current: impl Fn() -> bool) -> Option<bool> {
+        Some(binding::restore_popout(current))
     }
 
     fn dock_geometry(opening: u64) -> Option<DockGeometry> {

@@ -29,6 +29,8 @@ pub(crate) struct PeekPointer {
     drag: RefCell<BarDrag>,
     release: RefCell<ReleaseWatch>,
     pull: RefCell<Option<Pull>>,
+    /// Where the press on a seated Kumo began and the scale there, while it may still be a click.
+    click: Cell<Option<([i32; 2], f32)>>,
 }
 
 /// The press on Kumo that has the pointer.
@@ -100,6 +102,8 @@ pub(crate) enum PullInput {
     Move([i32; 2]),
     /// The left button's own release.
     Up([i32; 2]),
+    /// The release of a press that never went far enough to pull him off his seat: he keeps it.
+    Clicked,
     /// The release, over the window the label named: he sits there. Never an input surface's own.
     Landed(Perched),
     /// The admitted press never acquired capture, so no body has to come home.
@@ -278,6 +282,10 @@ impl PeekPointer {
         }
         let stamp = Arc::new(stamp);
         let told = NativeEvent::GrabKumo(Arc::downgrade(&stamp), origin, at);
+        self.click.set(match origin {
+            Origin::Dock => None,
+            Origin::App(seat) => Some((at, seat.scale())),
+        });
         self.pull.replace(Some(Pull::Asked { stamp, origin, at }));
         Some(told)
     }
@@ -352,6 +360,10 @@ impl PeekPointer {
             } => Some(at),
             _ => None,
         };
+        let near = |at| move |&(start, scale): &([i32; 2], f32)| within_tap(start, at, scale);
+        if let Some(at) = moved {
+            self.click.set(self.click.get().filter(near(at)));
+        }
         let (stamp, ended) = match (pull.as_mut()?, moved) {
             (Pull::Asked { at, .. }, Some(moved)) => {
                 *at = moved;
@@ -364,6 +376,10 @@ impl PeekPointer {
             (Pull::Held(stamp, _), None) => (
                 *stamp,
                 match event {
+                    Event::Up {
+                        button: Button::Left,
+                        at,
+                    } if self.click.get().filter(near(at)).is_some() => PullInput::Clicked,
                     Event::Up {
                         button: Button::Left,
                         at,
@@ -771,6 +787,50 @@ mod tests {
                     [open, shut, moved, scaled, None].map(|new| pointer.keeps_pull(open, new));
                 assert_eq!(kept, keeps, "{origin:?}, granted: {granted}");
             }
+        }
+    }
+
+    /// On him where he sits, 32 points wide at each scale. Mutations: drop him, or send him home, for a
+    /// click; forget that the press went away and came back, before its grant or after; measure the
+    /// way in points at another scale; keep a press on the peek from ending as a pull.
+    #[test]
+    fn a_press_on_a_seated_kumo_is_a_click_until_it_goes_past_a_tap() {
+        use kumochi_shell_core::presence::kumo::Body;
+
+        for scale in [1.0, 2.0] {
+            let far = |points: i32| [300 + points * if scale > 1.5 { 2 } else { 1 }, 200];
+            let body = Body {
+                floor: [300.0, 200.0],
+                width: 32.0 * scale,
+            };
+            let app = Origin::App(Perched { revision: 1, body });
+            let quick = PeekPointer::default();
+            drop(quick.ask_kumo(7, app, far(0)));
+            let ended = step(quick.pulled(up(far(0))));
+            assert_eq!(ended, Some((7, PullInput::Aborted)), "before its grant");
+            let ends = |origin, waiting: &[i32], held: &[i32], at: i32| {
+                let pointer = PeekPointer::default();
+                drop(pointer.ask_kumo(7, origin, far(0)));
+                for at in waiting {
+                    pointer.pulled(moved(far(*at)));
+                }
+                assert!(pointer.hold_kumo(7).is_some());
+                for at in held {
+                    pointer.pulled(moved(far(*at)));
+                }
+                step(pointer.pulled(up(far(at)))).expect("told").1
+            };
+            let up = |at| PullInput::Up(far(at));
+            assert_eq!(ends(app, &[], &[], 0), PullInput::Clicked);
+            assert_eq!(ends(app, &[3], &[5], 5), PullInput::Clicked);
+            assert_eq!(
+                ends(app, &[], &[], 6),
+                up(6),
+                "let go past it, no move told"
+            );
+            assert_eq!(ends(app, &[], &[6], 0), up(0), "and back");
+            assert_eq!(ends(app, &[6], &[], 0), up(0), "before its grant");
+            assert_eq!(ends(Origin::Dock, &[], &[], 0), up(0));
         }
     }
 

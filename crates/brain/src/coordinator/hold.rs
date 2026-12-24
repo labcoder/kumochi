@@ -381,6 +381,11 @@ impl Coordinator {
                 HoldFailure::NoConnection
             });
         }
+        // This read would overtake the change and send the words to the model it replaces.
+        if thread.is_some_and(|thread| self.model_waits(thread)) {
+            cancel.store(true, Ordering::SeqCst);
+            return Err(HoldFailure::Busy);
+        }
         // The store sets it again once a pinned choice resolves; native items replay under it.
         defaults.connection = arrived.replay(defaults.choice.as_ref());
         defaults.origin = thread.map_or(Origin::Kumo, |thread| {

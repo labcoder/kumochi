@@ -1183,6 +1183,12 @@ pub enum ControlToShell {
         /// The model's name.
         model: ModelName,
     },
+    /// A live run has waited on the model on this computer for a while without a word. Said once a
+    /// run. Appended.
+    LocalSlow {
+        /// The run, still live when this was sent.
+        run: RunId,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
