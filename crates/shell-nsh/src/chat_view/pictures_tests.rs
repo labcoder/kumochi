@@ -149,7 +149,7 @@ pub(in super::super) struct Mounted {
     pub(in super::super) videos: HashMap<NodeId, VideoProps>,
     /// Each place a video was told to jump to.
     pub(in super::super) seeks: Vec<f64>,
-    fills: HashMap<NodeId, u32>,
+    pub(in super::super) fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
     pub(in super::super) offsets: HashMap<NodeId, f32>,
     /// Each time a view was told whether the focus can be on it.

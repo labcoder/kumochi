@@ -11,6 +11,7 @@ use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::threads::chat::Answer;
 use nsh_core::desktop::WindowState;
 use nsh_core::element::Environment;
+use nsh_core::platform::Appearance;
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::{AccessibilityRole, EventKind, EventPayload, PayloadValue, Points, Size};
 
@@ -566,13 +567,17 @@ fn a_time_reads_as_a_player_shows_it() {
     assert_eq!(odd, ["0:00"; 3]);
 }
 
+fn card_of(m: &Mounted) -> nsh_core::NodeId {
+    [AccessibilityRole::Dialog, AccessibilityRole::Group]
+        .into_iter()
+        .find_map(|role| m.named(role, "one.mp4"))
+        .expect("its card")
+}
+
 /// Where the video's card and its picture are, and the view the card is mounted in.
 fn placed(m: &Mounted) -> (nsh_core::NodeId, [f32; 4], [f32; 2]) {
     let video = *m.videos.keys().next().expect("a video");
-    let card = [AccessibilityRole::Dialog, AccessibilityRole::Group]
-        .into_iter()
-        .find_map(|role| m.named(role, "one.mp4"))
-        .expect("its card");
+    let card = card_of(m);
     let (card_at, video_at) = (
         m.core.measure(card).unwrap(),
         m.core.measure(video).unwrap(),
@@ -648,6 +653,23 @@ fn an_expanded_video_is_the_same_player_over_the_chat_and_goes_back_to_its_place
     assert_eq!(m.videos.keys().copied().collect::<Vec<_>>(), [video]);
     assert_eq!((paused(&m), m.seeks.len()), (vec![false], 0));
     assert!(asked.try_recv().is_err(), "the file is opened once");
+}
+
+/// Mutation: keep the fill it has in its message.
+#[test]
+fn nothing_shows_through_an_expanded_videos_card_in_either_look() {
+    let fill = |m: &Mounted| m.fills[&card_of(m)];
+    let alpha = |fill: u32| fill & 0xff;
+    for look in [Appearance::Dark, Appearance::Light] {
+        let (mut m, _asked) = between();
+        m.core.set_appearance(look);
+        m.settle();
+        let own = fill(&m);
+        m.press("Expand");
+        assert_eq!(alpha(fill(&m)), 0xff, "{look:?}");
+        m.press("Close");
+        assert_eq!(fill(&m), own, "{look:?}");
+    }
 }
 
 /// Mutations: leave the focus where the move drops it; leave the rest of the host within reach;

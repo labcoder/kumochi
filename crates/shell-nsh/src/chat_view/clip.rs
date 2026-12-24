@@ -13,10 +13,10 @@ use kumochi_shell_core::threads::chat::RowKey;
 use nsh_base::{SliderValue, slider, theme};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner,
-    ParentElement, Signal, Stored, Styled, VideoInfo, VideoProgress, View, blocking, cleanup,
-    computed, dynamic, effect, element_ref, overlay, px, relative, signal, spawn, stored, timer,
-    untracked, use_context, video_file, view, watch_scroll, when,
+    AccessibilityRole, Accessible, AdaptiveColor, Element, ElementRef, Interactive, IntoElement,
+    Memo, Owner, ParentElement, Signal, Stored, Styled, VideoInfo, VideoProgress, View, blocking,
+    cleanup, computed, dynamic, effect, element_ref, overlay, px, relative, signal, spawn, stored,
+    timer, untracked, use_context, video_file, view, watch_scroll, when,
 };
 use nsh_core::geometry::{Bounds, Points};
 use nsh_core::{LiveRegion, VideoFile};
@@ -237,7 +237,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
         .rounded(px(10.0))
         .border(px(1.0))
         .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .bg(move || expansion.ground())
         .child(body(name).truncate())
         .child(dynamic(move || {
             playing.get().map(|(turn, file)| {
@@ -338,6 +338,15 @@ impl Expansion {
             AccessibilityRole::Dialog
         } else {
             AccessibilityRole::Group
+        }
+    }
+
+    /// The card's own fill is see-through, and the header and the box would show through it.
+    fn ground(self) -> AdaptiveColor {
+        if self.over() {
+            theme().popover
+        } else {
+            theme().card
         }
     }
 

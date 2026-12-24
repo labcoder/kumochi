@@ -4579,7 +4579,8 @@ flowchart LR
   is over the chat. A dialog is a view of its own, and a video can't move into one without a new
   player. So the card itself takes a fixed place over the panel or window (`position: fixed`), with the
   chat dimmed behind it: the backend moves the card's view, and the player keeps its place and its
-  file. The message keeps the card's room, so the chat doesn't move.
+  file. The message keeps the card's room, so the chat doesn't move. Its usual fill is see-through, so
+  over the chat it takes a question's, `popover`.
 - **Nothing behind it is reached.** The card is mounted beside the host's content while it is
   expanded, and the host disables that content and hides it from screen readers
   (`Conversation::covered`), as a dialog's window would. The move takes the system's focus from the
