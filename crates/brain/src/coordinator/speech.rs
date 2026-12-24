@@ -195,6 +195,14 @@ impl Coordinator {
                 }
                 return Ok(());
             }
+            Input::VoiceRemoved { run } => {
+                if self.has_preview(run) {
+                    self.revoke_preview(run, effects);
+                } else {
+                    revoke(self.current(run)?, Revoker::Brain, effects);
+                }
+                return Ok(());
+            }
             Input::SpokenReplies { language } => {
                 self.spoken = language;
                 return Ok(());

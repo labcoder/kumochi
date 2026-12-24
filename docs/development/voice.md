@@ -591,7 +591,11 @@ can't put the part back in `installed`; one behind a refused intent is written a
    view, and runs still speak. A refused intent is the op's refused answer and changes nothing:
    what came for the part meanwhile (a fetch's end, a load's report or the Activate's result) is
    held, then applied in order.
-2. Once it commits, the part shows `NotInstalled` and drains: its fetch is cancelled and every
+2. Once it commits, the answer or Play sample that needs the part stops speaking, and an answer's
+   text goes on. It's the one that speaks with that voice, or in a language spoken only while that
+   voice is installed. The brain sends `SpeechRevoked`, as for an output device that goes away,
+   because the shell may already hold seconds of audio that unloading the model can't take back.
+   Then the part shows `NotInstalled` and drains: its fetch is cancelled and every
    load it started is unloaded. That includes work an earlier cancel or refused Activate already
    let go of, because a cancel changes the token, not what's running. The drain ends once the
    part's fetch has ended and each of those loads has its report that the model is gone

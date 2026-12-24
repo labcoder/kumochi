@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{
     RunId, SegmentId,
-    SpokenLanguage::{self, English},
+    SpokenLanguage::{self, English, Spanish},
 };
+use kumochi_protocol::voice::VoicePart;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -492,6 +493,41 @@ async fn a_reply_keeps_its_voice_when_gpu_readiness_changes() {
                 )
             );
         }
+    }
+    rig.actor.abort();
+}
+
+#[tokio::test]
+async fn removing_a_voice_concerns_only_the_reply_that_needs_it() {
+    let rig = fixture::start::<GpuVoice>();
+    let (commands, _) = mpsc::unbounded_channel();
+    let ready = resident(&rig, &commands);
+    let mut pump = pump().await;
+    let parts = [
+        VoicePart::SpeechInput,
+        VoicePart::SpokenReplies,
+        VoicePart::SpokenRepliesGpu,
+        VoicePart::SpokenRepliesMultilingual,
+    ];
+    assert_eq!(parts.map(|part| pump.needing(part)), [None; 4]);
+    for (run, language, gpu, needs) in [
+        (RunId(1), English, false, [false, true, false, false]),
+        (RunId(2), English, true, [false, true, true, false]),
+        (RunId(3), Spanish, false, [false, false, false, true]),
+    ] {
+        let gpu = gpu.then(|| Arc::clone(&ready));
+        pump.speak(
+            run,
+            SegmentId(0),
+            24_000,
+            "Hello.".to_owned(),
+            language,
+            gpu,
+        );
+        assert_eq!(
+            parts.map(|part| pump.needing(part)),
+            needs.map(|needs| needs.then_some(run))
+        );
     }
     rig.actor.abort();
 }
