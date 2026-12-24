@@ -17,7 +17,7 @@ use super::seat::Perched;
 use crate::ui::kumo::{bar_body, pull_body};
 
 /// Whether Kumo can be pulled. Off, he takes no press on any perch and the pump admits none.
-pub(crate) const PULL_ENABLED: bool = false;
+pub(crate) const PULL_ENABLED: bool = true;
 
 /// The perch a press took Kumo from.
 #[derive(Clone, Copy, Debug, PartialEq)]

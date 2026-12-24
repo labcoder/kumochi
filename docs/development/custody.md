@@ -397,8 +397,7 @@ home find the field moved on and wait behind Restore.
 
 A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-app-a-task-is-linked-to)).
 `Boxes` (`shell-nsh/src/shell/chat/boxed.rs`) keeps the link beside custody, keyed by the draft's
-`SlotKey`. A double tap while Kumo sits on an app sets it ([kumo](kumo.md#the-seat)), which waits behind
-`PULL_ENABLED`.
+`SlotKey`. A double tap while Kumo sits on an app sets it ([kumo](kumo.md#the-seat)).
 
 - **The box shows what will go.** "Linked to Notes" and **Remove link** sit over the box while its next
   words would carry the link. Only a New draft has one, and a second app replaces the first.

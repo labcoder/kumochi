@@ -1323,19 +1323,22 @@ const SEAT: seat::Perched = seat::Perched {
 };
 const ON_AN_APP: pull::Origin = pull::Origin::App(SEAT);
 
-/// The switch refuses a live press on either perch, and takes no pixel of the peek for one.
-/// Mutations: gate only the shapes; gate only the pump.
+/// As the product starts, a press on either perch pulls him, and his body takes one on the peek.
+/// Mutations: switch off only the shapes; switch off only the pump.
 #[test]
-fn while_kumo_can_t_be_pulled_no_perch_starts_a_pull() {
+fn a_press_on_kumo_starts_a_pull_from_either_perch() {
     let now = Instant::now();
-    let (mut shell, _) = placed(LinkHandle::detached(), now);
     let open = peek_at(1.0).1;
-    shell.native(NativeEvent::DockPlaced(Some(open)), now);
     for origin in [pull::Origin::Dock, ON_AN_APP] {
-        assert_eq!(press_kumo(&mut shell, 7, origin, now), None);
-        assert_eq!(shell.pulls.held(), None);
+        let (mut shell, _) = placed(LinkHandle::detached(), now);
+        shell.native(NativeEvent::DockPlaced(Some(open)), now);
+        assert!(press_kumo(&mut shell, 7, origin, now).is_some());
+        assert_eq!(shell.pulls.held(), Some(7));
     }
-    assert_eq!(open.input_shapes(), open.shapes);
+    assert_eq!(
+        open.input_shapes(),
+        open.shapes.with_kumo_body(pull_body(open))
+    );
 }
 
 /// One stamp owns the pull with no view mounted: only its own ending releases the dock, once.

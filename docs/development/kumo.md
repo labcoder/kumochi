@@ -157,8 +157,8 @@ The cost per pixel is about 110 to 160 ns, highest in the smallest regions, like
 
 ## The pull
 
-NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/shell/pull.rs` is
-`false`, so Kumo takes no press on the peek and the pump admits none.
+NativeShell's pull is on. With `PULL_ENABLED` in `crates/shell-nsh/src/shell/pull.rs` at `false`,
+Kumo takes no press on the peek and the pump admits none.
 
 - **One owner.** `KumoPull` holds the press's stamp, the perch it took Kumo from (`Origin`) and
   his pose. The pump decides it and the peek's view draws it, so a view that goes ends nothing
@@ -462,7 +462,7 @@ Tests cover stamps that never repeat across presses, losses and cancel modes, a 
 `Trail`, in `crates/shell-core/src/presence/kumo/trail.rs`, is the puffs a pulled Kumo leaves
 behind him in NativeShell: at most three small clouds with no face, in place of a stretched
 line. It owns the travel that earns them and their expiry, and nothing of the drag. NativeShell
-draws them behind a pulled Kumo (`ui/kumo/puffs.rs`), with the pull's switch off.
+draws them behind a pulled Kumo (`ui/kumo/puffs.rs`).
 
 - **Its owner** calls `accept` with where the pulled body shows, `end` when the pull ends, however
   it ends, and `sample` on each frame while `has_puffs`. Lengths are logical points in one space

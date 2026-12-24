@@ -1112,8 +1112,7 @@ replaces the first, and a hold that ends takes it along. It can come while the b
 hold's thread. A hold for an open task never uses it.
 
 Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)).
-Only a double tap while Kumo sits on an app links one, and he can't be dropped on one while
-`PULL_ENABLED` is off.
+Only a double tap while Kumo sits on an app links one.
 
 ### Repeating a message
 
