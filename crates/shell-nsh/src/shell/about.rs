@@ -53,13 +53,13 @@ mod tests {
         );
 
         shell.native(
-            NativeEvent::Documents([true, false, false, false, false]),
+            NativeEvent::Documents([true, false, false, false, false, false]),
             now,
         );
         shell.erase_screen();
         assert_eq!(
             shell.screen.about.shipped,
-            [true, false, false, false, false]
+            [true, false, false, false, false, false]
         );
         assert!(
             !press(&mut shell, 2, Document::License, now),

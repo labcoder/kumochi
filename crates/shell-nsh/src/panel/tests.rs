@@ -6081,7 +6081,7 @@ impl Component for AboutPage {
             screen: signal(Screen {
                 appearance_generation: Some(3),
                 about: AboutDisplay {
-                    shipped: [true, false, false, false, true],
+                    shipped: [true, false, false, false, true, false],
                     failed: false,
                 },
                 ..Screen::default()

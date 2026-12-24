@@ -654,6 +654,7 @@ about-notices = Third-party notices
 about-parakeet = Parakeet speech input
 about-phonon = Phonon and Juniper voice
 about-supertonic = Supertonic voice
+about-lfm3-audio = LFM3-Audio voice
 about-open-failed = Couldn't open that. Try again.
 model-search = Search models
 model-choose = Choose a model
