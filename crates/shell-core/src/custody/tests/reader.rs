@@ -120,6 +120,54 @@ fn restoring_a_late_local_version_still_requires_the_line_after_the_taker_erases
     reminded(press(&mut c, restored, cloud("a")));
 }
 
+/// A field that never showed its clear brings the sent words back with a late key. They're still the
+/// local model's wherever the slot stands by then, and the leave after ends that. Mutations: let the
+/// clear end it; mark only words offered to a taker that writes; keep it past the leave.
+#[test]
+fn late_words_from_under_a_clear_are_still_the_local_models() {
+    for entered in [None, Some(false), Some(true)] {
+        let mut c = Custody::default();
+        let left = sent_to(&mut c, &Reader::Local);
+        let _ = c.heard(named(1, 5, MAIN));
+        assert_eq!(c.leave(left, Content::default()), None);
+        let enter = |c: &mut Custody| {
+            let pane = c.pane();
+            match c.enter(EditorId(2), PANEL, Field::Box, SlotKey::Kumo, pane) {
+                Entered::Took { write, .. } => write,
+                other => panic!("the box is free: {other:?}"),
+            }
+        };
+        let took = entered.map(|_| enter(&mut c));
+        if entered == Some(true) {
+            apply(&mut c, took.as_ref().expect("a takeover"));
+        }
+        let late = c.late(typed(left, 1), "one!".into());
+        let field = match (took, late) {
+            (None, None) => {
+                let write = enter(&mut c);
+                assert_eq!(write.words, "one!");
+                apply(&mut c, &write)
+            }
+            (Some(_), Some(late)) => apply(&mut c, &late),
+            (Some(took), None) => {
+                assert_eq!(c.leave(at(EditorId(2), &took), Content::default()), None);
+                assert_eq!(parked(&c, SlotKey::Kumo), "one!");
+                let (field, _) = mount(&mut c, 3, PANEL, Field::Box, SlotKey::Kumo);
+                field
+            }
+            (None, Some(late)) => panic!("no taker, yet {late:?}"),
+        };
+        reminded(press(&mut c, field, cloud("a")));
+
+        c.emptied(typed(field, 1));
+        assert_eq!(c.leave(typed(field, 2), "new".into()), None);
+        assert_eq!(c.late(typed(field, 3), "new!".into()), None);
+        let (field, words) = mount(&mut c, 4, PANEL, Field::Box, SlotKey::Kumo);
+        assert_eq!(words, "new!");
+        let _ = permit(press(&mut c, field, cloud("a")));
+    }
+}
+
 #[test]
 fn an_emptied_field_forgets_whose_its_words_were() {
     let mut c = Custody::default();

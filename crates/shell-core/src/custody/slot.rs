@@ -215,6 +215,9 @@ pub(super) struct Slot {
     reserved: Option<Reserved>,
     /// Sent words still in the field: the generation and edit count a declined clear left it at.
     sent_in_field: Option<(Gen, u32)>,
+    /// The words the writer's last clear took were the local model's. Until it leaves: a field that
+    /// never showed that clear can still bring them back.
+    cleared_local: bool,
     /// The last writer's source, generation and local mark. An erase by the new writer
     /// does not change whose words the old field still holds.
     last_leave: Option<(Source, Gen, bool)>,
@@ -270,6 +273,7 @@ impl Slot {
             out: None,
             reserved: None,
             sent_in_field: None,
+            cleared_local: false,
             last_leave: None,
             given_back: None,
             local: false,
@@ -452,7 +456,10 @@ impl Slot {
                         self.given_back = Some((self.generation, out.back, out.pictures > 0));
                     }
                     // What was sent left the field, so whose it was went with it.
-                    Purpose::Clear => self.unmark_local(),
+                    Purpose::Clear => {
+                        self.cleared_local = self.local;
+                        self.unmark_local();
+                    }
                     Purpose::Resync if out.words.is_empty() => self.unmark_local(),
                     Purpose::Take | Purpose::Resync | Purpose::Late => {}
                 }
@@ -599,7 +606,8 @@ impl Slot {
         self.sent_in_field = (sent && !self.parked.is_empty()).then_some((self.generation, 0));
         // shortcut: after a leave that parked a write's words or handed its own to a permit, the
         // field's text isn't the draft, so its late keys are lost; merge them if that bites.
-        self.last_leave = own.then_some((source, self.generation, self.local));
+        let local = std::mem::take(&mut self.cleared_local) || self.local;
+        self.last_leave = own.then_some((source, self.generation, local));
         let next = self.waiting.pop()?;
         let (id, _) = fresh();
         Some(self.take(next, id))
@@ -644,6 +652,9 @@ impl Slot {
             (None, None) => {
                 let (_, generation) = fresh();
                 self.late_at(generation);
+                if local {
+                    self.mark_local();
+                }
                 self.park(words);
                 self.adopt(generation);
                 None
@@ -651,6 +662,9 @@ impl Slot {
             (Some(_), Some(out)) if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) => {
                 out.purpose = Purpose::Overtaken;
                 out.words = words;
+                if local {
+                    self.mark_local();
+                }
                 None
             }
             (Some(_), Some(out)) if matches!(out.purpose, Purpose::Late | Purpose::Followed) => {

@@ -3,7 +3,7 @@
 use nsh_core::element::{Composition, Input, cleanup};
 use nsh_core::{InputSplice, InputStage, InputWrite, StampedEdit, StampedValue};
 
-use super::{Answer, BoxEditor, Write};
+use super::{Answer, BoxEditor, Sent, Write};
 
 pub(super) enum Request {
     Write(Write),
@@ -195,23 +195,40 @@ impl BoxEditor {
         cleared
     }
 
-    pub(super) fn finish_delivery(self) {
-        let Some((attempt, waiting)) = self
-            .delivery
+    /// Settles a write the field hasn't answered. The words of a clear it never showed, and what its
+    /// edits made of them, if the draft lost them.
+    pub(super) fn finish_delivery(self) -> Option<(String, Sent)> {
+        let (attempt, waiting) = (self.delivery)
             .try_with(|d| (d.attempt.take(), d.waiting.take()))
-        else {
-            return;
-        };
-        if let Some(attempt) = attempt {
-            if attempt.value.stage.as_ref().is_some_and(InputStage::cancel) {
+            .unwrap_or_default();
+        let unanswered = match attempt {
+            Some(attempt) if attempt.value.stage.as_ref().is_some_and(InputStage::cancel) => {
                 self.accept(attempt);
-            } else {
-                self.reject(&attempt.request);
+                None
             }
-        }
-        if let Some(request) = waiting {
+            attempt => attempt.map(|attempt| attempt.request),
+        };
+        self.unshown(unanswered.or(waiting)?)
+    }
+
+    /// The field goes before it showed `request`. A clear's words went all the same, so it's decided
+    /// on the draft the box keeps; any other write goes back to custody with its words.
+    fn unshown(self, request: Request) -> Option<(String, Sent)> {
+        let Request::Clear(write, sent) = &request else {
             self.reject(&request);
-        }
+            return None;
+        };
+        let posted = self.posted.with(|posted| {
+            let mut posted = posted.iter();
+            posted.find_map(|(at, fate)| (Some(*at) == write.if_at).then_some(*fate))
+        });
+        let sent = (sent.clone(), posted.unwrap_or(Sent::Broken));
+        self.decide(request);
+        let decided = self.delivery.with(|d| d.attempt.take())?;
+        // No new stamp: the field never showed this, and its keys are made on the old one.
+        self.draft.set(decided.value.text);
+        self.answer(decided.request.parts().0, decided.answer, None);
+        Some(sent)
     }
 
     fn reject(self, request: &Request) {
