@@ -757,7 +757,8 @@ stateDiagram-v2
 - **A model keeps its radio, and so the keyboard focus.** NativeShell knows a row by its server and
   model, not by its words, in one list of the suggested models and the others: it stays mounted while
   its notes change and as it moves to the suggestions when the list first arrives. One that can no
-  longer be picked while it has the focus stays a stop until the focus leaves (`ui::radio::row`).
+  longer be picked while it has the focus stays a stop until the focus leaves, and one that moves in the
+  list while it has the focus is scrolled back into view (`ui::radio::row`).
 - **What was never tried is said.** `LocalTier::tried` knows that both graphics-card models ran only on
   a 24 GiB card and that none ran on a Mac.
 - **Ready means a turn can be sent.** The server's check doesn't ask where a model runs, so a saved

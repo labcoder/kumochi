@@ -1,7 +1,7 @@
 //! Settings in the dock and the window at larger text: nothing is cut and nothing overlaps.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -1539,10 +1539,13 @@ impl Saving {
         texts.map(|(.., text)| text).collect()
     }
 
-    /// The newest control of this role and name, and what screen readers hear of it.
+    /// The newest control that now has this role and name, and what screen readers hear of it.
     fn named(&self, role: AccessibilityRole, name: &str) -> (NodeId, &Accessibility) {
+        let mut heard = HashSet::new();
         let mut props = self.page.items.iter().rev().filter_map(|item| match item {
-            MountItem::ViewProps { id, props } => Some((*id, &props.accessibility)),
+            MountItem::ViewProps { id, props } if heard.insert(*id) => {
+                Some((*id, &props.accessibility))
+            }
             _ => None,
         });
         let found = props.find(|(_, a)| a.role == role && a.label.as_deref() == Some(name));
@@ -2075,8 +2078,9 @@ fn a_local_model_keeps_its_radio_while_it_is_listed() {
 
 /// Someone on a model's radio stays there when its notes change, when the server's list first arrives
 /// and moves it to the suggested models, and when it can no longer be picked. A press on it then asks
-/// nothing, and it's disabled once the focus leaves, since the system takes the focus from a disabled
-/// control. Mutations: know a row by its notes; give each list its own rows; disable it at once.
+/// nothing, its name says so, and it's disabled once the focus leaves, since the system takes the focus
+/// from a disabled control. Mutations: know a row by its notes; give each list its own rows; disable it
+/// at once; name it the same throughout.
 #[test]
 fn a_focused_local_model_keeps_its_radio() {
     let show = |page: &mut Saving, chosen, notes: &[Text]| {
@@ -2095,7 +2099,12 @@ fn a_focused_local_model_keeps_its_radio() {
     page.focus(radio);
     for notes in [&[Text::LocalTextOnly][..], &[Text::LocalRemote], &[]] {
         show(&mut page, None, notes);
-        let (same, now) = page.named(AccessibilityRole::Radio, "gemma4:12b");
+        let name = if notes.contains(&Text::LocalRemote) {
+            "gemma4:12b, unavailable"
+        } else {
+            "gemma4:12b"
+        };
+        let (same, now) = page.named(AccessibilityRole::Radio, name);
         assert_eq!((same, now.state.disabled), (radio, false), "{notes:?}");
         let said = now.description.as_deref().unwrap_or_default();
         assert_eq!(
@@ -2137,6 +2146,68 @@ fn a_focused_local_model_keeps_its_radio() {
         let name = if suggested { best } else { "gemma4:12b" };
         let (same, now) = page.named(AccessibilityRole::Radio, name);
         assert_eq!((same, now.state.checked), (radio, Some(Checked::True)));
+    }
+}
+
+/// A saved model that has the focus is scrolled to when the server's list arrives and puts it last, and
+/// one without the focus moves nothing. Mutations: don't scroll; scroll without the focus.
+#[test]
+fn a_focused_local_model_stays_in_view_as_the_list_arrives() {
+    for focused in [true, false] {
+        let mut page = Saving::open(Section::Models, 520.0, 1.0);
+        let saved = local_rows(Some(0)).remove(0);
+        let mut rows: Vec<_> = (0..24)
+            .map(|place| {
+                let id = LocalModelId::new(&format!("other:{place}b")).expect("an id");
+                LocalRow {
+                    name: id.shown(),
+                    model: id,
+                    chosen: false,
+                    ..saved.clone()
+                }
+            })
+            .collect();
+        rows.push(saved.clone());
+        let show = |page: &mut Saving, rows| {
+            page.show(move |s| {
+                s.local = Some(Arc::new(LocalSection {
+                    rows,
+                    ..local_server(None)
+                }));
+            });
+        };
+        show(&mut page, vec![saved]);
+        let radio = page.named(AccessibilityRole::Radio, "gemma4:12b").0;
+        if focused {
+            page.focus(radio);
+        }
+        let before = page.page.items.len();
+        show(&mut page, rows);
+        let section = page.page.scrolls()[1];
+        let scrolled: Vec<_> = page.page.items[before..]
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::ScrollTo { y, .. },
+                } if *id == section => Some(*y),
+                _ => None,
+            })
+            .collect();
+        if !focused {
+            assert_eq!(scrolled, []);
+            continue;
+        }
+        let [to] = scrolled[..] else {
+            panic!("one scroll: {scrolled:?}")
+        };
+        let view = page.page.bounds(section).expect("the section");
+        let shown = page.page.bounds(radio).expect("the radio");
+        assert!(shown.bottom() > view.bottom(), "it left the view");
+        assert!(
+            shown.origin.y - to >= view.origin.y && shown.bottom() - to <= view.bottom(),
+            "{shown:?} less {to:?} in {view:?}"
+        );
     }
 }
 

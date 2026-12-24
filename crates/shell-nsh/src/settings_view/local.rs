@@ -7,8 +7,8 @@ use kumochi_shell_core::settings::{LocalPress, LocalRow, LocalSection, LocalStat
 use kumochi_shell_core::strings::Text;
 use nsh_base::{radio_group, theme};
 use nsh_core::element::{
-    Accessible, ElementTarget, Interactive, IntoElement, Memo, ParentElement, Signal, Styled,
-    computed, dynamic, each, effect, font_scale, px, view, when,
+    Accessible, ElementTarget, Interactive, IntoElement, Memo, ParentElement, ReadSignal, Signal,
+    Styled, computed, dynamic, each, effect, font_scale, px, view, when,
 };
 use nsh_core::geometry::relative;
 
@@ -219,7 +219,7 @@ struct Model {
 /// change and as it moves between what Kumochi suggests and the server's other models.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
-    Words(String),
+    Words(Text),
     /// A suggested model the server doesn't list.
     Unlisted(LocalTier),
     /// A server's address and its model.
@@ -229,7 +229,7 @@ enum Key {
 impl Entry {
     fn key(&self) -> Key {
         match self {
-            Self::Title(text) | Self::Words(text) => Key::Words(catalog().get(*text)),
+            Self::Title(text) | Self::Words(text) => Key::Words(*text),
             Self::Model(model) => model.key.clone(),
         }
     }
@@ -300,7 +300,7 @@ fn models(
                 .child(each(
                     move || entries.get().unwrap_or_default(),
                     Entry::key,
-                    move |entry, _| match entry.get_untracked() {
+                    move |entry, place| match entry.get_untracked() {
                         Entry::Title(text) => {
                             let gap = if text == Text::LocalAlso { 8.0 } else { 0.0 };
                             let title = catalog().get(text);
@@ -315,7 +315,7 @@ fn models(
                                 Entry::Model(model) => model,
                                 _ => first.clone(),
                             });
-                            model(now, offline, press.clone()).into_element()
+                            model(place, now, offline, press.clone()).into_element()
                         }
                     },
                 ))
@@ -324,12 +324,14 @@ fn models(
 }
 
 fn model(
+    place: ReadSignal<usize>,
     model: Memo<Model>,
     offline: impl Fn() -> bool + Clone + 'static,
     press: impl Fn(LocalPress) + 'static,
 ) -> impl IntoElement {
     let row = move |says: fn(&LocalRow) -> bool| model.with(|it| it.row.as_ref().map(says));
     radio::row(
+        move || place.get(),
         move || model.with(|it| it.label.clone()),
         move || model.with(|it| it.notes.clone()),
         move || row(|row| row.chosen) == Some(true),

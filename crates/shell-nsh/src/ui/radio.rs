@@ -4,18 +4,20 @@
 use nsh_base::{RadioElement, radio, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, ComponentBuilder, Element, IntoElement, IntoReactive, ParentElement,
-    SharedString, Styled, View, computed, each, element_ref, font_scale, px, signal, text,
+    SharedString, Styled, View, computed, each, effect, element_ref, font_scale, px, signal, text,
     untracked, view,
 };
 
 use kumochi_shell_core::button::motion;
-use nsh_core::PointerEvents;
+use kumochi_shell_core::strings::Text;
 use nsh_core::geometry::auto;
+use nsh_core::{PointerEvents, RevealOptions, ScrollAlignment};
 
 use super::control::{clear, focus_ring, hovered, pressed};
 use super::setting::large_text;
 use super::text::caption;
 use super::theme::{Size, length};
+use crate::words::catalog;
 
 /// The width a card asks for at larger text, taking the next line where it has less. At 100% it is
 /// never narrower than its label.
@@ -88,9 +90,11 @@ pub(crate) fn card(
 
 /// A choice on a line of its own in a list: its ring, `label`, and `notes` under it, which are its
 /// description for screen readers. The system takes the focus from a disabled control, so one that
-/// can no longer be made while it has the focus only dims until the focus leaves, and a press on it
-/// does nothing.
+/// can no longer be made while it has the focus only dims until the focus leaves: a press on it does
+/// nothing, and its name says it's unavailable. While it has the focus it's scrolled to when its
+/// `place` in the list changes.
 pub(crate) fn row(
+    place: impl Fn() -> usize + 'static,
     label: impl Fn() -> String + Clone + 'static,
     notes: impl Fn() -> Vec<String> + 'static,
     checked: impl Fn() -> bool + Clone + 'static,
@@ -105,13 +109,26 @@ pub(crate) fn row(
     let held = signal(false);
     radio.on_focus_in(move || held.set(true));
     radio.on_focus_out(move || held.set(false));
+    effect(move || {
+        place();
+        if held.get_untracked() {
+            radio.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+    });
     let off = disabled.clone();
     let pick = move || {
         if !untracked(&off) {
             pick();
         }
     };
-    let name = label.clone();
+    let (name, off) = (label.clone(), disabled.clone());
+    let name = move || {
+        if held.get() && off() {
+            catalog().with_model(Text::LocalUnavailable, &name())
+        } else {
+            name()
+        }
+    };
     chosen(checked.clone(), move || disabled() && !held.get(), pick)
         .element_ref(&radio)
         .accessibility_description(move || SharedString::from(notes.with(|notes| notes.join(" "))))
