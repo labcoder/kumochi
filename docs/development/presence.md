@@ -490,7 +490,8 @@ flowchart LR
   [pointer's line](#a-screen-holds-pointer-line) instead. When the picture isn't included,
   the line under the status says why, in place of the settings notice; when it is, nothing
   shows and history carries its icon. The typing panel shows the same line when no voice
-  status does. A hold that is voice only from the start shows nothing.
+  status does. A hold that is voice only from the start shows nothing,
+  unless its model can't be sent images: then the line says so from the start.
   `Presence::refresh_screen` pushes the line after link events and dock refreshes; it
   compares first, so a batch that changes nothing allocates nothing.
 - **Screen note.** The same refresh tells the conversation's model (`Threads::screen_sees`)

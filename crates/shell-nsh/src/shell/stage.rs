@@ -202,6 +202,12 @@ impl Shell {
         self.saved_drawing_notice = SavedDrawingNotice::Unseen;
     }
 
+    /// The peek's two-line notice: why the live hold's screen was left out, else a drawing's.
+    pub(super) fn peek_notice(&self) -> Option<Text> {
+        let held = self.chat.runs().hold_screen_text();
+        held.or_else(|| self.peek_drawing_notice())
+    }
+
     pub(super) fn peek_drawing_notice(&self) -> Option<Text> {
         if !self.chat.runs().maintenance_connection() {
             return self.drawing_notice(self.chat.peek_thread());
