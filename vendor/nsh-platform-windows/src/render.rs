@@ -2201,6 +2201,9 @@ const BOXED: i64 = 256 * 256;
 
 /// The box around `rects` where it adds at most [`BOXED`] pixels to them.
 fn boxed(rects: Vec<RECT>) -> Vec<RECT> {
+    if rects.len() < 2 {
+        return rects;
+    }
     let area = |r: &RECT| i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
     match rects.iter().copied().reduce(|u, r| bounding(&u, &r)) {
         Some(b) if area(&b) - rects.iter().map(area).sum::<i64>() <= BOXED => vec![b],
@@ -2493,6 +2496,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
                 return false;
             }
             let shown = std::time::Instant::now();
+            // More than `changed` may be drawn: the rest is what the last frame shows there.
             if let Err(err) = chain.present(changed) {
                 log::warn!("present failed: {err}");
                 *swap = None;
