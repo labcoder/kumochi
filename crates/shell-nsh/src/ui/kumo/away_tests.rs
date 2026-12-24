@@ -605,7 +605,8 @@ fn the_label_shows_with_him_while_a_window_would_take_him() {
 }
 
 /// Mutations: centre it in its room, whichever side of a display cuts that; keep it under him where it
-/// doesn't fit; leave it short of the edge there; cut a name that fits.
+/// doesn't fit; leave it short of the edge there; cut a name that fits; take the first side for the
+/// left whichever way the person reads.
 #[test]
 fn the_label_is_centred_under_him_unless_the_display_ends_too_soon() {
     thread_local! {
@@ -633,38 +634,45 @@ fn the_label_is_centred_under_him_unless_the_display_ends_too_soon() {
     desktop.run(90);
     // The name takes 208 points here, and its ground 13 more on each side.
     let half = 117.0;
-    for (left, right, across) in [
-        (900, 900, [-half, half]),
-        (900, 140, [-half, half]),
-        (140, 900, [-half, half]),
-        (900, 80, [80.0 - 2.0 * half, 80.0]),
-        (80, 900, [-80.0, 2.0 * half - 80.0]),
-        (80, 100, [-80.0, 100.0]),
-    ] {
-        ENDS.set([left, right]);
-        tell.try_send(|pulls, _| {
-            let ([left, right], (body, ..)) = (ENDS.get(), POSED.get().expect("moved"));
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::as_conversions,
-                reason = "a place on the desktop"
-            )]
-            let foot = body.floor[0].round() as i32;
-            let mut there = offer();
-            (there.area.left, there.area.right) = (foot - left, foot + right);
-            pulls.offered(7, Some(there));
-        })
-        .expect("pumped");
-        desktop.run(3);
-        let named = |(_, text, _): &&(NodeId, String, f32)| text.starts_with("Drop on");
-        let (node, ..) = desktop.texts.iter().find(named).expect("named");
-        let name = desktop.core.measure(*node).expect("laid out");
-        let start = f64::from(name.page.x.0) - 13.0 - sheet.foot[0];
-        let end = start + f64::from(name.frame.size.width.0) + 26.0;
-        assert!(
-            (start - across[0]).abs() < 1.1 && (end - across[1]).abs() < 1.1,
-            "{left} and {right}: {start} to {end}, not {across:?}"
-        );
+    for rtl in [false, true] {
+        desktop.core.set_environment(Environment {
+            os: System::MacOs,
+            rtl,
+            ..Environment::default()
+        });
+        for (left, right, across) in [
+            (900, 900, [-half, half]),
+            (900, 140, [-half, half]),
+            (140, 900, [-half, half]),
+            (900, 80, [80.0 - 2.0 * half, 80.0]),
+            (80, 900, [-80.0, 2.0 * half - 80.0]),
+            (80, 100, [-80.0, 100.0]),
+        ] {
+            ENDS.set([left, right]);
+            tell.try_send(|pulls, _| {
+                let ([left, right], (body, ..)) = (ENDS.get(), POSED.get().expect("moved"));
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::as_conversions,
+                    reason = "a place on the desktop"
+                )]
+                let foot = body.floor[0].round() as i32;
+                let mut there = offer();
+                (there.area.left, there.area.right) = (foot - left, foot + right);
+                pulls.offered(7, Some(there));
+            })
+            .expect("pumped");
+            desktop.run(3);
+            let named = |(_, text, _): &&(NodeId, String, f32)| text.starts_with("Drop on");
+            let (node, ..) = desktop.texts.iter().find(named).expect("named");
+            let name = desktop.core.measure(*node).expect("laid out");
+            let start = f64::from(name.page.x.0) - 13.0 - sheet.foot[0];
+            let end = start + f64::from(name.frame.size.width.0) + 26.0;
+            assert!(
+                (start - across[0]).abs() < 1.1 && (end - across[1]).abs() < 1.1,
+                "{left} and {right}, rtl {rtl}: {start} to {end}, not {across:?}"
+            );
+        }
     }
 }
 

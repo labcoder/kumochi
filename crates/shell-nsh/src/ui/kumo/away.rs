@@ -16,7 +16,7 @@ use nsh_core::desktop::{WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
 use nsh_core::element::{
     Accessible, FontWeight, Interactive, IntoElement, Memo, ParentElement, Signal, Styled, View,
-    cleanup, computed, effect, font_scale, native, next_frame, point, px, relative,
+    cleanup, computed, effect, font_scale, layout_rtl, native, next_frame, point, px, relative,
     run_on_main_thread, signal, size, spawn, text, untracked, view, when,
 };
 use nsh_core::geometry::Bounds;
@@ -443,7 +443,9 @@ fn label(
             .text_size(move || px(length(Size::TextBody, 14.0) * zoom.get()))
             .line_height(move || px(length(Size::LeadingBody, 20.0) * zoom.get()))
             .text_color(|| theme().foreground);
-            row(name, zoom, computed(move || frame()[4])).style_with(move |style| {
+            // A row starts on the right where the person reads from right to left.
+            let lean = computed(move || frame()[4] * if layout_rtl() { -1.0 } else { 1.0 });
+            row(name, zoom, lean).style_with(move |style| {
                 let [left, top, width, height, _] = frame();
                 style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
             })
@@ -451,8 +453,8 @@ fn label(
     )
 }
 
-/// `name` on its own ground, in the middle of its row without the `lean` on its left, or on its right
-/// if that is below nothing. A longer name takes that room too.
+/// `name` on its own ground, in the middle of its row without the `lean` before it, or after it if
+/// that is below nothing. A longer name takes that room too.
 fn row(name: nsh_core::element::Text, zoom: Memo<f32>, lean: Memo<f32>) -> View {
     let room = move |way: f32| px((lean.get() * way).max(0.0));
     let beside = |way| view().flex_shrink(1.0).w(move || room(way));
