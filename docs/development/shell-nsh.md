@@ -764,7 +764,8 @@ Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
 notes. The name and help fields say Unsaved or Saved under their label at rest. Once an edit made
 there is saved, a check and the text's own color mark that Saved, in the same line, until the next
-edit or until General is left (`general::saved_line`). A voice model's row is one line, what it does, its
+edit or until General is left (`general::saved_line`). It follows the brain's yes to that edit
+(`FieldState::saves`), so a refused save never gets it, whatever text comes back. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -3295,7 +3296,8 @@ while Welcome stays visible. Loading a different Settings section doesn't list r
 Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
 except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control. While Claude
 Code can't be used, the row says why under its status (`Line::Claude`, in
-`Strings::claude_status`'s words); being only signed out is no reason of its own.
+`Strings::claude_status`'s words); being only signed out is no reason of its own, and a request
+that couldn't be sent has its notice instead.
 
 A Connections visit is also a revocable identity. Leaving the section, replacing its visit or
 retiring its host invalidates native work for that visit, even while another host keeps the model
