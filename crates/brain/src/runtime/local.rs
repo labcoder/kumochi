@@ -294,6 +294,7 @@ impl Brain {
                 server.name().slug,
                 said.name.clone(),
                 said.window.answer(),
+                said.thinking,
                 Budget::default(),
                 server.fence.clone(),
             )),
@@ -512,9 +513,10 @@ impl Brain {
                 }
                 None => Err(Failure::Retired),
             };
-            let said = said.map(|(name, size)| Served {
+            let said = said.map(|(name, size, thinking)| Served {
                 name,
                 window: Window::of(size),
+                thinking,
             });
             let said = said.map_err(Failure::user_error);
             inputs.send(Input::LocalSized { key, served: said }).ok();
@@ -586,6 +588,7 @@ impl Brain {
             served: Some(Served {
                 name: server.model.clone(),
                 window: Window::of(server.context),
+                thinking: crate::connections::chat::request::Thinking::Unsaid,
             }),
             ..server.arrival()
         });

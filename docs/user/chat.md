@@ -116,6 +116,11 @@ changes only that task, from its next message, and **Use the default** at the to
 makes it follow **Models › Chat** again. While Kumochi checks a chat's model the chip can't be
 pressed, and if a change can't be saved the chip goes back to the saved one.
 
+In Ollama 0.34.3 or later, a model that can answer without thinking first is asked to, in every chat.
+Answers start sooner, and a small model no longer uses up its whole answer on thinking before it draws
+or replies. A question that takes several steps to work out may get a weaker answer. A model that
+can't stop thinking works as before.
+
 If nothing is connected that could answer, a card above the box says **I need a model to think
 with**, and **Open Connections** takes you there; the box stays, so you can write ahead. If your
 newest message failed because your ChatGPT plan is used up, the card says so, with **Manage

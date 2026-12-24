@@ -695,8 +695,9 @@ carries it. Its types hold what the wire can say: tool calls and one picture as 
 [local engine](#the-local-engine) sends text, stored rounds and its tool offer, runs the calls a
 round makes, and sends the screen only to a server whose model takes pictures.
 
-**The body.** `ChatBody::new(model, messages, tools)` writes `model`, `messages`, `tools` and
-`stream: true`, and is the only way a body is made. A `Message` is one of four kinds:
+**The body.** `ChatBody::new` writes `model`, `messages`, `tools`, `max_tokens` and `stream: true`,
+plus `reasoning_effort: "none"` [for Ollama](#the-local-servers-check), and is the only way a body is
+made. A `Message` is one of four kinds:
 
 | `Message` | On the wire |
 |---|---|
@@ -711,8 +712,8 @@ there are none. `max_tokens` is `MAX_OUTPUT_TOKENS` (4,096, thinking included): 
 recorded drawing took 1,128 output tokens and the longest recorded thinking before one 1,966, both
 on cloud models, while one recorded Ollama round with no limit thought for 213 s. A round that
 reaches it ends `length`, which keeps the text so far and says the answer was cut short. Nothing
-else is sent: no `tool_choice` (Ollama doesn't take it), `parallel_tool_calls`, `stream_options`,
-`temperature` or reasoning effort.
+else is sent: no `tool_choice` (Ollama doesn't take it), `parallel_tool_calls`, `stream_options` or
+`temperature`.
 `ChatBody::new` refuses, before anything connects:
 
 - **Unpaired calls.** Each assistant message's calls are answered exactly once, in order, by the
@@ -1228,6 +1229,23 @@ sequenceDiagram
     (March 2026). Older versions refuse any such name as invalid with a 400 before they look a model up,
     so local chat needs v0.18.0 or later. `Served::name` carries the name through the run. Any other
     server is asked by the model's own id.
+  - **A model that can answer without thinking first is told to.** Ollama lets a model think unless
+    told not to, and a round's thinking counts against its answer. On `llama-server` with a 4,096-token
+    context, Gemma 4 12B ended 14 of 50 made-up drawing requests with its 1,024 tokens spent and
+    nothing said. Told not to think, it ended none that way, and got 46 of the 50 right against 35.
+    Telling it only after a drawing's result didn't help.
+    - Each run's last question is `POST /api/show`, whose `thinking.values` lists what the model takes.
+      When `false` is among them, every round of the run says `"reasoning_effort":"none"`
+      (`Served::thinking`), in ordinary chat as much as before or after a drawing.
+    - Otherwise nothing is said, and the model does as it would. `lfm2.5-thinking:1.2b` can't stop:
+      told to on v0.18.0, v0.20.3, v0.34.2 and v0.34.3, it answered with its thoughts in the text. An
+      answer to the question that is refused or can't be read counts as nothing said.
+    - Known limit: Ollama gives `thinking` from v0.34.3 on. On an older one Gemma still thinks first,
+      and so draws less well.
+    - Known limit: no other server is told, since one may refuse a field it doesn't know. `llama-server`
+      b12774 does take it.
+    - What it costs an ordinary answer: on 20 made-up questions, once each on v0.40.25, Ollama's own
+      `gemma4:12b` got 18 right told not to think and 19 left alone, at a median of 1.4 s and 4.3 s.
   - **The context size** is the one the server's list gave at its last check. Ollama's list has none, so
     it's the loaded model's `context_length` in [`GET /api/ps`](https://docs.ollama.com/api/ps).
   - Known limits: nothing here can tell what any other program on a loopback address passes on, or that

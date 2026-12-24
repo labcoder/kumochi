@@ -52,6 +52,7 @@ fn rejects_missing_mistyped_and_unsupported_fields() {
         ("store", json!(false)),
         ("thinking", json!({"type":"enabled"})),
         ("unknown", json!(true)),
+        ("reasoning_effort", json!("none")),
         ("output_config", json!({})),
         ("output_config", json!({"effort":"extreme"})),
         ("output_config", json!({"effort":1})),
