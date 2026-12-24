@@ -9,6 +9,16 @@ const GIB: u64 = 1 << 30;
 /// The graphics memory the reference machine's desktop used with no model loaded [measured].
 const DESKTOP: u64 = 1_557 * MIB;
 
+/// The local models that passed the drawing test, each by the exact id its server lists it under
+/// (docs/development/engines.md, "Which local models draw").
+const DRAWS: [&str; 1] = ["gemma4:12b"];
+
+/// Whether the local model listed as exactly `id` may be offered drawing.
+#[must_use]
+pub fn draws(id: &str) -> bool {
+    DRAWS.contains(&id)
+}
+
 /// One suggested chat model, ordered from lightest to strongest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LocalTier {
@@ -146,6 +156,25 @@ mod tests {
                 tried,
                 "{memory:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_the_exact_name_that_passed_may_draw() {
+        assert!(draws("gemma4:12b"));
+        for name in [
+            "",
+            "Gemma4:12b",
+            "gemma4:12b ",
+            "gemma4:12b:local",
+            "gemma4:12b-it-q4_K_M",
+            "gemma4",
+            "someone/gemma4:12b",
+            "gemma-4-12b-it-Q4_K_M.gguf",
+            "ministral-3:3b",
+            "lfm3-vl:2b",
+        ] {
+            assert!(!draws(name), "{name}");
         }
     }
 

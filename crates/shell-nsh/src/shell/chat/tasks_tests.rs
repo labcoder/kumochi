@@ -2257,6 +2257,13 @@ fn typed_in_box(shell: &mut Shell, words: &str) {
     box_press(shell, &visit, words);
 }
 
+/// The box at `source` unmounts holding `words`.
+fn leave_box(shell: &mut Shell, visit: &Visit, source: Source, words: &str) {
+    let words = words.into();
+    let left = compose::Input::Box(BoxInput::Leave { source, words });
+    let _ = shell.native(NativeEvent::Compose(visit.clone(), left), Instant::now());
+}
+
 /// A fresh box editor mounted on the slot the pump shows `visit` now, its takeover applied.
 fn box_field(shell: &mut Shell, visit: &Visit) -> kumochi_shell_core::custody::Source {
     box_took(shell, visit).0
@@ -2549,6 +2556,245 @@ fn a_new_task_the_brain_kept_stays_open_whatever_the_error() {
     shell.chat_settle(Instant::now());
     let slot = shell.box_slot_for_tests().map(|(slot, _)| slot);
     assert_eq!(slot, Some(SlotKey::Task(ThreadId(9))));
+}
+
+/// A task its brain named and was lost before saving was never made: Tasks opens New, where its
+/// words wait once, whether it is opened while the brain is away or after, and nothing is sent. One
+/// the brain kept is still the task. Mutations: keep the tab on the lost task; forget a kept one;
+/// follow it only while the tab is away, or only while it shows.
+#[test]
+fn a_task_lost_before_it_was_saved_opens_as_new_with_its_words() {
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+    for (kept, away, back) in [
+        (false, true, true),
+        (false, true, false),
+        (false, false, false),
+        (true, true, true),
+        (true, true, false),
+    ] {
+        let case = format!("kept {kept}, away {away}, back {back}");
+        let (mut shell, visit, sent, _) = openable();
+        let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+        typed_in_box(&mut shell, "plan the trip");
+        shell.chat_settle(Instant::now());
+        assert_eq!(typed(&sent).len(), 1, "{case}");
+        let _ = shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: RunId(9),
+            thread: ThreadId(9),
+            phase: Phase::Thinking,
+            error: None,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        });
+        shell.chat_settle(Instant::now());
+        assert_eq!(target(&shell), Target::Task(ThreadId(9)), "{case}");
+        if kept {
+            let _ = shell.apply(LinkEvent::TurnKept {
+                generation: 1,
+                run: RunId(9),
+                kept: true,
+            });
+        }
+        if away {
+            let _ = intend(&mut shell, &visit, TasksInput::Leave);
+        }
+        shell.owed.clear();
+        let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        shell.chat_settle(Instant::now());
+        if back {
+            let next = Session::detached(2, Incarnation(2));
+            let _ = shell.apply(LinkEvent::Connected(next));
+            let _ = shell.apply(settings_at(2, DockPosition::Center));
+            shell.chat_settle(Instant::now());
+        }
+        let opened = if away {
+            let again = Visit::new(Host::Panel(1));
+            let opened = intend(&mut shell, &again, TasksInput::Enter(String::new()));
+            opened.expect("the tab shows")
+        } else {
+            (shell.owed.iter().rev())
+                .find_map(|owed| match owed {
+                    Owed::Next(Next::Tasks(cards)) => Some(cards.open.clone()),
+                    _ => None,
+                })
+                .expect("the page changes")
+        };
+        let slot = shell.box_slot_for_tests().map(|(slot, _)| slot);
+        if kept {
+            let task = matches!(
+                opened,
+                Opened::Task {
+                    id: ThreadId(9),
+                    ..
+                }
+            );
+            assert!(task, "{case}: {opened:?}");
+            assert_eq!(slot, Some(SlotKey::Task(ThreadId(9))), "{case}");
+        } else {
+            assert_eq!(opened, Opened::New, "{case}");
+            let Some(slot @ SlotKey::New(_)) = slot else {
+                panic!("{case}: New's box shows: {slot:?}");
+            };
+            let custody = |shell: &Shell, slot| shell.chat.custody(|c| c.held(slot));
+            let lost = Some(kumochi_shell_core::custody::Why::DeliveryUnknown);
+            assert_eq!(custody(&shell, slot), lost, "{case}");
+            assert_eq!(custody(&shell, SlotKey::Kumo), None, "{case}");
+            let task = SlotKey::Task(ThreadId(9));
+            assert_eq!(custody(&shell, task), None, "{case}");
+        }
+        assert_eq!(typed(&sent), [], "{case}: nothing is sent by itself");
+    }
+}
+
+/// The same for a spoken new task left for Chat before the loss: Tasks opens New, and its box has
+/// the words once. Mutation: keep the tab on the lost task.
+#[test]
+fn a_spoken_task_lost_before_it_was_saved_opens_as_new_with_its_words() {
+    use kumochi_protocol::message::{DataToShell, GestureId, Incarnation};
+    const WORDS: &str = "plan the trip";
+    let (mut shell, visit, sent, _heard) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    let chat = Visit::new(Host::Panel(1));
+    let enter = NativeEvent::Chat(chat.clone(), chat::Input::Enter);
+    let _ = shell.native(enter, Instant::now());
+    let source = box_field(&mut shell, &chat);
+    hold_tests::thinking_in(&mut shell, ThreadId(9));
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Task(ThreadId(9)));
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: GestureId(1),
+            words: WORDS.into(),
+        },
+        bytes: 40,
+    });
+    leave_box(&mut shell, &chat, source, "");
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.chat_settle(Instant::now());
+    let next = kumochi_shell_core::link::Session::detached(2, Incarnation(2));
+    let _ = shell.apply(LinkEvent::Connected(next));
+    let _ = shell.apply(settings_at(2, DockPosition::Center));
+    drop(reads(&sent));
+    let again = Visit::new(Host::Panel(1));
+    assert_eq!(
+        intend(&mut shell, &again, TasksInput::Enter(String::new())),
+        Some(Opened::New)
+    );
+    let (source, words) = box_took(&mut shell, &chat);
+    assert_eq!(words, WORDS);
+    let (slot, _) = shell.box_slot_for_tests().expect("New's box");
+    let waits = shell.chat.custody(|custody| custody.held(slot));
+    assert_eq!(waits, None, "no second copy waits behind Restore");
+    leave_box(&mut shell, &chat, source, WORDS);
+    let _ = intend(&mut shell, &again, TasksInput::Leave);
+    assert_eq!(box_took(&mut shell, &chat).1, "", "and not in Kumo's");
+    assert_eq!(typed(&sent), [], "nothing is sent by itself");
+}
+
+/// A spoken task the brain saved stays the tab's, though its receipt came before its name and the
+/// brain was then lost with the tab away. Mutation: forget the early receipt.
+#[test]
+fn a_spoken_task_saved_before_it_was_named_stays_the_tab_s_when_the_brain_is_lost() {
+    use kumochi_protocol::message::{DataToShell, GestureId, Incarnation};
+    let gesture = GestureId(1);
+    let (mut shell, visit, _sent, _heard) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    let chat = Visit::new(Host::Panel(1));
+    let enter = NativeEvent::Chat(chat.clone(), chat::Input::Enter);
+    let _ = shell.native(enter, Instant::now());
+    let source = box_field(&mut shell, &chat);
+    hold_tests::sent(&mut shell);
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldStored { gesture },
+        bytes: 40,
+    });
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(9),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Hold { gesture }),
+    });
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Task(ThreadId(9)));
+    leave_box(&mut shell, &chat, source, "");
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.chat_settle(Instant::now());
+    let next = kumochi_shell_core::link::Session::detached(2, Incarnation(2));
+    let _ = shell.apply(LinkEvent::Connected(next));
+    let _ = shell.apply(settings_at(2, DockPosition::Center));
+    let again = Visit::new(Host::Panel(1));
+    let opened = intend(&mut shell, &again, TasksInput::Enter(String::new()));
+    let kept = matches!(opened, Some(Opened::Task { id, .. }) if id == ThreadId(9));
+    assert!(kept, "{opened:?}");
+}
+
+/// The tab that shows a lost task goes from New to the list once another brain is up, as New always
+/// does, and never back to the task. Mutation: leave input's target on the lost task.
+#[test]
+fn a_tab_showing_a_lost_task_ends_on_the_list_with_the_next_brain() {
+    let (mut shell, visit, _sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    shell.chat_settle(Instant::now());
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let opened = |shell: &mut Shell| cards_posted(shell, Instant::now()).pop().map(|c| c.open);
+    assert_eq!(opened(&mut shell), Some(Opened::New));
+    assert_eq!(target(&shell), Target::New);
+    let next =
+        kumochi_shell_core::link::Session::detached(2, kumochi_protocol::message::Incarnation(2));
+    let _ = shell.apply(LinkEvent::Connected(next));
+    let _ = shell.apply(settings_at(2, DockPosition::Center));
+    assert_eq!(opened(&mut shell), Some(Opened::Overview));
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+/// A new task whose turn the brain turned down while the tab was away opens as New again.
+/// Mutation: keep the tab on the task that was never made.
+#[test]
+fn a_new_task_turned_down_while_the_tab_is_away_opens_as_new() {
+    let (mut shell, visit, _sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    let state = |phase| LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    };
+    let _ = shell.apply(state(Phase::Thinking));
+    shell.chat_settle(Instant::now());
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(9),
+        kept: false,
+    });
+    let _ = shell.apply(state(Phase::Failed));
+    shell.chat_settle(Instant::now());
+    let again = Visit::new(Host::Panel(1));
+    assert_eq!(
+        intend(&mut shell, &again, TasksInput::Enter(String::new())),
+        Some(Opened::New)
+    );
 }
 
 #[test]

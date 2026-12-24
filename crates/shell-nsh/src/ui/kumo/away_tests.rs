@@ -6,6 +6,7 @@ use kumochi_shell_core::platform::host::WatchGen;
 use kumochi_shell_core::platform::host::fixture::sentinel;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
+use kumochi_shell_core::presence::kumo::Facts;
 use nsh_core::access::{Access, Capabilities};
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowState};
 use nsh_core::element::{EdgeInsets, Environment, JsEvent, Root};
@@ -16,7 +17,7 @@ use nsh_core::{
     ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points, Size,
 };
 
-use super::super::tests::{DOCK, PULL, Peek, open as peek};
+use super::super::tests::{DOCK, FACTS, PULL, Peek, open as peek};
 use super::*;
 use crate::platform::app::app_capabilities;
 use crate::platform::shell::pointer::PullInput;
@@ -137,6 +138,10 @@ struct Desktop {
     texts: Vec<(NodeId, String, f32)>,
     /// The shader source each layer was last sent.
     sources: HashMap<NodeId, u64>,
+    /// Which layer each new picture was for, and how tall it has his left eye.
+    sent: Vec<(NodeId, f32)>,
+    /// How much of a trail the peek's picture was last sent.
+    trail: f32,
     /// Whether the renderer has drawn a frame of his window's layer.
     draws: bool,
 }
@@ -175,6 +180,8 @@ impl Desktop {
             layers: Vec::new(),
             texts: Vec::new(),
             sources: HashMap::new(),
+            sent: Vec::new(),
+            trail: 0.0,
             draws: false,
         }
     }
@@ -229,6 +236,10 @@ impl Desktop {
                         self.layers.push((id, seen));
                     }
                     self.sources.insert(id, layer.source_revision);
+                    self.sent.push((id, f32::from_bits(layer.uniforms[7])));
+                    if self.layers[0].0 == id {
+                        self.trail = f32::from_bits(layer.uniforms[43]);
+                    }
                     if (self.draws || self.layers[0].0 == id)
                         && let Some(payload) =
                             self.core.shader_first_frame(id, layer.source_revision)
@@ -399,6 +410,131 @@ fn he_is_drawn_once_from_the_grab_to_the_landing() {
     assert_eq!(desktop.draws_him(), [true], "home, and his window gone");
     assert!(desktop.window.is_none());
     assert!(!pulls.away(), "a capture may go ahead");
+}
+
+/// The dock is drawn again for each picture the peek's layer is sent and each step its box takes.
+/// Mutations: let the empty box follow him; send it each pose he takes; drop the trail with him;
+/// keep the box empty when he is home.
+#[test]
+fn the_peek_s_empty_picture_is_left_alone_while_he_is_away() {
+    FACTS.set(Facts::READY);
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted(clock);
+    desktop.run(5);
+    let sheet = Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, 1.0);
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(sheet.size[0] as f32);
+    let peeks = desktop.layers[0].0;
+    let stands = |desktop: &Desktop| {
+        let at = desktop.core.measure(peeks).expect("laid out").page;
+        [at.x.0, at.y.0].map(f32::round)
+    };
+    desktop.draws = true;
+    desktop.run(1);
+    assert_eq!(desktop.draws_him(), [false, true]);
+    assert!(desktop.trail > 0.0, "the trail fades as he goes");
+    let steps: [fn(&KumoPull, Instant); 3] = [
+        |pulls, at| pulls.step(PullInput::Move([830, 360]), at),
+        |pulls, at| pulls.step(PullInput::Move([700, 420]), at),
+        |pulls, at| pulls.step(PullInput::Move([900, 300]), at),
+    ];
+    tell.try_send(steps[0]).expect("pumped");
+    desktop.run(30);
+    assert_eq!(desktop.trail.to_bits(), 0);
+    let home = stands(&desktop);
+    desktop.sent.clear();
+    for step in steps.into_iter().cycle().skip(1).take(30) {
+        tell.try_send(step).expect("pumped");
+        desktop.run(10);
+        assert_eq!(stands(&desktop), home, "it stays where the peek has it");
+    }
+    let his = desktop.layers[1].0;
+    let eyes = |of| {
+        let sent = desktop.sent.iter().filter(move |(id, _)| *id == of);
+        sent.map(|(_, eye)| *eye).collect::<Vec<_>>()
+    };
+    let (open, shut) = eyes(his)
+        .into_iter()
+        .fold((0.0_f32, f32::MAX), |(open, shut), eye| {
+            (open.max(eye), shut.min(eye))
+        });
+    assert!(shut < open / 2.0, "he blinks meanwhile: {shut} of {open}");
+    assert_eq!(
+        eyes(peeks),
+        [0.0; 0],
+        "a picture of nothing isn't sent again"
+    );
+
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    desktop.run(120);
+    assert_eq!(desktop.draws_him(), [true], "home");
+    assert_eq!(stands(&desktop), home);
+}
+
+/// He swings past his place on the way home. Mutations: show the trail by how near he is; hide it
+/// for good.
+#[test]
+fn the_peek_s_trail_shows_again_only_once_he_has_landed() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted(clock);
+    desktop.run(5);
+    let home = pull_body(g).expect("open");
+    let sheet = Sheet::new(home, 1.0, 1.0, 1.0);
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(sheet.size[0] as f32);
+    desktop.draws = true;
+    tell.try_send(|pulls: &KumoPull, at| pulls.step(PullInput::Move([800, 660]), at))
+        .expect("pumped");
+    desktop.run(60);
+    assert_eq!(desktop.trail.to_bits(), 0);
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    let rests = sheet.frame(home);
+    let mut flight = Vec::new();
+    for _ in 0..70 {
+        desktop.run(1);
+        let [x, y, ..] = PLACED.with_borrow(|to| *to.last().expect("moved"));
+        flight.push((
+            (x - rests[0]).abs().max((y - rests[1]).abs()),
+            desktop.trail,
+        ));
+    }
+    let far = flight
+        .iter()
+        .rposition(|(off, _)| *off > 2)
+        .expect("he flies");
+    assert!(
+        flight[..=far].iter().all(|(_, trail)| trail.to_bits() == 0),
+        "{flight:?}"
+    );
+    assert!(
+        flight[far..].is_sorted_by(|(_, was), (_, is)| was <= is),
+        "{flight:?}"
+    );
+    assert!(flight.last().expect("70").1 > 0.9, "{flight:?}");
 }
 
 /// Mutation: hand over once his window has drawn, though the system can't move it yet.
@@ -646,6 +782,8 @@ fn the_label_is_centred_under_him_unless_the_display_ends_too_soon() {
             (140, 900, [-half, half]),
             (900, 80, [80.0 - 2.0 * half, 80.0]),
             (80, 900, [-80.0, 2.0 * half - 80.0]),
+            (900, 40, [40.0 - 2.0 * half, 40.0]),
+            (40, 900, [-40.0, 2.0 * half - 40.0]),
             (80, 100, [-80.0, 100.0]),
         ] {
             ENDS.set([left, right]);

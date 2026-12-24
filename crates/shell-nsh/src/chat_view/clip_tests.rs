@@ -4,17 +4,22 @@ use std::sync::mpsc;
 
 use async_channel::Sender;
 use kumochi_protocol::message::{
-    ClearChatOutcome, EraseState, EventId, PageEvent, PageEventKind, RunId, ThreadId,
+    ClearChatOutcome, DataToShell, EraseState, EventId, PageEvent, PageEventKind, Phase, RunId,
+    ThreadId,
 };
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::threads::chat::Answer;
 use nsh_core::desktop::WindowState;
 use nsh_core::element::Environment;
+use nsh_core::platform::Appearance;
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::{AccessibilityRole, EventKind, EventPayload, PayloadValue, Points, Size};
 
-use super::super::pictures::tests::{MAIN, Mounted, a_row_comes, bring, hear, lines, low, past};
+use super::super::pictures::tests::{
+    MAIN, Mounted, a_row_comes, bring, hear, lines, low, past, serve,
+};
 use super::*;
+use crate::platform::chat_view::Conversation;
 
 /// What the bug report says, and its file's full path on this system.
 const ONE: &str = if cfg!(windows) {
@@ -49,6 +54,10 @@ fn chat(said: &[(PageEventKind, &str)]) -> (Mounted, Asked) {
 }
 
 fn mounted(said: &[(PageEventKind, &str)], open: Option<Open>) -> Mounted {
+    Mounted::with_media(events(said), |_| None, open)
+}
+
+fn events(said: &[(PageEventKind, &str)]) -> Vec<PageEvent> {
     let events = (1..).zip(said).map(|(id, (kind, text))| PageEvent {
         id: EventId(id),
         created_ms: 0,
@@ -58,7 +67,7 @@ fn mounted(said: &[(PageEventKind, &str)], open: Option<Open>) -> Mounted {
         cut: false,
         written: *kind == PageEventKind::User,
     });
-    Mounted::with_media(events.collect(), |_| None, open)
+    events.collect()
 }
 
 /// The smallest file that starts as an MP4.
@@ -433,27 +442,72 @@ fn a_video_stops_when_its_host_hides_even_before_its_file_opens() {
     assert!(m.videos.is_empty());
 }
 
+/// The system says whether the window shows and has the focus.
+fn window(m: &mut Mounted, [visible, focused]: [bool; 2]) {
+    let mut state = WindowState::default();
+    (state.visible, state.focused) = (visible, focused);
+    m.core.set_environment(Environment {
+        window: Size::new(Points(480.0), Points(300.0)),
+        window_state: Some(state),
+        ..Environment::default()
+    });
+    m.settle();
+}
+
+/// The panel and the window each hold the conversation, and the one that is left keeps its rows and
+/// hides late. This is that one, while the other plays the same message's video.
+/// Mutations: have a card show another's play; have it end one.
+#[test]
+fn the_host_that_is_left_neither_mounts_nor_ends_the_play_of_the_one_that_shows() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    let row = RowKey::Event(EventId(1));
+    let plays = |m: &mut Mounted| {
+        m.ask(move |conversation| {
+            let player = conversation.clips.get().expect("videos are on").player();
+            player.with_untracked(|player| player.at(row).map(|(turn, ..)| turn))
+        })
+    };
+    window(&mut m, [true, true]);
+    for _ in 0..2 {
+        play(&mut m, &asked);
+        m.tell(|_, active| active.set(false));
+        assert!(plays(&mut m).is_none(), "leaving it ends its own play");
+        let turn = m.ask(move |conversation| {
+            let clips = conversation.clips.get().expect("videos are on");
+            clips.play(row, ClipPath::in_message(ONE).expect("a video"))
+        });
+        assert!(turn.is_some());
+        window(&mut m, [false, false]);
+        assert_eq!(plays(&mut m), turn, "while its file opens");
+        let (_, answer) = asked.try_recv().expect("the other host asks for the file");
+        answer.try_send(Ok(mp4())).expect("it waits");
+        m.settle();
+        assert!(m.videos.is_empty(), "the other host has the player");
+        window(&mut m, [true, true]);
+        window(&mut m, [false, false]);
+        m.look();
+        assert_eq!(plays(&mut m), turn, "while it plays");
+        window(&mut m, [true, true]);
+        m.tell(|_, active| active.set(true));
+        assert_eq!(
+            plays(&mut m),
+            turn,
+            "the other's play is the other's to end"
+        );
+    }
+}
+
 /// The Mac's Hide leaves the host active. Mutations: don't look at the window; ask for the focus.
 #[test]
 fn a_video_stops_when_its_window_hides_though_its_host_stays() {
-    let report = |m: &mut Mounted, visible, focused| {
-        let mut state = WindowState::default();
-        (state.visible, state.focused) = (visible, focused);
-        m.core.set_environment(Environment {
-            window: Size::new(Points(480.0), Points(300.0)),
-            window_state: Some(state),
-            ..Environment::default()
-        });
-        m.settle();
-    };
     let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
-    report(&mut m, true, true);
+    window(&mut m, [true, true]);
     play(&mut m, &asked);
-    report(&mut m, true, false);
+    window(&mut m, [true, false]);
     assert_eq!(paused(&m), [false], "without the focus it plays on");
-    report(&mut m, false, false);
+    window(&mut m, [false, false]);
     assert!(m.videos.is_empty());
-    report(&mut m, true, true);
+    window(&mut m, [true, true]);
     assert!(m.videos.is_empty(), "it waits for a new press");
     play(&mut m, &asked);
 }
@@ -560,4 +614,395 @@ fn a_time_reads_as_a_player_shows_it() {
     assert_eq!(shown, ["0:00", "0:07", "1:05", "12:30", "1:02:03"]);
     let odd = [-1.0, f64::NAN, f64::INFINITY].map(clock);
     assert_eq!(odd, ["0:00"; 3]);
+}
+
+fn card_of(m: &Mounted) -> nsh_core::NodeId {
+    [AccessibilityRole::Dialog, AccessibilityRole::Group]
+        .into_iter()
+        .find_map(|role| m.named(role, "one.mp4"))
+        .expect("its card")
+}
+
+/// Where the video's card and its picture are, and the view the card is mounted in.
+fn placed(m: &Mounted) -> (nsh_core::NodeId, [f32; 4], [f32; 2]) {
+    let video = *m.videos.keys().next().expect("a video");
+    let card = card_of(m);
+    let (card_at, video_at) = (
+        m.core.measure(card).unwrap(),
+        m.core.measure(video).unwrap(),
+    );
+    let size = |size: Size<Points>| [size.width.0, size.height.0];
+    let [width, height] = size(card_at.frame.size);
+    let at = [card_at.page.x.0, card_at.page.y.0, width, height];
+    (m.parents[&card], at, size(video_at.frame.size))
+}
+
+/// What someone or something does, by name.
+type Way = (&'static str, fn(&mut Mounted));
+
+/// Every way a person closes an expanded video.
+const WAYS: [Way; 4] = [
+    ("Close", |m| m.press("Close")),
+    ("Esc", Mounted::escape),
+    ("Esc while Kumo speaks", |m| {
+        m.shell.chat.close_expanded();
+        m.tell(|conversation, _| conversation.changed());
+    }),
+    ("a press beside it", |m| {
+        let (behind, over) = (m.layers[m.layers.len() - 2], m.layers[m.layers.len() - 1]);
+        assert_eq!(m.named(AccessibilityRole::Dialog, "one.mp4"), Some(over));
+        let window = Size::new(Points(480.0), Points(600.0));
+        assert_eq!(m.core.measure(behind).unwrap().frame.size, window);
+        assert!(
+            m.props[&behind].accessibility.hidden,
+            "Close is a screen reader's"
+        );
+        let press = EventPayload::Press(nsh_core::PressEvent::default());
+        assert!(m.core.component_event(behind, EventKind::Press, &press));
+        m.settle();
+    }),
+];
+
+fn covered(m: &mut Mounted) -> bool {
+    m.ask(Conversation::covered)
+}
+
+/// A playing video between other messages, scrolled to the middle of the list.
+fn between() -> (Mounted, Asked) {
+    let (mut m, asked) = card_low();
+    m.core.set_viewport(Size::new(Points(480.0), Points(600.0)));
+    m.settle();
+    play(&mut m, &asked);
+    loaded(&mut m);
+    happens(&mut m, EventKind::Progress, &[("currentTime", 7.4)]);
+    (m, asked)
+}
+
+/// Mutations: mount the video in a dialog; leave the message no room for the card; keep the
+/// message's height on the picture.
+#[test]
+fn an_expanded_video_is_the_same_player_over_the_chat_and_goes_back_to_its_place() {
+    let (mut m, asked) = between();
+    happens(&mut m, EventKind::Load, &SQUARE);
+    let (video, before) = (*m.videos.keys().next().unwrap(), placed(&m));
+    let (offsets, line) = (m.offsets.clone(), m.top("Line 10 "));
+    m.press("Expand");
+    let (parent, card, picture) = placed(&m);
+    assert_eq!(parent, nsh_core::ROOT_ID);
+    assert_eq!(card, [16.0, 16.0, 448.0, 568.0]);
+    assert!(
+        before.2[1] <= TALLEST && picture[1] > TALLEST,
+        "{picture:?}"
+    );
+    assert!(m.says("0:07 / 1:05") && m.button("Expand").is_none());
+    assert_eq!(
+        (m.offsets.clone(), m.top("Line 10 ")),
+        (offsets.clone(), line)
+    );
+    m.press("Close");
+    assert_eq!(placed(&m), before);
+    assert!(m.says("0:07 / 1:05") && m.button("Close").is_none());
+    assert_eq!((m.offsets.clone(), m.top("Line 10 ")), (offsets, line));
+    assert_eq!(m.videos.keys().copied().collect::<Vec<_>>(), [video]);
+    assert_eq!((paused(&m), m.seeks.len()), (vec![false], 0));
+    assert!(asked.try_recv().is_err(), "the file is opened once");
+}
+
+/// Mutation: keep the fill it has in its message.
+#[test]
+fn nothing_shows_through_an_expanded_videos_card_in_either_look() {
+    let fill = |m: &Mounted| m.fills[&card_of(m)];
+    let alpha = |fill: u32| fill & 0xff;
+    for look in [Appearance::Dark, Appearance::Light] {
+        let (mut m, _asked) = between();
+        m.core.set_appearance(look);
+        m.settle();
+        let own = fill(&m);
+        m.press("Expand");
+        assert_eq!(alpha(fill(&m)), 0xff, "{look:?}");
+        m.press("Close");
+        assert_eq!(fill(&m), own, "{look:?}");
+    }
+}
+
+/// Two fingers on two Expand buttons: both presses come before either shows. Mutations: let a picture
+/// open over a video; let a video open over a picture; keep the room a video had once it closes.
+#[test]
+fn of_two_things_expanded_at_once_the_first_opens_alone() {
+    let open = |m: &Mounted| {
+        ["one.mp4", "Diagram"].map(|name| m.named(AccessibilityRole::Dialog, name).is_some())
+    };
+    for first in [0, 1] {
+        let (opener, asked) = opener();
+        let drawing = "```svg\n<svg viewBox=\"0 0 40 20\"><rect/></svg>\n```";
+        let said = [
+            (PageEventKind::User, ONE),
+            (PageEventKind::AssistantText, drawing),
+        ];
+        let mut m = Mounted::with_media(events(&said), Some, Some(opener));
+        m.core.set_viewport(Size::new(Points(480.0), Points(600.0)));
+        m.draw_next();
+        play(&mut m, &asked);
+        loaded(&mut m);
+
+        let expand = m.buttons("Expand");
+        assert_eq!(expand.len(), 2);
+        m.focused.clear();
+        for button in [expand[first], expand[1 - first]] {
+            let press = EventPayload::Press(nsh_core::PressEvent::default());
+            assert!(m.core.component_event(button, EventKind::Press, &press));
+        }
+        m.settle();
+        assert_eq!(open(&m), [first == 0, first == 1]);
+        assert!(covered(&mut m) && m.shell.chat.expanded().is_some());
+
+        m.focused.clear();
+        m.press("Close");
+        assert_eq!(open(&m), [false, false]);
+        assert_eq!(m.focused, [m.buttons("Expand")[first]]);
+        assert!(!covered(&mut m) && m.shell.chat.expanded().is_none());
+
+        for next in [1 - first, first] {
+            let press = EventPayload::Press(nsh_core::PressEvent::default());
+            let button = m.buttons("Expand")[next];
+            assert!(m.core.component_event(button, EventKind::Press, &press));
+            m.settle();
+            assert_eq!(open(&m), [next == 0, next == 1], "it can expand again");
+            m.press("Close");
+        }
+    }
+}
+
+/// As a spoken message is. Mutation: let the focus go with the card.
+#[test]
+fn a_message_sent_under_an_expanded_video_stops_it_and_leaves_the_message_box_the_focus() {
+    let (mut m, _asked) = between();
+    m.press("Expand");
+    m.focused.clear();
+    m.tell(|conversation, _| {
+        conversation.chat.with(|chat| chat.fixture_sent(MAIN));
+        conversation.changed();
+    });
+    assert!(m.videos.is_empty() && !covered(&mut m));
+    let message_box = m.named(AccessibilityRole::Group, "Message box");
+    assert_eq!(m.focused, [message_box.unwrap()]);
+}
+
+/// Mutations: leave the focus where the move drops it; leave the rest of the host within reach;
+/// have the pump's Esc close nothing.
+#[test]
+fn an_expanded_video_closes_every_way_and_hands_its_button_the_focus() {
+    for (way, close) in WAYS {
+        let (mut m, _asked) = between();
+        m.focused.clear();
+        m.press("Expand");
+        assert_eq!(m.focused, [m.button("Close").expect("its button")]);
+        assert!(covered(&mut m) && m.shell.chat.expanded().is_some());
+        m.focused.clear();
+        close(&mut m);
+        let expand = m
+            .button("Expand")
+            .unwrap_or_else(|| panic!("{way} closes it"));
+        assert_eq!(m.focused, [expand], "{way}");
+        assert!(
+            !covered(&mut m) && m.shell.chat.expanded().is_none(),
+            "{way}"
+        );
+        m.look();
+        assert_eq!(paused(&m), [false], "{way}: it plays on");
+    }
+}
+
+/// Mutations: keep the card over the chat once its play is over; let the focus go with the card.
+#[test]
+fn what_stops_a_video_stops_an_expanded_one_and_uncovers_the_chat() {
+    let stops: [Way; 3] = [
+        ("its end", |m| happens(m, EventKind::End, &[])),
+        ("hiding", |m| m.tell(|_, active| active.set(false))),
+        ("an error", |m| {
+            let id = *m.videos.keys().next().expect("a video");
+            let message = "no decoder".to_owned();
+            let failed = EventPayload::Error { message };
+            assert!(m.core.component_event(id, EventKind::Error, &failed));
+            m.settle();
+        }),
+    ];
+    for (why, stop) in stops {
+        let (mut m, asked) = between();
+        m.press("Expand");
+        m.focused.clear();
+        stop(&mut m);
+        let to = (why != "hiding").then(|| m.button("Play video").expect("its button"));
+        assert_eq!(m.focused.first(), to.as_ref(), "{why}");
+        assert!(m.videos.is_empty(), "{why}");
+        assert!(
+            !covered(&mut m) && m.shell.chat.expanded().is_none(),
+            "{why}"
+        );
+        m.tell(|_, active| active.set(true));
+        play(&mut m, &asked);
+        loaded(&mut m);
+        assert!(
+            m.button("Expand").is_some(),
+            "{why}: a new play starts in its message"
+        );
+    }
+    let (mut m, _asked) = between();
+    m.press("Expand");
+    m.tell(|conversation, _| conversation.hush());
+    assert_eq!(paused(&m), [true], "the talk keys pause it where it is");
+    assert!(m.button("Close").is_some());
+}
+
+/// Mutations: look for the message, not the card; look only at a scroll.
+#[test]
+fn an_expanded_video_plays_on_as_the_chat_grows_and_stops_where_no_one_sees_it() {
+    let end: Way = ("its end", |m| happens(m, EventKind::End, &[]));
+    let end_at_bar: Way = ("its end, on the seek bar", |m| {
+        let bar = m.named(AccessibilityRole::Adjustable, "Position in the video");
+        m.core.set_states(bar.expect("the seek bar"), FOCUSED);
+        m.settle();
+        happens(m, EventKind::End, &[]);
+    });
+    for (way, close) in WAYS.into_iter().chain([end, end_at_bar]) {
+        let (mut m, asked) = chat(&[
+            (PageEventKind::AssistantText, &lines(0, 10)),
+            (PageEventKind::User, ONE),
+        ]);
+        m.core.set_viewport(Size::new(Points(480.0), Points(600.0)));
+        m.settle();
+        play(&mut m, &asked);
+        loaded(&mut m);
+        let video = *m.videos.keys().next().unwrap();
+        m.press("Expand");
+        m.shell.chat.fixture_update(|_, runs| {
+            let run = RunId(7);
+            runs.apply_state(run, MAIN, Phase::Answering, None);
+            let delta = lines(0, 80).as_str().into();
+            runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
+        });
+        m.tell(|conversation, _| conversation.changed());
+        m.look();
+        assert!(m.says("Line 79 "), "the list follows its end");
+        assert_eq!(
+            (paused(&m), m.videos.contains_key(&video)),
+            (vec![false], true)
+        );
+        let line = m.top("Line 79 ");
+        m.focused.clear();
+        close(&mut m);
+        m.look();
+        assert!(m.videos.is_empty(), "{way}: its message is out of sight");
+        let message_box = m.named(AccessibilityRole::Group, "Message box");
+        assert_eq!(
+            m.focused,
+            [message_box.unwrap()],
+            "{way}: nothing scrolls to it"
+        );
+        assert_eq!(m.top("Line 79 "), line, "{way}: the chat stays where it is");
+    }
+}
+
+/// The history keeps the newest 200 messages, and starts anew where a page follows on from none of
+/// them. Mutation: leave the focus where the card was.
+#[test]
+fn an_expanded_video_closes_whole_once_the_history_drops_its_message() {
+    for (pages, starts) in [
+        ("that follow on", vec![2, 45, 90, 135, 180]),
+        ("that don't", vec![100]),
+    ] {
+        let (mut m, asked) = chat(&[
+            (PageEventKind::User, ONE),
+            (PageEventKind::AssistantText, "Row 2."),
+        ]);
+        play(&mut m, &asked);
+        loaded(&mut m);
+        m.press("Expand");
+        let visit = m.shell.chat.expanded().expect("it is over the chat");
+        let layers = m.layers.len();
+        m.focused.clear();
+        for from in starts {
+            assert_eq!(paused(&m), [false], "{pages}: it plays until then");
+            assert!(covered(&mut m), "{pages}");
+            let page: Vec<_> = (from..from + 50)
+                .rev()
+                .map(|id| PageEvent {
+                    id: EventId(id),
+                    created_ms: 0,
+                    run: None,
+                    kind: PageEventKind::AssistantText,
+                    text: format!("Row {id}."),
+                    cut: false,
+                    written: false,
+                })
+                .collect();
+            m.shell.chat.fixture_update(|threads, _| {
+                threads.run_state(MAIN);
+                assert_eq!(serve(threads, &page, Some(EventId(from))), 1);
+            });
+            m.tell(|conversation, _| conversation.changed());
+            m.look();
+        }
+        let free = move |conversation: Conversation| conversation.pictures.video_opens(visit);
+        assert!(m.ask(free), "{pages}: something else can expand");
+        assert!(
+            m.videos.is_empty() && m.button("Close").is_none(),
+            "{pages}"
+        );
+        assert!(
+            !covered(&mut m) && m.shell.chat.expanded().is_none(),
+            "{pages}"
+        );
+        assert_eq!(
+            m.layers.len(),
+            layers - 2,
+            "{pages}: nor what dimmed the chat"
+        );
+        let message_box = m.named(AccessibilityRole::Group, "Message box");
+        assert_eq!(m.focused, [message_box.unwrap()], "{pages}");
+    }
+}
+
+/// The system gives the list the keys it listens for from a card in its row, wherever that is
+/// drawn. Mutation: have the list act on them under a video.
+#[test]
+fn keys_and_the_wheel_move_no_chat_under_an_expanded_video() {
+    let (mut m, _asked) = between();
+    let (offsets, line) = (m.offsets.clone(), m.top("Line 10 "));
+    m.press("Expand");
+    drop(m.sent.take());
+    for key in ["End", "Home", "PageUp", "PageDown", "ArrowUp", "ArrowDown"] {
+        m.key(key);
+        m.look();
+        assert_eq!((&m.offsets, m.top("Line 10 ")), (&offsets, line), "{key}");
+    }
+    m.notch(-1.0);
+    m.look();
+    assert!(
+        m.sent.take().is_empty(),
+        "nor does it ask for older messages"
+    );
+    m.press("Close");
+    m.key("End");
+    assert_ne!(m.offsets, offsets, "they move it again");
+}
+
+/// Mutation: keep the controls on one line.
+#[test]
+fn a_videos_controls_stay_inside_its_card_at_the_largest_text() {
+    let (mut m, _asked) = between();
+    m.core.set_font_scale(2.25);
+    m.settle();
+    for name in ["Expand", "Close"] {
+        let button = m.button(name).expect("its button");
+        let at = m.core.measure(button).expect("it is laid out");
+        let (_, [x, y, width, height], _) = placed(&m);
+        let right = at.page.x.0 + at.frame.size.width.0;
+        let bottom = at.page.y.0 + at.frame.size.height.0;
+        assert!(
+            right <= x + width - 12.0 && bottom <= y + height - 12.0,
+            "{name}: {right} {bottom} in {x} {y} {width} {height}"
+        );
+        m.press(name);
+    }
 }

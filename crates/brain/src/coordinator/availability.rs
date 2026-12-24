@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use kumochi_protocol::local_tier;
 use kumochi_protocol::message::{
     Action, ConnectionKind, ControlToShell, DeliveryProof, Effort, ErrorKey, HistoryFailureCause,
     ModelChoice, ModelInfo, ModelSlug, RunId, ScreenOff, UserError, effective_effort,
@@ -16,7 +17,7 @@ use super::fallback::Proof;
 use super::{Coordinator, Effect, SendKey, Stale};
 use crate::connections::facts::{self, KINDS, PerKind};
 use crate::connections::model::error::{Failure as Stream, RejectionOrigin};
-use crate::context::window::Window;
+use crate::context::window::{Limits, Window};
 use crate::context::{ConnectionTag, Route};
 use crate::engines::{EngineFailure, Finish};
 use crate::store::Failure;
@@ -235,28 +236,50 @@ impl Arrived {
         })
     }
 
-    /// Takes what the server it arrived under said of its model.
+    /// What a request to that server may hold, and the drawing tool only for a model that may draw. None
+    /// while its context size isn't known yet.
+    pub(crate) fn limits(&self) -> Option<Limits> {
+        let mut limits = self.window()?.limits();
+        limits.draw = limits.draw.filter(|_| {
+            (self.2.as_ref()).is_some_and(|local| local_tier::draws(local.model.as_str()))
+        });
+        Some(limits)
+    }
+
+    /// Takes what the server it arrived under said of its model, which makes it ready for this turn.
     pub(super) fn serve(&mut self, served: super::Served) {
         if let Some(local) = &mut self.2 {
+            self.0[ConnectionKind::LocalChat] = Some(ConnectionTag(local.tag));
             local.served = Some(served);
         }
     }
 
     /// The tag `choice`'s kind had at arrival, which the run's stored rounds carry; `ChatGPT`'s
-    /// for no choice, and `ConnectionTag(0)` when that kind had none (`RunSnapshot::connection`).
+    /// for no choice, the saved local server's whether or not it was ready, and `ConnectionTag(0)` when
+    /// that kind had none (`RunSnapshot::connection`).
     pub(crate) fn replay(&self, choice: Option<&ModelChoice>) -> ConnectionTag {
-        self.get(choice.map_or(ConnectionKind::ChatGpt, |choice| choice.connection))
+        let kind = choice.map_or(ConnectionKind::ChatGpt, |choice| choice.connection);
+        let saved = self
+            .2
+            .as_ref()
+            .filter(|_| kind == ConnectionKind::LocalChat);
+        self.get(kind)
+            .or_else(|| saved.map(|local| ConnectionTag(local.tag)))
             .unwrap_or(ConnectionTag(0))
     }
 
-    /// Replaces the local arrival, so a run built later reads the tag and identity its stored
-    /// turn was written with.
-    pub(crate) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
-        self.0[ConnectionKind::LocalChat] = local.as_ref().map(|local| ConnectionTag(local.tag));
+    /// Replaces the local arrival, so a run built later reads the identity its stored turn was written
+    /// with, and the tag that server was `ready` under then, if it was.
+    pub(crate) fn set_local(
+        &mut self,
+        local: Option<super::store_op::LocalArrival>,
+        ready: Option<ConnectionTag>,
+    ) {
+        self.0[ConnectionKind::LocalChat] = ready;
         self.2 = local.map(Box::new);
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         KINDS.into_iter().all(|kind| self.0[kind].is_none())
     }
 
@@ -295,7 +318,7 @@ pub(crate) fn model_unavailable() -> UserError {
     .expect("one action is within the limit")
 }
 
-/// The reason a local run gets when the server it was bound to is gone or replaced: a task never
+/// The reason a local run gets when the server it was bound to is gone or replaced: a run never
 /// moves to another server.
 pub(crate) fn local_moved() -> UserError {
     ErrorKey::LocalMoved.into()
@@ -460,10 +483,15 @@ impl Coordinator {
         arrived
     }
 
-    /// The local server ready now, or `None` once it's gone: what an arriving turn records,
-    /// with the identity it has at that moment.
+    /// The local server saved now, ready or not: what an arriving turn records, with the identity it
+    /// has at that moment.
     pub(crate) fn set_local_arrival(&mut self, local: Option<super::store_op::LocalArrival>) {
         self.local_arrival = local;
+    }
+
+    /// Whether `local` is still the saved server.
+    pub(super) fn local_saved(&self, local: &super::store_op::LocalArrival) -> bool {
+        (self.local_arrival.as_ref()).is_some_and(|now| now.same_server(local))
     }
 
     #[cfg(test)]
@@ -535,7 +563,8 @@ impl Coordinator {
                 if kind == ConnectionKind::LocalChat {
                     current.arrived.2 = None;
                 }
-                current.arrived.is_empty().then_some(reason)
+                // A saved local server may still answer it, once it's checked.
+                (current.arrived.is_empty() && current.arrived.2.is_none()).then_some(reason)
             }
         };
         if let Some(reason) = reason {
@@ -831,8 +860,7 @@ impl Coordinator {
         }
     }
 
-    /// The local server a turn arrived under, or why none was ready. One still being checked hasn't
-    /// answered yet.
+    /// The local server a turn arrived under, or why there was none.
     pub(super) fn local_for(
         &self,
         arrived: &Arrived,
@@ -925,7 +953,8 @@ impl Coordinator {
     }
 
     /// Ends the current run as failed, telling the shell why. A generic `Engine` refusal before
-    /// any grant that could carry this user turn is saved as `Refused` and `NotSent`: an inline
+    /// any grant that could carry this user turn is saved as `NotSent` with the cause
+    /// `history_failure::refused` gives it: an inline
     /// rewrite may have sent the previous summary, never this turn. Any other failure, and any
     /// after that grant, stays as given.
     #[track_caller]
@@ -937,12 +966,13 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
         let current = self.current(run)?;
+        let refused = super::history_failure::refused(reason.key());
         current.error = Some(reason);
         let failure = match failure {
             Failure::Engine if current.progress.first_grant.is_none() => {
                 super::history_failure::from_evidence(
                     current,
-                    HistoryFailureCause::Refused,
+                    refused,
                     Some(DeliveryProof::NotSent),
                 )
             }

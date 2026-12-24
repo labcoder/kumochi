@@ -421,7 +421,7 @@ impl Shell {
                     }
                     self.release_talk();
                     if stopped {
-                        self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
+                        self.show_stopped(now);
                     }
                     return;
                 }

@@ -161,6 +161,9 @@ fn a_server_is_found_and_saved_by_picking_its_model() {
         host.press(LocalPress::Pick(address(AT), id("gemma4:12b"))),
         []
     );
+    host.typed("127.0.0.1:8080");
+    assert_eq!(host.press(LocalPress::Find), [], "its list stays");
+    host.typed(AT);
     host.answered();
     let ready = LocalServerState::Ready { pictures: false };
     host.told(server("gemma4:12b", false), LocalServerState::Checking);

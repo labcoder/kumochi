@@ -811,5 +811,7 @@ fn failed_line(reason: kumochi_protocol::message::HoldFailure) -> &'static str {
         HoldFailure::ChoiceChanged => "voice failed reason=choice-changed",
         HoldFailure::DecodeFailed => "voice failed reason=decode-failed",
         HoldFailure::NoConnection => "voice failed reason=no-connection",
+        HoldFailure::LocalNotAnswering => "voice failed reason=local-not-answering",
+        HoldFailure::LocalUnavailable => "voice failed reason=local-unavailable",
     }
 }

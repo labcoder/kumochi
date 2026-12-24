@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use kumochi_protocol::message::{
     ChoiceRead, ConnectionKind, ControlToShell, DataToShell, MAX_PENDING_MODEL_READS, ModelChoice,
-    ModelSlug, ThreadId,
+    ModelSlug, RunId, ThreadId,
 };
 use tokio::time::Instant;
 
@@ -50,9 +50,10 @@ struct Slot {
 pub(super) struct ModelChoices {
     session: u64,
     slots: Vec<Slot>,
-    /// Choices for threads whose turn still waits for the store, oldest first: a turn is stored
-    /// under the choice it was sent under, so a later one is written after it.
-    behind_turns: Vec<StoreOp>,
+    /// Choices for threads whose turn still waits for the store, oldest first, each with the newest
+    /// run when it was asked for: a turn is stored under the choice it was sent under, so a later
+    /// choice is written after it, and a turn after that choice is stored under it.
+    behind_turns: Vec<(RunId, StoreOp)>,
     /// The deadline the runtime's timer is set to, cleared when it fires.
     armed: Option<Instant>,
 }
@@ -107,8 +108,8 @@ impl Coordinator {
             thread,
             choice,
         };
-        if self.turn_waits(thread) {
-            self.model_choices.behind_turns.push(set);
+        if self.turn_waits(thread, self.last_run) {
+            self.model_choices.behind_turns.push((self.last_run, set));
         } else {
             effects.push(Effect::Store(set));
         }
@@ -117,14 +118,15 @@ impl Coordinator {
     /// Whether a change of `thread`'s model still waits for an earlier turn.
     pub(super) fn model_waits(&self, thread: ThreadId) -> bool {
         (self.model_choices.behind_turns.iter())
-            .any(|set| matches!(set, StoreOp::SetModel { thread: of, .. } if *of == thread))
+            .any(|(_, set)| matches!(set, StoreOp::SetModel { thread: of, .. } if *of == thread))
     }
 
     /// Writes the choices whose thread's turn went to the store.
-    fn release_model_sets(&mut self, effects: &mut Vec<Effect>) {
-        for set in std::mem::take(&mut self.model_choices.behind_turns) {
-            if matches!(&set, StoreOp::SetModel { thread, .. } if self.turn_waits(*thread)) {
-                self.model_choices.behind_turns.push(set);
+    pub(super) fn release_model_sets(&mut self, effects: &mut Vec<Effect>) {
+        for (newest, set) in std::mem::take(&mut self.model_choices.behind_turns) {
+            if matches!(&set, StoreOp::SetModel { thread, .. } if self.turn_waits(*thread, newest))
+            {
+                self.model_choices.behind_turns.push((newest, set));
             } else {
                 effects.push(Effect::Store(set));
             }
@@ -194,28 +196,25 @@ impl Coordinator {
         }
         self.expire_model_reads(effects);
         if self.model_choices.slots.iter().any(|slot| !slot.sent) {
-            let unborn: Vec<ThreadId> = self
-                .ending
-                .iter()
-                .chain(self.current.owned())
-                .filter_map(|run| match &run.begin {
-                    Some(StoreOp::BeginTurn {
-                        thread,
-                        title: Some(_),
-                        ..
-                    }) => Some(*thread),
-                    _ => None,
-                })
-                .chain(
-                    self.model_choices
-                        .behind_turns
-                        .iter()
-                        .filter_map(|set| match set {
+            let unborn: Vec<ThreadId> =
+                self.ending
+                    .iter()
+                    .chain(self.current.owned())
+                    .filter_map(|run| match &run.begin {
+                        Some(StoreOp::BeginTurn {
+                            thread,
+                            title: Some(_),
+                            ..
+                        }) => Some(*thread),
+                        _ => None,
+                    })
+                    .chain(self.model_choices.behind_turns.iter().filter_map(
+                        |(_, set)| match set {
                             StoreOp::SetModel { thread, .. } => Some(*thread),
                             _ => None,
-                        }),
-                )
-                .collect();
+                        },
+                    ))
+                    .collect();
             for slot in self
                 .model_choices
                 .slots

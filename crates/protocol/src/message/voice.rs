@@ -149,6 +149,10 @@ pub enum HoldFailure {
     DecodeFailed,
     /// No account or connection is ready to answer, so no microphone opened.
     NoConnection,
+    /// The model server on this computer isn't answering, or hasn't answered yet.
+    LocalNotAnswering,
+    /// The model on this computer can't answer for another reason.
+    LocalUnavailable,
 }
 
 /// A committed step: its scene and its lifetime index there.
@@ -225,6 +229,21 @@ pub struct VoiceView {
     pub spoken_replies: PartState,
     /// Text to speech in the other languages, or `None` where this brain can't offer it. Appended.
     pub multilingual: Option<PartState>,
+    /// The voice that runs on the graphics card, or `None` where it can be neither set up nor removed.
+    /// Appended.
+    pub gpu: Option<CardVoice>,
+}
+
+/// The graphics card's voice. Setting it up and cleaning up after it have separate conditions: a card
+/// since taken out can leave files that nothing here can use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardVoice {
+    /// Its state, as the other parts report theirs.
+    pub state: PartState,
+    /// Whether this computer can run it.
+    pub setup: bool,
+    /// Whether it has files on disk to remove, whole or not.
+    pub files: bool,
 }
 
 /// One voice part's state. Append only: the tags travel.

@@ -338,18 +338,21 @@ fn offer(epoch: u64) -> Offer {
 }
 
 #[test]
-fn a_hold_with_no_ready_connection_ends_by_pointing_to_accounts() {
-    let (state, _gate) = holding(Source::Waiting);
-    let failed = state.status(
-        4,
-        GestureId(1),
-        HoldStatus::Failed(HoldFailure::NoConnection),
-        || Text::VoiceUnloaded,
-    );
-    assert_eq!(
-        failed,
-        StatusStep::Failed(HoldFailure::NoConnection, Text::HoldNoConnection)
-    );
+fn a_hold_nothing_can_answer_ends_by_saying_what_to_do() {
+    use HoldFailure::{LocalNotAnswering, LocalUnavailable, NoConnection};
+    for (reason, text) in [
+        (NoConnection, Text::HoldNoConnection),
+        (LocalNotAnswering, Text::HoldLocalNotAnswering),
+        (LocalUnavailable, Text::HoldLocalUnavailable),
+    ] {
+        let (state, _gate) = holding(Source::Waiting);
+        let failed = state.status(4, GestureId(1), HoldStatus::Failed(reason), || {
+            Text::VoiceUnloaded
+        });
+        assert_eq!(failed, StatusStep::Failed(reason, text));
+        let ending = crate::voice::owner::ending(text);
+        assert_eq!(ending, Some(crate::presence::wanted::Ending::Failed));
+    }
 }
 
 #[test]

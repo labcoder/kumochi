@@ -197,8 +197,10 @@ fn preparation_refuses_pending_delete_unavailable_or_cancelled_without_revival()
             }
             _ => unreachable!(),
         };
+        // A task may be on a local model, so only its read says why nothing can answer.
+        let thread = (failure != HoldFailure::NoConnection).then_some(T);
         assert_eq!(
-            core.prepare_hold(KEY, Some(T), 12, defaults(), Arc::clone(&cancel)),
+            core.prepare_hold(KEY, thread, 12, defaults(), Arc::clone(&cancel)),
             Err(failure)
         );
         core.availability[ConnectionKind::ChatGpt] = Availability::Ready(Ready::fixture());
@@ -2219,6 +2221,33 @@ fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::
         picked: super::super::Picked::Screen,
         sent_on: None,
     }
+}
+
+/// A picture sent before "Use the default" was pressed can arrive after it. While that change waits
+/// for an earlier turn, the picture's model is still read, and its run keeps the one it was sent to.
+/// Mutation: refuse the read, or start the run on the default.
+#[test]
+fn a_picture_sent_before_a_waiting_model_change_keeps_its_model() {
+    let mut core = ready_for("captured");
+    core.set_local_arrival(Some(super::availability::local_server()));
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: Some(T),
+        text: "before".into(),
+    })
+    .unwrap();
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let change = core.handle(Input::ThreadOp(ThreadOp::SetModel {
+        request: 1,
+        thread: T,
+        choice: None,
+    }));
+    assert_eq!(change, Ok(Vec::new()), "it waits for the first message");
+    let picture = typed_picture(&core, Some(T));
+    core.handle(Input::TypedPicture(Box::new(picture))).unwrap();
+    let run = core.current_run().expect("the picture's run");
+    let sent = core.default_of(run).expect("the model it was sent under");
+    assert_eq!(sent.choice(), Some(&choice("captured", Effort::Low)));
 }
 
 /// A typed turn's picture starts its run on the sign-ins its read saw, and its turn is written

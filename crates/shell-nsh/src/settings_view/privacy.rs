@@ -196,13 +196,15 @@ pub(super) fn content(
 /// Your files: the profile's folder opens in the system's file manager.
 fn your_files(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElement {
     let strings = catalog();
-    let failed = screen.with(|screen| screen.privacy.folder_failed);
+    let failed = computed(move || screen.with(|screen| screen.privacy.folder_failed));
     let title = strings.get(Text::PrivacyFiles);
-    let under = if failed {
-        erase::status_line(erase::Line::Problem(Text::PrivacyFolderFailed))
-    } else {
-        muted(strings.with_app(Text::PrivacyFilesHelp)).into_element()
-    };
+    let under = dynamic(move || {
+        if failed.get() {
+            erase::status_line(erase::Line::Problem(Text::PrivacyFolderFailed))
+        } else {
+            muted(catalog().with_app(Text::PrivacyFilesHelp)).into_element()
+        }
+    });
     let open_label = strings.get(Text::PrivacyOpenFolder);
     let button = action(open_label.clone(), Kind::Secondary, || false, open)
         .accessibility_label(format!("{title}, {open_label}"))
@@ -210,71 +212,82 @@ fn your_files(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoEle
     erase::erase_row(title, under, Some(button))
 }
 
-/// Your data: Clear Kumo's chat, then Delete everything.
+/// Your data: Clear Kumo's chat, then Delete everything. Only the words under a button are made again
+/// as they change, so the button keeps the focus.
 fn your_data(
     screen: Signal<Screen>,
     assistant: &str,
     clear: impl Fn() + 'static,
-    delete: impl Fn() + 'static,
+    delete: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    let (status, link, clearing, clear_said, cleanup_pending, generation) = screen.with(|screen| {
-        (
-            screen.status,
-            screen.link,
-            screen.privacy.clearing,
-            screen.privacy.clear_said,
-            screen.privacy.cleanup_pending,
-            screen.appearance_generation,
+    let erasing = computed(move || screen.with(|screen| (screen.status, screen.link)));
+    let erasing = move || {
+        let (status, link) = erasing.get();
+        row(status, link)
+    };
+    let gap = || px(length(Size::GapGroupHeader, 8.0));
+    let under = dynamic(move || {
+        erasing().status.map_or_else(
+            || muted(catalog().get(Text::EraseRowHelp)).into_element(),
+            |status| erase::status_line(erase::Line::Status(status)),
         )
     });
-    let row_state = row(status, link);
-    let gap = || px(length(Size::GapGroupHeader, 8.0));
-    let under = row_state.status.map_or_else(
-        || muted(strings.get(Text::EraseRowHelp)).into_element(),
-        |status| erase::status_line(erase::Line::Status(status)),
+    let offered = computed(move || erasing().open);
+    let button = when(
+        move || offered.get().is_some(),
+        move || erase::delete_button(move || offered.get() != Some(true), delete.clone()),
     );
     let erase_row = view()
         .gap(gap)
         .child(erase::erase_row(
             strings.get(Text::EraseTitle),
             under,
-            row_state
-                .open
-                .map(|enabled| erase::delete_button(move || !enabled, delete)),
+            Some(button.into_element()),
         ))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .gap(gap)
-                .children(
-                    row_state
-                        .lines
-                        .into_iter()
-                        .map(|line| body(strings.with_app(line))),
-                )
-                .children(row_state.guide.map(erase::guide_link)),
+                .child(dynamic(move || {
+                    let row = erasing();
+                    let lines = row.lines.into_iter();
+                    view()
+                        .gap(gap)
+                        .children(lines.map(|line| body(catalog().with_app(line))))
+                        .children(row.guide.map(erase::guide_link))
+                })),
         );
     let clear_title = strings.with_names(Text::ClearChatTitle, assistant);
-    let clear_under = match (clearing, clear_said) {
-        (true, _) => muted(strings.get(Text::ClearChatClearing)).into_element(),
-        (false, None) if link != LinkState::Connected => {
-            muted(strings.get(Text::ClearChatOffline)).into_element()
+    let clearing = computed(move || {
+        screen.with(|screen| {
+            let privacy = &screen.privacy;
+            let offline = screen.link != LinkState::Connected;
+            (privacy.clearing, privacy.clear_said, offline)
+        })
+    });
+    let named = assistant.to_owned();
+    let clear_under = dynamic(move || {
+        let strings = catalog();
+        match clearing.get() {
+            (true, ..) => muted(strings.get(Text::ClearChatClearing)).into_element(),
+            (false, None, true) => muted(strings.get(Text::ClearChatOffline)).into_element(),
+            (false, Some(Text::ClearChatDone), _) => {
+                muted(strings.with_names(Text::ClearChatDone, &named)).into_element()
+            }
+            (false, Some(Text::ClearChatRemnantsStay), _) => {
+                muted(strings.with_names(Text::ClearChatRemnantsStay, &named)).into_element()
+            }
+            (false, Some(problem), _) => erase::status_line(erase::Line::Problem(problem)),
+            (false, None, false) => {
+                muted(strings.with_names(Text::ClearChatHelp, &named)).into_element()
+            }
         }
-        (false, Some(Text::ClearChatDone)) => {
-            muted(strings.with_names(Text::ClearChatDone, assistant)).into_element()
-        }
-        (false, Some(Text::ClearChatRemnantsStay)) => {
-            muted(strings.with_names(Text::ClearChatRemnantsStay, assistant)).into_element()
-        }
-        (false, Some(problem)) => erase::status_line(erase::Line::Problem(problem)),
-        (false, None) => muted(strings.with_names(Text::ClearChatHelp, assistant)).into_element(),
-    };
+    });
     let clear_button = action(
         strings.get(Text::ClearChatOpen),
         Kind::Destructive,
         // Without a settings view to send under, its question could only close unanswered.
-        move || clearing || generation.is_none(),
+        move || screen.with(|s| s.privacy.clearing || s.appearance_generation.is_none()),
         clear,
     )
     .accessibility_label(format!(
@@ -292,7 +305,7 @@ fn your_data(
             Some(clear_button),
         ))
         .child(when(
-            move || cleanup_pending == Some(true),
+            move || screen.with(|screen| screen.privacy.cleanup_pending == Some(true)),
             move || muted(cleanup_line.clone()),
         ))
         .child(erase_row)

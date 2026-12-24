@@ -446,6 +446,7 @@ impl Shell {
                     && [&section.hearing_you, &section.talking_back]
                         .into_iter()
                         .chain(section.languages.as_ref().map(|languages| &languages.model))
+                        .chain(&section.graphics_card)
                         .any(|model| [model.setup, model.remove].contains(&Some(intent))) =>
             {
                 Save::Voice(intent)

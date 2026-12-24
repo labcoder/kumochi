@@ -1,4 +1,4 @@
-//! A local task's binding to the server its first stored turn arrived under.
+//! What a turn for a local server is stored as, and which servers a thread takes one for.
 
 use std::sync::LazyLock;
 
@@ -31,11 +31,14 @@ fn fresh(conn: &Connection, id: i64, connection: &str) {
     .expect("a fresh task");
 }
 
-fn tag_of(conn: &Connection, id: i64) -> Option<Vec<u8>> {
-    conn.query_row("SELECT local_tag FROM threads WHERE id = ?1", [id], |row| {
-        row.get(0)
-    })
-    .expect("the thread")
+/// The tag each run was stored for, oldest first; `None` for the cloud's.
+fn tags(conn: &Connection) -> Vec<Option<u64>> {
+    conn.prepare("SELECT local_tag FROM runs ORDER BY id")
+        .expect("prepared")
+        .query_map([], |row| row.get::<_, Option<[u8; 8]>>(0))
+        .expect("read")
+        .map(|tag| tag.expect("a tag").map(u64::from_be_bytes))
+        .collect()
 }
 
 /// A claim on `tag` under one made-up server, for tests that only name the tag.
@@ -53,72 +56,59 @@ fn count(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |row| row.get(0)).expect("count")
 }
 
+/// A task takes a turn for whichever model its choice names then, before and after a restart: a local
+/// server's, a cloud one's, and another server's. Each turn says whose it is, and nothing ties the
+/// task to any of them. Mutation: keep a task to the server of its first local turn.
 #[test]
-fn a_fresh_local_task_binds_to_its_first_server_and_keeps_it() {
+fn a_task_takes_a_turn_for_whichever_model_it_is_set_to() {
+    use kumochi_protocol::message::{ChoiceRead, ConnectionKind, Effort, ModelChoice};
+
     let scratch = Scratch::new("local-bind-fresh");
-    let mut store = opened(&scratch);
-    fresh(store.conn_for_tests(), 2, "local_chat");
-    let first = ConnectionTag(7);
-    assert_eq!(
-        store
-            .begin_local_turn(ThreadId(2), claim(first), RunId(1), "first", None)
-            .expect("stored"),
-        LocalBind::Bound
-    );
-    assert_eq!(
-        tag_of(store.conn_for_tests(), 2),
-        Some(7_u64.to_be_bytes().to_vec())
-    );
-    assert_eq!(
-        store
-            .begin_local_turn(ThreadId(2), claim(first), RunId(2), "again", None)
-            .expect("stored"),
-        LocalBind::Bound
-    );
-    assert_eq!(
-        store
-            .begin_local_turn(
-                ThreadId(2),
-                claim(ConnectionTag(9)),
-                RunId(3),
-                "moved",
-                None
-            )
-            .expect("refused"),
-        LocalBind::Moved
-    );
-    drop(store);
-    let mut store = Store::open(&scratch.db()).expect("reopen");
-    assert_eq!(
-        store
-            .begin_local_turn(ThreadId(2), claim(first), RunId(4), "after restart", None)
-            .expect("stored"),
-        LocalBind::Bound
-    );
-    assert_eq!(
-        store
-            .begin_local_turn(
-                ThreadId(2),
-                claim(ConnectionTag(9)),
-                RunId(5),
-                "moved",
-                None
-            )
-            .expect("refused"),
-        LocalBind::Moved
-    );
+    let task = ThreadId(2);
+    let on = |connection, model: &str| ModelChoice {
+        model: ModelSlug::new(model).expect("slug"),
+        effort: Effort::Low,
+        connection,
+    };
+    let other = on(ConnectionKind::LocalChat, "local-other");
+    let there = LocalClaim {
+        slug: &other.model,
+        ..claim_on(ConnectionTag(9), "127.0.0.1:2")
+    };
+    let here = Claim::Local(claim(ConnectionTag(7)));
+    fresh(opened(&scratch).conn_for_tests(), 2, "local_chat");
+    for (run, choice, claim) in [
+        (1, None, here),
+        (2, None, here),
+        (3, Some(on(ConnectionKind::ChatGpt, "luna")), Claim::Cloud),
+        (4, Some(other.clone()), Claim::Local(there)),
+        (
+            5,
+            Some(on(ConnectionKind::LocalChat, CHOSEN.as_str())),
+            here,
+        ),
+    ] {
+        let mut store = opened(&scratch);
+        if let Some(choice) = choice {
+            let set = store.set_model(task, Some(&choice)).expect("set");
+            assert!(matches!(set, ChoiceRead::Found { .. }), "{run}: {set:?}");
+        }
+        assert_eq!(
+            store
+                .begin_routed_turn((task, None), RunId(run), "said", None, None, claim)
+                .expect("stored"),
+            LocalBind::Bound,
+            "{run}"
+        );
+    }
+    let store = opened(&scratch);
     let conn = store.conn_for_tests();
-    assert_eq!(tag_of(conn, 2), Some(7_u64.to_be_bytes().to_vec()));
-    assert_eq!(count(conn, "SELECT count(*) FROM runs WHERE thread = 2"), 3);
+    assert_eq!(tags(conn), [Some(7), Some(7), None, Some(9), Some(7)]);
     assert_eq!(
         count(
             conn,
-            "SELECT count(*) FROM events WHERE thread = 2 AND kind = 'user'"
+            "SELECT count(*) FROM threads WHERE local_tag IS NOT NULL"
         ),
-        3
-    );
-    assert_eq!(
-        count(conn, "SELECT count(*) FROM events WHERE text = 'moved'"),
         0
     );
 }
@@ -141,7 +131,7 @@ fn the_largest_tag_round_trips() {
             .expect("stored"),
         LocalBind::Bound
     );
-    assert_eq!(tag_of(store.conn_for_tests(), 2), Some(vec![0xff; 8]));
+    assert_eq!(tags(store.conn_for_tests()), [Some(u64::MAX); 2]);
 }
 
 /// The zero tag, a cloud task, Kumo's chat with no local choice and a missing thread store nothing.
@@ -178,48 +168,54 @@ fn only_a_local_choice_and_a_real_tag_take_a_local_turn() {
         count(conn, "SELECT count(*) FROM events WHERE text = 'refused'"),
         0
     );
-    assert_eq!(
-        count(
-            conn,
-            "SELECT count(*) FROM threads WHERE local_tag IS NOT NULL"
-        ),
-        0
-    );
 }
 
-/// A V14 task that was saved local after it had history opens unbound and is never adopted.
+/// A local task from before turns recorded who they were for goes on: its new turn is that server's,
+/// and its older ones stay unknown, so no model is sent them. Mutation: refuse such a task.
 #[test]
-fn a_local_task_with_history_from_before_binding_is_never_adopted() {
+fn a_local_task_with_unknown_history_goes_on_without_it() {
+    use super::Reader;
+    use super::context::Snapshot;
+    use crate::context::Body;
+
     let scratch = Scratch::new("local-bind-v14");
     let db = store_at(scratch.dir(), 14);
     let conn = Connection::open(&db).expect("raw");
     fresh(&conn, 2, "local_chat");
     conn.execute_batch(
         "INSERT INTO runs (id, thread, state, started_ms) VALUES (1, 2, 'done', 1);
-         INSERT INTO events (thread, run, kind, text, created_ms) VALUES (2, 1, 'user', 'old', 1);",
+         INSERT INTO events (thread, run, kind, text, created_ms) VALUES (2, 1, 'user', 'old', 1),
+             (2, NULL, 'assistant_text', 'older', 1);",
     )
     .expect("history from before binding");
     drop(conn);
     let mut store = Store::open_existing(&db).expect("migrated");
-    assert_eq!(tag_of(store.conn_for_tests(), 2), None);
+    let tag = ConnectionTag(7);
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), claim(ConnectionTag(7)), RunId(2), "new", None)
-            .expect("refused"),
-        LocalBind::Refused
+            .begin_local_turn(ThreadId(2), claim(tag), RunId(2), "new", None)
+            .expect("stored"),
+        LocalBind::Bound
     );
     let conn = store.conn_for_tests();
-    assert_eq!(tag_of(conn, 2), None);
-    assert_eq!(count(conn, "SELECT count(*) FROM runs WHERE thread = 2"), 1);
-    assert_eq!(
-        count(conn, "SELECT count(*) FROM events WHERE thread = 2"),
-        1
-    );
+    assert_eq!(tags(conn), [None, Some(7)]);
+    assert_eq!(count(conn, "SELECT count(*) FROM runs WHERE cloud = 1"), 0);
+    let snapshot = Snapshot::begin(conn).expect("read");
+    let words = |reader| -> Vec<Body> {
+        let items = snapshot.conversation(ThreadId(2), reader, None, 1024);
+        items
+            .expect("read")
+            .into_iter()
+            .map(|item| item.body)
+            .collect()
+    };
+    assert_eq!(words(Reader::Local(tag)), [Body::User("new".to_owned())]);
+    assert_eq!(words(Reader::Cloud), []);
 }
 
-/// A turn whose run id isn't new fails, and the binding it would have stamped goes with it.
+/// A turn whose run id isn't new fails, and the server's identity it would have recorded goes with it.
 #[test]
-fn a_failed_turn_leaves_its_task_unbound() {
+fn a_failed_turn_records_nothing() {
     let scratch = Scratch::new("local-bind-rollback");
     let mut store = opened(&scratch);
     fresh(store.conn_for_tests(), 2, "local_chat");
@@ -241,17 +237,21 @@ fn a_failed_turn_leaves_its_task_unbound() {
         ),
         Err(StoreError::StaleId)
     ));
-    assert_eq!(tag_of(store.conn_for_tests(), 2), None);
-    assert_eq!(
-        count(store.conn_for_tests(), "SELECT count(*) FROM runs"),
-        0
-    );
+    for table in ["local_tags", "runs", "events"] {
+        assert_eq!(
+            count(
+                store.conn_for_tests(),
+                &format!("SELECT count(*) FROM {table}")
+            ),
+            0,
+            "{table}"
+        );
+    }
 }
 
-/// A local choice whose saved effort can't run, such as a spelling from a newer build, never
-/// binds its task: it stays unbound and stores nothing.
+/// A local choice whose saved effort can't run, such as a spelling from a newer build, takes no turn.
 #[test]
-fn a_local_task_whose_effort_cannot_run_never_binds() {
+fn a_local_task_whose_effort_cannot_run_takes_no_turn() {
     let scratch = Scratch::new("local-bind-effort");
     let mut store = opened(&scratch);
     fresh(store.conn_for_tests(), 2, "local_chat");
@@ -272,43 +272,8 @@ fn a_local_task_whose_effort_cannot_run_never_binds() {
         LocalBind::Refused
     );
     let conn = store.conn_for_tests();
-    assert_eq!(tag_of(conn, 2), None);
     assert_eq!(count(conn, "SELECT count(*) FROM runs"), 0);
     assert_eq!(count(conn, "SELECT count(*) FROM events"), 0);
-}
-
-/// A model-change line is not history: a task whose choice was set and cleared still binds.
-#[test]
-fn a_model_change_line_leaves_a_task_free_to_bind() {
-    let scratch = Scratch::new("local-bind-model-line");
-    let mut store = opened(&scratch);
-    for (id, kind, binds) in [(2, "model_changed", true), (3, "note", false)] {
-        fresh(store.conn_for_tests(), id, "local_chat");
-        store
-            .conn_for_tests()
-            .execute(
-                "INSERT INTO events (thread, kind, created_ms) VALUES (?1, ?2, 1)",
-                params![id, kind],
-            )
-            .expect("an event");
-        assert_eq!(
-            store
-                .begin_local_turn(
-                    ThreadId(u64::try_from(id).expect("small")),
-                    claim(ConnectionTag(7)),
-                    RunId(u64::try_from(id).expect("small")),
-                    "first",
-                    None
-                )
-                .expect("answered"),
-            if binds {
-                LocalBind::Bound
-            } else {
-                LocalBind::Refused
-            },
-            "{kind}"
-        );
-    }
 }
 
 /// A claim on `tag` under `endpoint`, so a test can tell two servers sharing a tag apart.
@@ -322,10 +287,10 @@ fn claim_on(tag: ConnectionTag, endpoint: &'static str) -> LocalClaim<'static> {
     }
 }
 
-/// A task keeps the server it was set to before its first turn too: a server its choice doesn't
-/// name binds nothing, keeps nothing and leaves the task to the one it does name.
+/// A task takes a turn only for the server its choice names: another one's stores nothing, and leaves
+/// the task to the one it does name.
 #[test]
-fn an_unused_choice_binds_only_to_the_server_it_names() {
+fn a_choice_takes_a_turn_only_for_the_server_it_names() {
     let scratch = Scratch::new("local-bind-choice");
     let mut store = opened(&scratch);
     fresh(store.conn_for_tests(), 2, "local_chat");
@@ -341,7 +306,6 @@ fn an_unused_choice_binds_only_to_the_server_it_names() {
         LocalBind::Unlisted
     );
     let conn = store.conn_for_tests();
-    assert_eq!(tag_of(conn, 2), None);
     for table in ["local_tags", "runs", "events"] {
         assert_eq!(
             count(conn, &format!("SELECT count(*) FROM {table}")),
@@ -374,7 +338,7 @@ fn a_claim_prints_no_model() {
     assert!(!format!("{claim:?}").contains("Zebra"), "{claim:?}");
 }
 
-/// The parked-turn race: a task binds to A, B is then checked under the same tag at another
+/// The parked-turn race: a task has a turn for A, B is then checked under the same tag at another
 /// endpoint, and the parked begin carrying B is refused with nothing written. The turn is never
 /// stored, so no request is sent under the tag.
 #[test]
@@ -401,57 +365,36 @@ fn a_parked_begin_under_a_replaced_server_is_refused() {
     assert_eq!(count(conn, "SELECT count(*) FROM events"), 1);
 }
 
-/// A bound tag with no recorded identity is a pre-V20 binding: unknown, so it refuses and never
-/// adopts the server that arrives now.
+/// A turn's tag with no recorded identity is from before V20: unknown, so its server is never taken
+/// to be the one that arrives now, in that task or a fresh one.
 #[test]
-fn a_legacy_bound_tag_without_an_identity_never_adopts_a_server() {
+fn a_legacy_tag_without_an_identity_never_adopts_a_server() {
     let scratch = Scratch::new("local-bind-legacy");
     let mut store = opened(&scratch);
-    fresh(store.conn_for_tests(), 2, "local_chat");
+    for id in [2, 3] {
+        fresh(store.conn_for_tests(), id, "local_chat");
+    }
     store
         .conn_for_tests()
         .execute(
-            "UPDATE threads SET local_tag = ?1 WHERE id = 2",
-            [7u64.to_be_bytes().to_vec()],
+            "INSERT INTO runs (id, thread, state, started_ms, cloud, local_tag)
+             VALUES (1, 2, 'done', 1, 0, ?1)",
+            [7_u64.to_be_bytes().to_vec()],
         )
-        .expect("a pre-V20 binding");
-    assert_eq!(
-        store
-            .begin_local_turn(ThreadId(2), claim(ConnectionTag(7)), RunId(1), "new", None)
-            .expect("refused"),
-        LocalBind::Moved
-    );
-    // A fresh task arriving under the same tag with another identity is refused too: the
-    // legacy binding makes the tag unknown, not free.
-    fresh(store.conn_for_tests(), 3, "local_chat");
-    assert_eq!(
-        store
-            .begin_local_turn(
-                ThreadId(3),
-                claim_on(ConnectionTag(7), "127.0.0.1:2"),
-                RunId(2),
-                "other",
-                None
-            )
-            .expect("refused"),
-        LocalBind::Moved
-    );
-    assert_eq!(
-        store
-            .begin_local_turn(
-                ThreadId(2),
-                claim(ConnectionTag(7)),
-                RunId(3),
-                "again",
-                None
-            )
-            .expect("refused"),
-        LocalBind::Moved,
-        "the legacy task stays moved"
-    );
+        .expect("a turn from before V20");
+    for (thread, endpoint) in [(2, "127.0.0.1:1"), (3, "127.0.0.1:2"), (2, "127.0.0.1:1")] {
+        let claim = claim_on(ConnectionTag(7), endpoint);
+        assert_eq!(
+            store
+                .begin_local_turn(ThreadId(thread), claim, RunId(2), "new", None)
+                .expect("refused"),
+            LocalBind::Moved,
+            "{thread}"
+        );
+    }
     let conn = store.conn_for_tests();
     assert_eq!(count(conn, "SELECT count(*) FROM local_tags"), 0);
-    assert_eq!(count(conn, "SELECT count(*) FROM runs"), 0);
+    assert_eq!(count(conn, "SELECT count(*) FROM runs"), 1);
 }
 
 /// Deleting the last task that names a tag prunes its row; while another task names it, the row
@@ -486,10 +429,10 @@ fn deleting_the_last_task_prunes_its_tag() {
     );
 }
 
-/// The binding outlives the process: a reopened store keeps the tag's row, binds the same
-/// identity again and refuses another endpoint under the same tag.
+/// A tag's identity outlives the process: a reopened store takes the same server again and refuses
+/// another endpoint under the same tag.
 #[test]
-fn a_bound_task_keeps_its_tag_across_a_reopen() {
+fn a_tag_keeps_its_identity_across_a_reopen() {
     let scratch = Scratch::new("local-bind-reopen");
     let a = claim_on(ConnectionTag(7), "127.0.0.1:1");
     {
@@ -523,7 +466,7 @@ fn a_bound_task_keeps_its_tag_across_a_reopen() {
     );
 }
 
-/// An unreadable tag table refuses the turn and writes nothing: no binding, no run, no event.
+/// An unreadable tag table refuses the turn and writes nothing: no run, no event.
 #[test]
 fn an_unreadable_tag_table_refuses_and_writes_nothing() {
     let scratch = Scratch::new("local-bind-unreadable");
@@ -539,15 +482,15 @@ fn an_unreadable_tag_table_refuses_and_writes_nothing() {
             .is_err()
     );
     let conn = store.conn_for_tests();
-    assert_eq!(tag_of(conn, 2), None);
     assert_eq!(count(conn, "SELECT count(*) FROM runs"), 0);
     assert_eq!(count(conn, "SELECT count(*) FROM events"), 0);
 }
 
-/// A thread that follows a local default takes a turn for that model. A task is then that model's
-/// for good, choice and tag; Kumo's chat keeps following the default, and only its turn is marked.
+/// A thread that follows a local default takes a turn for that model. A task is then set to that
+/// model, so a later cloud default never moves it to a cloud model by itself; Kumo's chat keeps
+/// following the default. Mutation: leave the task following the default.
 #[test]
-fn a_turn_under_a_local_default_keeps_a_task_and_only_marks_kumos_chat() {
+fn a_turn_under_a_local_default_sets_a_task_to_it_and_not_kumos_chat() {
     use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice};
 
     let scratch = Scratch::new("local-bind-default");
@@ -603,7 +546,7 @@ fn a_turn_under_a_local_default_keeps_a_task_and_only_marks_kumos_chat() {
         (
             Some("local_chat".to_owned()),
             Some("local-model".to_owned()),
-            Some(tag.clone()),
+            None,
             1
         )
     );
@@ -620,9 +563,8 @@ fn a_turn_under_a_local_default_keeps_a_task_and_only_marks_kumos_chat() {
 
 /// A turn sent on to a cloud model by name is read by that model's requests for it alone, however
 /// its run ends, until [`Store::reached_cloud`] for that same model; then every cloud model reads
-/// it. A model on this computer reads its words throughout, and the task it's in stays a cloud
-/// one. Mutations: let the named model read it from another run; mark it for whichever model
-/// answered; tie its task.
+/// it. A model on this computer reads its words throughout. Mutations: let the named model read it
+/// from another run; mark it for whichever model answered.
 #[test]
 fn a_turn_sent_on_is_the_clouds_only_once_it_reached_the_model_it_names() {
     use super::context::Snapshot;
@@ -716,7 +658,7 @@ fn a_turn_sent_on_is_the_clouds_only_once_it_reached_the_model_it_names() {
             let (said, _) = snapshot.span(task, None, last, 1024).expect("read");
             assert_eq!(!said.is_empty(), reached, "{end:?}: a summary's words");
             let source = snapshot.source(task).expect("read").expect("live");
-            assert_eq!((source.local, source.tied), (!reached, false), "{end:?}");
+            assert_eq!(source.local, !reached, "{end:?}");
             drop(snapshot);
             let set = store.set_model(task, Some(&others[0])).expect("set");
             assert!(
@@ -840,68 +782,131 @@ fn move_to(store: &mut Store, thread: ThreadId, run: u64, tag: u64, endpoint: &s
 }
 
 /// A turn that fell back is that server's alone from then on: no cloud request, title or summary
-/// reads its words or its answer, and no other server does. The chat says so between the two.
-/// Mutation: leave the run marked as the cloud's.
+/// reads its words or its answer, and no other server does. The chat says so between the two, and its
+/// chosen model stays. A task moves as Kumo's chat does. Mutations: leave the run marked as the cloud's;
+/// move only Kumo's chat; set the task to the local model.
 #[test]
 fn a_turn_that_fell_back_is_read_by_the_server_it_went_to_and_no_other_model() {
     use super::context::Snapshot;
     use super::{EventKind, NewEvent, Reader, RunEnd};
     use crate::context::Body;
-    use kumochi_protocol::message::{ConnectionKind, EventId, FallbackReason, PageEventKind};
-
-    let scratch = Scratch::new("local-fell-back");
-    let mut store = opened(&scratch);
-    let main = store.main_thread().expect("main");
-    store
-        .begin_turn(main, None, RunId(1), "secret ask")
-        .expect("turn");
-    assert!(move_to(&mut store, main, 1, 7, "127.0.0.1:1"));
-    let answer = NewEvent {
-        kind: EventKind::AssistantText,
-        text: Some("secret answer"),
-        body: None,
+    use kumochi_protocol::message::{
+        ChoiceRead, ConnectionKind, EventId, FallbackReason, PageEventKind, SavedChoice,
     };
-    store
-        .end_run(main, RunId(1), &[answer], RunEnd::Done)
-        .expect("ended");
 
-    let (rows, _) = store.pages().events_page(main, None, 10).expect("page");
-    let kinds: Vec<_> = rows.iter().rev().map(|row| row.kind.clone()).collect();
-    assert_eq!(
-        kinds,
-        [
-            PageEventKind::User,
-            PageEventKind::FellBack {
-                why: FallbackReason::PlanUsedUp,
-                from: ConnectionKind::ChatGpt,
-                model: moved(FallbackReason::PlanUsedUp).model,
-                without_screen: false,
-            },
-            PageEventKind::AssistantText,
-        ]
-    );
-
-    let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
-    let words = |reader| -> Vec<String> {
-        let items = snapshot
-            .conversation(main, reader, None, 1024)
-            .expect("read");
-        let text = |body: &Body| match body {
-            Body::User(text) | Body::Assistant(text) => Some(text.clone()),
-            _ => None,
+    for title in [None, Some("task")] {
+        let scratch = Scratch::new(&format!("local-fell-back-{}", title.is_some()));
+        let mut store = opened(&scratch);
+        let main = store.main_thread().expect("main");
+        let thread = title.map_or(main, |_| ThreadId(main.0 + 1));
+        store
+            .begin_turn(thread, title, RunId(1), "secret ask")
+            .expect("turn");
+        assert!(move_to(&mut store, thread, 1, 7, "127.0.0.1:1"));
+        let answer = NewEvent {
+            kind: EventKind::AssistantText,
+            text: Some("secret answer"),
+            body: None,
         };
-        items.iter().filter_map(|item| text(&item.body)).collect()
+        store
+            .end_run(thread, RunId(1), &[answer], RunEnd::Done)
+            .expect("ended");
+
+        let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+        let kinds: Vec<_> = rows.iter().rev().map(|row| row.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            [
+                PageEventKind::User,
+                PageEventKind::FellBack {
+                    why: FallbackReason::PlanUsedUp,
+                    from: ConnectionKind::ChatGpt,
+                    model: moved(FallbackReason::PlanUsedUp).model,
+                    without_screen: false,
+                },
+                PageEventKind::AssistantText,
+            ]
+        );
+
+        let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
+        let words = |reader| -> Vec<String> {
+            let items = snapshot
+                .conversation(thread, reader, None, 1024)
+                .expect("read");
+            let text = |body: &Body| match body {
+                Body::User(text) | Body::Assistant(text) => Some(text.clone()),
+                _ => None,
+            };
+            items.iter().filter_map(|item| text(&item.body)).collect()
+        };
+        assert_eq!(words(Reader::Cloud), Vec::<String>::new());
+        assert_eq!(words(Reader::Local(ConnectionTag(9))), Vec::<String>::new());
+        assert_eq!(
+            words(Reader::Local(ConnectionTag(7))),
+            ["secret ask", "secret answer"]
+        );
+        let source = snapshot.source(thread).expect("read").expect("there");
+        assert!(
+            title.is_none() || source.local,
+            "Kumo isn't told of the task"
+        );
+        let choice = snapshot.model_choice(thread).expect("read");
+        assert!(
+            matches!(
+                &choice,
+                ChoiceRead::Found {
+                    choice: SavedChoice::Inherit,
+                    ..
+                }
+            ),
+            "{choice:?}"
+        );
+        assert_eq!(snapshot.first_ask(thread).expect("read"), None);
+        assert_eq!(snapshot.uncovered(thread, None).expect("read"), []);
+        let (said, _) = snapshot
+            .span(thread, None, EventId(99), 1024)
+            .expect("read");
+        assert_eq!(said, []);
+    }
+}
+
+/// A task the user set to a cloud model of its own keeps it, at the same revision, when a message moves
+/// from it. Mutations: clear the task's model with the move; or set it to the local one.
+#[test]
+fn a_move_leaves_the_tasks_own_model_chosen() {
+    use super::{RunEnd, context::Snapshot};
+    use kumochi_protocol::message::{
+        ChoiceRead, ChoiceRev, ConnectionKind, Effort, ModelChoice, ModelSlug, SavedChoice,
     };
-    assert_eq!(words(Reader::Cloud), Vec::<String>::new());
-    assert_eq!(words(Reader::Local(ConnectionTag(9))), Vec::<String>::new());
-    assert_eq!(
-        words(Reader::Local(ConnectionTag(7))),
-        ["secret ask", "secret answer"]
-    );
-    assert_eq!(snapshot.first_ask(main).expect("read"), None);
-    assert_eq!(snapshot.uncovered(main, None).expect("read"), []);
-    let (said, _) = snapshot.span(main, None, EventId(99), 1024).expect("read");
-    assert_eq!(said, []);
+
+    let scratch = Scratch::new("local-fell-back-chosen");
+    let mut store = opened(&scratch);
+    let task = ThreadId(store.main_thread().expect("main").0 + 1);
+    let own = ModelChoice {
+        model: ModelSlug::new("own-model").expect("slug"),
+        effort: Effort::High,
+        connection: ConnectionKind::ChatGpt,
+    };
+    let kept = ChoiceRead::Found {
+        choice: SavedChoice::Chosen(own.clone()),
+        revision: ChoiceRev(1),
+    };
+    store
+        .begin_turn(task, Some("task"), RunId(1), "first")
+        .expect("turn");
+    store
+        .end_run(task, RunId(1), &[], RunEnd::Done)
+        .expect("ended");
+    assert_eq!(store.set_model(task, Some(&own)).expect("set"), kept);
+    store
+        .begin_turn(task, None, RunId(2), "second")
+        .expect("turn");
+    assert!(move_to(&mut store, task, 2, 7, "127.0.0.1:1"));
+    store
+        .end_run(task, RunId(2), &[], RunEnd::Done)
+        .expect("ended");
+    let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
+    assert_eq!(snapshot.model_choice(task).expect("read"), kept);
 }
 
 /// The line about the longest name a model can have reads back, one of 512 bytes does too, and one
@@ -952,9 +957,9 @@ fn a_fell_back_line_reads_back_up_to_its_limit() {
     }
 }
 
-/// A move that can't be made writes nothing: another thread's run, a task's, one that ended or is
-/// already a local server's, a zero tag, or a tag that names another server. Mutations: drop each
-/// condition in turn.
+/// A move that can't be made writes nothing: another thread's run, one that ended or is already a
+/// local server's, a zero tag, a tag that names another server, or one in a task being deleted.
+/// Mutations: drop each condition in turn.
 #[test]
 fn a_move_that_cant_be_made_writes_nothing() {
     let scratch = Scratch::new("local-fell-back-refused");
@@ -988,7 +993,6 @@ fn a_move_that_cant_be_made_writes_nothing() {
     let before = rows(&store);
     for (name, thread, run, tag) in [
         ("ended", main, 1, 7),
-        ("a task's", task, 2, 7),
         ("another thread's", task, 3, 7),
         ("no such run", main, 4, 7),
         ("no tag", main, 3, 0),
@@ -1014,6 +1018,13 @@ fn a_move_that_cant_be_made_writes_nothing() {
     assert!(
         !move_to(&mut store, main, 5, 7, "127.0.0.1:2"),
         "another server under a known tag"
+    );
+    assert_eq!(rows(&store), after);
+    store.begin_delete(task).expect("deleting");
+    let after = rows(&store);
+    assert!(
+        !move_to(&mut store, task, 2, 7, "127.0.0.1:1"),
+        "a task being deleted"
     );
     assert_eq!(rows(&store), after);
 }

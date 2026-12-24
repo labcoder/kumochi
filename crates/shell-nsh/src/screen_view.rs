@@ -31,7 +31,7 @@ pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
     let (field, compose) = (attaching.field, Rc::clone(&attaching.compose));
     let drawn = computed(move || composer.with(|c| c.screen.as_ref().map(asked)));
     let part = element_ref();
-    hand_on_focus(part, move || drawn.with(|_| ()), field);
+    hand_on_focus(part, move || drawn.with(|_| ()), move || field.focus());
     let button = move || {
         let asked = drawn.get().flatten();
         let compose = Rc::clone(&compose);
@@ -66,7 +66,7 @@ pub(crate) fn screen_row(attaching: &Attaching) -> (impl IntoElement, View) {
     let shown = move || {
         holds();
     };
-    hand_on_focus(chip, shown, field);
+    hand_on_focus(chip, shown, move || field.focus());
     let gone = move || composer.with(gone);
     let live = said_once(composer, move || gone().is_some(), || true);
     let screen = when(holds, move || {

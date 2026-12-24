@@ -126,7 +126,12 @@ on what the composition left: after a commit it declines, so the sent words can 
 The dock, window and reply fields share this rule. A lost link does not own the field's answer.
 On leave or teardown the editor cancels any delivery not already claimed by the native field,
 settles it once and only then hands off its snapshot. If the native field already claimed the
-stamp but its event is still queued, the snapshot includes that write.
+stamp but its event is still queued, the snapshot includes that write. A clear the field never
+showed is decided on the draft the box leaves with, since its words went: a new task's name can make
+its field again before the New box showed the clear. Any other write goes back to custody. The old
+field still shows the sent words, so its late text comes without them by the rule any clear uses:
+off while they're whole at the start, kept with the rest where an edit changed them or gave no range,
+as a composition gives none. That can last as long as the composition does. No key is lost.
 
 ~~~mermaid
 sequenceDiagram
@@ -354,6 +359,9 @@ that were for the local model, so they never follow a changed model to a cloud o
   since only the local server fails so. An unknown reader counts as local while a default could be.
 - A late edit keeps the local mark of the field it came from, even if the new writer emptied its
   field before the edit arrived. This holds both for a join and for words kept behind Restore.
+  It also keeps the mark of sent words the field's last clear took, since a field that never showed that
+  clear can bring them back. So a late edit after a local send may show the line for words that are only
+  the person's own; it never goes without the line when it holds the sent ones.
   A press blocked during composition or native delivery leaves the reminder in place.
 - A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
   before each frame is written, so a default changed in between sends nothing. The permit keeps whose its
@@ -518,7 +526,7 @@ already held is dropped.
 |---|---|---|
 | `TurnRefused` | pair, turn and the wire target exactly (`None` included), once | Home as not sent |
 | Named | pair and turn, once | A New draft becomes `Task(thread)` (`Told::Moved`) unless that task already has a slot; the promotion is provisional. |
-| Kept (`TurnKept` with `kept`; `HoldStored` for a hold's, by gesture) | pair and run | The claim ends: the words are in the chat, whatever the answer does next. The promotion to the thread its own run named is confirmed, and no other: a turn stopped before its name may have moved with a later one from the same New draft. |
+| Kept (`TurnKept` with `kept`; `HoldStored` for a hold's, by gesture) | pair and run | The claim ends: the words are in the chat, whatever the answer does next. The promotion to the thread its own run named is confirmed, and no other: a turn stopped before its name may have moved with a later one from the same New draft. `HoldStored` comes on the data pipe, so it may be read before the control pipe names the run: the live hold keeps it, and confirms the promotion when the run is named. |
 | Never kept (`TurnKept` without it), then failed (`End::Unkept`; `End::UnkeptLocal` when the error is the model server's on this computer, whose words they then stay) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends or is lost. |
 | The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
 | The pair is lost with a clear of Kumo's chat or an erase unanswered (`forget_sent`, told first) | slot | It may have happened, so what it covers never comes home: the claims of Kumo's slot, or of every slot for an erase, end with nothing to return, and their unsent items go. It may not have, so editors and drafts stay. A refused clear or erase covers nothing. |

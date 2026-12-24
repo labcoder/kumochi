@@ -14,9 +14,10 @@ use kumochi_shell_core::threads::chat::{
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString, Signal,
-    Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
-    provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view, when,
+    ListLayout, Memo, Owner, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString,
+    Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
+    list, provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer,
+    untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -47,6 +48,8 @@ pub(crate) use answer::{LINK_SCHEMES, plain};
 pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
 pub(crate) use row::under_newest;
+#[path = "chat_view/lightbox.rs"]
+mod lightbox;
 #[path = "chat_view/pictures.rs"]
 mod pictures;
 #[path = "chat_view/reading.rs"]
@@ -123,7 +126,7 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
 struct Cell {
     key: RowKey,
     row: Row,
-    previous: Option<Row>,
+    gap: f32,
     older: bool,
     assistant: String,
 }
@@ -150,8 +153,41 @@ struct Page {
 }
 
 impl Page {
+    /// What the list knows each row by. Older messages of a day part its line from the reader, so
+    /// that line goes by the row under it too: the list must not hold them by it.
+    fn keys(&self) -> Vec<(RowKey, Option<RowKey>)> {
+        let listed = |key| *self.list_keys.get(key).unwrap_or(key);
+        let rows = self.rows.iter().enumerate();
+        rows.map(|(at, (key, _))| {
+            let under = matches!(key, RowKey::Day(_)).then(|| self.rows.get(at + 1));
+            (listed(key), under.flatten().map(|(key, _)| listed(key)))
+        })
+        .collect()
+    }
+
     fn stored_key(&self, key: RowKey) -> RowKey {
         self.alias.as_ref().map_or(key, |alias| alias.stored(key))
+    }
+
+    /// Whether the top of `key`'s stored activity row has changed since `old`, as when an older page
+    /// brings the start of its run. Its newest event, which keys it, stays.
+    fn joined(&self, old: &Self, key: RowKey) -> bool {
+        let first = |page: &Self| {
+            page.rows.iter().find_map(|&(k, row)| match row {
+                Row::Work(work) if k == key => work.events.map(|(first, _)| first),
+                _ => None,
+            })
+        };
+        matches!((first(old), first(self)), (Some(was), Some(now)) if was != now)
+    }
+
+    /// The space at the top of row `at`, under the row before it.
+    fn gap(&self, at: usize) -> f32 {
+        match (at.checked_sub(1).map(|i| self.rows[i].1), self.rows[at].1) {
+            (None, _) => 0.0,
+            (Some(Row::Mine(_)), Row::Kumo(_)) | (Some(Row::Kumo(_)), Row::Mine(_)) => 20.0,
+            _ => 8.0,
+        }
     }
 }
 
@@ -204,6 +240,16 @@ impl Conversation {
             Tail::Newest => self.reading.get() != Reading::Following,
             Tail::Unknown => false,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_covered(self) {
+        self.pictures.cover();
+    }
+
+    /// Whether an expanded picture or video covers the host the conversation shows in.
+    pub(crate) fn covered(self) -> bool {
+        self.pictures.covered()
     }
 
     /// Whether a card says why Kumo can't answer now.
@@ -387,7 +433,19 @@ impl Conversation {
                         }
                     });
                 }
+                // A row's place counts from its gap, which an older row above it can change.
+                let gap = |page: &Page, key| {
+                    let at = page.rows.iter().position(|(k, _)| *k == key);
+                    at.map_or(0.0, |at| page.gap(at))
+                };
+                let widened = |key| {
+                    gap(&page, page.stored_key(key)) - self.page.with_untracked(|old| gap(old, key))
+                };
                 if let Some(mut place) = self.known_end.get() {
+                    place.joined |= self.page.with_untracked(|old| page.joined(old, place.key));
+                    if !place.joined {
+                        place.inset += px(widened(place.key));
+                    }
                     place.key = page.stored_key(place.key);
                     self.known_end.replace(
                         page.rows
@@ -396,14 +454,15 @@ impl Conversation {
                             .then_some(place),
                     );
                 }
-                if let Reading::At(anchor) = self.reading.get_untracked()
-                    && !page
-                        .rows
-                        .iter()
-                        .any(|(key, _)| *key == RowKey::Event(anchor.event))
-                {
-                    self.reading.set(Reading::Paused);
-                    self.passage.replace(None);
+                if let Reading::At(mut anchor) = self.reading.get_untracked() {
+                    let key = RowKey::Event(anchor.event);
+                    anchor.offset = (anchor.offset + widened(key)).max(0.0);
+                    if page.rows.iter().any(|(k, _)| *k == key) {
+                        self.reading.set(Reading::At(anchor));
+                    } else {
+                        self.reading.set(Reading::Paused);
+                        self.passage.replace(None);
+                    }
                 }
             }
             self.page.set(page);
@@ -543,6 +602,8 @@ struct RowPlace {
     key: RowKey,
     inset: Points,
     size: Size<Points>,
+    /// The row's top has changed since, so only what is under the row is still in place.
+    joined: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -658,6 +719,45 @@ impl List {
         visit.is_some() && self.active.get_untracked() && self.visit.get_untracked() == visit
     }
 
+    /// Puts the focus on `opener` as what it opened over the chat in the visit `during` closes, or in
+    /// the message box where the whole of it isn't in view: the system scrolls the chat to what takes
+    /// the focus, and the chat is to stay where it is. `before` runs just before that.
+    fn hand_back(self, opener: Option<ElementRef>, during: u64, before: impl FnOnce() + 'static) {
+        let (button, list) = (
+            opener.map(|opener| opener.measure()),
+            self.element.measure(),
+        );
+        // The list can take the opener's row away meanwhile, and what the row owns with it.
+        Owner::detached().run(|| {
+            drop(spawn(async move {
+                let button = match button {
+                    Some(button) => button.await,
+                    None => None,
+                };
+                let list = list.await;
+                before();
+                if untracked(|| self.visit.try_get()) != Some(Some(during)) {
+                    return;
+                }
+                let shows = button.zip(list).is_some_and(|(button, list)| {
+                    let (top, bottom) = (list.page.y, list.page.y + list.frame.size.height);
+                    button.page.y >= top && button.page.y + button.frame.size.height <= bottom
+                });
+                opener.filter(|_| shows).unwrap_or(self.field).focus();
+            }));
+        });
+    }
+
+    /// Whether the list acts on the keys and the wheel in `visit`: not while a picture or a video is
+    /// over it. An expanded video's keys reach it all the same, as its row's do.
+    fn hears(self, visit: Option<u64>) -> bool {
+        self.accepts(visit)
+            && self
+                .conversation
+                .chat
+                .with(|chat| chat.expanded().is_none())
+    }
+
     fn send(self, input: Input) {
         if self.active.get_untracked() {
             (self.send.get())(input);
@@ -727,12 +827,27 @@ impl List {
             });
             let stamp = self.invalidate();
             if active && width.0 > 0.0 {
+                // The row still has its old size here: its new one comes with the next layout.
+                if let Some(place) = conversation.known_end.get().filter(|p| p.joined) {
+                    let own = RowPlace {
+                        joined: false,
+                        ..place
+                    };
+                    conversation
+                        .known_end
+                        .replace(self.row_under(place).or(Some(own)));
+                }
+                // With the new rows, not a frame later: the row the list holds by itself can be another.
+                let held =
+                    self.viewport.get() == visit.map(|v| (v, Viewport::Measured)) && self.hold();
                 request_animation_frame(move |_| {
                     if self.accepts(visit)
                         && self.width.get_untracked() == width
                         && self.height.get_untracked() == height
                         && conversation.page.with_untracked(|p| p.mapping) == mapping
                         && self.serial.get().0 == stamp
+                        // Rows about to change would renumber the row a scroll here names.
+                        && self.current_mapping() == Some(mapping)
                     {
                         let reading = conversation.reading.get_untracked();
                         match self
@@ -749,7 +864,9 @@ impl List {
                                 self.remeasure();
                             }
                             _ => {
-                                self.restore();
+                                if !held {
+                                    self.restore();
+                                }
                                 self.look();
                             }
                         }
@@ -785,7 +902,7 @@ impl List {
             Some(Cell {
                 key,
                 row,
-                previous: index.checked_sub(1).map(|i| p.rows[i].1),
+                gap: p.gap(index),
                 older: index == 0 && p.older,
                 assistant: p.assistant.clone(),
             })
@@ -802,15 +919,10 @@ impl List {
         let &Cell {
             key,
             row,
-            previous,
+            gap,
             older,
             ..
         } = cell;
-        let gap = match (previous, row) {
-            (None, _) => 0.0,
-            (Some(Row::Mine(_)), Row::Kumo(_)) | (Some(Row::Kumo(_)), Row::Mine(_)) => 20.0,
-            _ => 8.0,
-        };
         let mut view = view()
             .native_id(move || self.tag.with(|host| format!("{host}:{}", at.index())))
             .pt(px(gap))
@@ -895,14 +1007,9 @@ impl List {
                 move || c.page.with(|p| p.older),
                 move || self.older_button(|| true),
             ))
-            .keys(move || {
-                c.page.with(|p| {
-                    p.rows
-                        .iter()
-                        .map(|&(key, _)| p.list_keys.get(&key).copied().unwrap_or(key))
-                        .collect::<Vec<_>>()
-                })
-            })
+            .keys(move || c.page.with(Page::keys))
+            // `Wants` asks for pages. Listening makes the list hold its rows at its very start too.
+            .on_load_more_at_start(|| {})
             .estimated_item_size(px(82.0))
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
@@ -941,7 +1048,7 @@ impl List {
                 }),
             ))
             .on_key_down(move |key: &KeyEvent| {
-                if self.accepts(visit) {
+                if self.hears(visit) {
                     self.move_cursor(key);
                 }
             })
@@ -951,7 +1058,11 @@ impl List {
                     self.scrolled(event);
                 }
             })
-            .on_wheel(move |event: &nsh_core::WheelEvent| self.wheel(visit, event))
+            .on_wheel(move |event: &nsh_core::WheelEvent| {
+                if self.hears(visit) {
+                    self.wheel(visit, event);
+                }
+            })
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.visit.get_untracked() == visit {
                     self.height.set(bounds.size.height);
@@ -1071,7 +1182,8 @@ pub(crate) fn content(
         ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
-        }));
+        }))
+        .child(lightbox::lightbox(list));
     let footer = dynamic(move || {
         recovery.get().map(|shown| {
             scroll()

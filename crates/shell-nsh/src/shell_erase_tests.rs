@@ -2029,6 +2029,7 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
             multilingual: None,
+            gpu: None,
         },
     });
     shell.check.start = Some(Box::new(|_, _| panic!("capture must not start")));
@@ -2097,6 +2098,7 @@ fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::NotInstalled,
             multilingual: None,
+            gpu: None,
         },
     });
     let section = shell.prefs.voice_section(shell.voice_host());
@@ -2130,6 +2132,7 @@ fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
             multilingual: None,
+            gpu: None,
         },
     });
     let wired = shell.prefs.voice_section(shell.voice_host());
@@ -2184,6 +2187,7 @@ fn the_other_voice_and_its_language_are_taken_only_where_offered() {
                 speech_input: PartState::NotInstalled,
                 spoken_replies: PartState::Ready,
                 multilingual,
+                gpu: None,
             },
         });
     };
@@ -2217,6 +2221,47 @@ fn the_other_voice_and_its_language_are_taken_only_where_offered() {
     );
     offer(&mut shell, None);
     assert_eq!(press(&mut shell, VoicePress::Model(install)), []);
+}
+
+#[test]
+fn the_graphics_cards_voice_is_installed_only_where_offered() {
+    use crate::platform::settings_view::VoicePress;
+    use kumochi_protocol::message::{CardVoice, PartState, VoiceView};
+    use kumochi_protocol::voice::VoicePart;
+
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    shell.voice_models = super::VoiceModels::BOTH;
+    let offer = |shell: &mut Shell, gpu| {
+        shell.apply(LinkEvent::Voice {
+            generation: 1,
+            view: VoiceView {
+                speech_input: PartState::NotInstalled,
+                spoken_replies: PartState::Ready,
+                multilingual: None,
+                gpu,
+            },
+        });
+    };
+    let absent = CardVoice {
+        state: PartState::NotInstalled,
+        setup: true,
+        files: false,
+    };
+    offer(&mut shell, Some(absent));
+    let section = shell.prefs.voice_section(shell.voice_host());
+    let install = section.graphics_card.expect("offered").setup;
+    let press = SettingsPress::Voice {
+        generation: 1,
+        press: VoicePress::Model(install.expect("install the voice")),
+    };
+    let part = VoicePart::SpokenRepliesGpu;
+    let sends = [ControlToBrain::Settings(SettingsOp::InstallVoice(part))];
+    for (gpu, sends) in [(None, &[][..]), (Some(absent), &sends)] {
+        offer(&mut shell, gpu);
+        sent(&heard);
+        in_panel(&mut shell, panel, press.clone());
+        assert_eq!(sent(&heard), sends);
+    }
 }
 
 #[test]
@@ -2267,6 +2312,7 @@ fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
             multilingual: None,
+            gpu: None,
         },
     });
     shell.erase_screen();

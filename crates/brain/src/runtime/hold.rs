@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{
     AppName, CaptureFailure, CaptureFor, ConnectionKind, ControlToBrain, ControlToShell,
-    DataToShell, HoldFailure, HoldStatus, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm,
+    DataToShell, ErrorKey, HoldFailure, HoldStatus, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm,
     ModelChoice, ModelSlug, NoticeRevision, PartState, ScreenClass, ScreenHolds, ScreenOff,
     ScreenRecipient, SettingsOp, ThreadId, ThreadOp, WorkingTask,
 };
@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use zeroize::Zeroize as _;
 
 use super::{Brain, Effect, Full, Input, Link, Origin};
-use crate::coordinator::{CaptureKey, HoldKey, HoldSnapshot};
+use crate::coordinator::{Availability, CaptureKey, HoldKey, HoldSnapshot};
 use crate::screen::HoldClient;
 use crate::shell_process::ShellProcess;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
@@ -971,12 +971,31 @@ impl Brain {
         if Instant::now() >= hold.deadline {
             return self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link);
         }
-        if hold
-            .snapshot
-            .as_ref()
-            .is_some_and(|snapshot| !self.coordinator.admits_hold(snapshot))
+        if let Some(snapshot) = &hold.snapshot
+            && !self.coordinator.admits_hold(snapshot)
         {
-            return self.hold_end(HoldStatus::Failed(HoldFailure::ChoiceChanged), link);
+            let choice = snapshot.defaults.choice.as_ref();
+            let local = snapshot.kind() == ConnectionKind::LocalChat;
+            let saved = local && choice.map(|choice| &choice.model) == self.local.slug.as_ref();
+            let failure = match self.coordinator.availability_of(ConnectionKind::LocalChat) {
+                _ if !local && snapshot.arrived.is_empty() => HoldFailure::NoConnection,
+                _ if !local => HoldFailure::ChoiceChanged,
+                _ if !saved => HoldFailure::LocalUnavailable,
+                Availability::Finding => HoldFailure::LocalNotAnswering,
+                Availability::Unavailable(reason)
+                    if reason.key() == ErrorKey::LocalNotAnswering =>
+                {
+                    HoldFailure::LocalNotAnswering
+                }
+                Availability::Unavailable(_) => HoldFailure::LocalUnavailable,
+                Availability::Ready(_) => HoldFailure::ChoiceChanged,
+            };
+            self.hold_end(HoldStatus::Failed(failure), link)?;
+            return if saved {
+                self.look_for_server(link)
+            } else {
+                Ok(())
+            };
         }
         let (state, stt) = self.hold_voice();
         if state == PartState::Loading && hold.ask.is_none() {

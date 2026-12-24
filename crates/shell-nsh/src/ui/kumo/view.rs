@@ -293,7 +293,13 @@ fn mounted(
     let perch = computed(move || {
         let place = place.get()?;
         Some(match (lifted.get(), geometry.get()) {
-            (Some(off), Some(geometry)) => place.lifted(off.body, geometry),
+            (Some(off), Some(geometry)) => {
+                let mut place = place.lifted(off.body, geometry);
+                for [.., alpha] in &mut place.puffs {
+                    *alpha *= off.trail;
+                }
+                place
+            }
             _ => place,
         })
     });
@@ -307,8 +313,17 @@ fn mounted(
     let away = off_the_peek(lifted, geometry, pulls.clone(), picture.clone());
     puffs::behind(lifted, pulls, picture, away);
     let place = computed(move || {
-        let place = perch.get()?;
-        Some(if away.get() { place.vacated() } else { place })
+        let at = perch.get()?;
+        if !away.get() {
+            return Some(at);
+        }
+        let at = at.vacated();
+        if !at.empty() {
+            return Some(at);
+        }
+        // Its box follows him no further, so the dock isn't drawn again for a picture of nothing.
+        let puffs = [[0.0; 4]; 3];
+        place.get().map(|perch| Place { puffs, ..perch }.vacated())
     });
     let cloud = cloud(
         program,
@@ -318,9 +333,18 @@ fn mounted(
         LateFrame::KeepPlain,
         || {},
     );
-    let lines = computed(move || match preset {
-        Some(_) => PeekCopy::preset(mood.get()),
-        None => copy.get(),
+    // Words that come as the peek is asked to close wait until it's asked to open again.
+    let kept = RefCell::new(None);
+    let lines = computed(move || {
+        if preset.is_some() {
+            return PeekCopy::preset(mood.get());
+        }
+        let next = copy.get();
+        if next.closing {
+            return kept.borrow().clone().unwrap_or(next);
+        }
+        kept.replace(Some(next.clone()));
+        next
     });
     let cloud = view()
         .absolute()
@@ -462,7 +486,12 @@ pub(super) fn cloud(
                 .on_error(move |_: &ShaderErrorEvent| plain_only.set(true))
                 .uniform("w", move || {
                     let placed = place.get().unwrap_or_default();
-                    let pose = words.get();
+                    // A picture of nothing is the same in every pose, so none redraws it.
+                    let pose = if placed.empty() {
+                        words.get_untracked()
+                    } else {
+                        words.get()
+                    };
                     let numbers = pose
                         .packed(placed.peek_share)
                         .into_iter()

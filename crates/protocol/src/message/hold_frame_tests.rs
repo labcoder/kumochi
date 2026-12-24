@@ -228,6 +228,54 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
     assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalOllamaOld));
 }
 
+/// The two reasons a hold for the model on this computer is refused are appended: every older reason
+/// keeps its byte, and a build without them refuses theirs instead of reading another reason.
+#[test]
+fn a_local_holds_refusals_append_tags_nine_and_ten_and_an_older_reader_refuses_them() {
+    use super::HoldFailure::{
+        Busy, ChoiceChanged, DecodeFailed, InvalidAudio, LocalNotAnswering, LocalUnavailable,
+        NoConnection, NotLoaded, TimedOut, TooLong, Unavailable,
+    };
+
+    /// `HoldFailure` as builds before the two decode it.
+    #[derive(Debug, serde::Deserialize)]
+    enum OlderFailure {
+        NotLoaded,
+        Busy,
+        Unavailable,
+        InvalidAudio,
+        TooLong,
+        TimedOut,
+        ChoiceChanged,
+        DecodeFailed,
+        NoConnection,
+    }
+
+    let older = [
+        NotLoaded,
+        Busy,
+        Unavailable,
+        InvalidAudio,
+        TooLong,
+        TimedOut,
+        ChoiceChanged,
+        DecodeFailed,
+        NoConnection,
+    ];
+    for (tag, reason) in (0u8..).zip(older) {
+        assert_eq!(postcard::to_allocvec(&reason).unwrap(), [tag]);
+        let read = postcard::from_bytes::<OlderFailure>(&[tag]).unwrap();
+        assert_eq!(format!("{read:?}"), format!("{reason:?}"));
+    }
+    for (tag, reason) in [(9, LocalNotAnswering), (10, LocalUnavailable)] {
+        assert_eq!(postcard::to_allocvec(&reason).unwrap(), [tag]);
+        assert!(matches!(
+            postcard::from_bytes::<OlderFailure>(&[tag]),
+            Err(postcard::Error::SerdeDeCustom)
+        ));
+    }
+}
+
 #[test]
 fn an_unproven_delivery_appends_tag_three_and_an_older_reader_refuses_it() {
     use super::{DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind};
@@ -352,6 +400,8 @@ fn voice_only_hold_controls_append_tags_without_screen_authority() {
         super::HoldStatus::Failed(super::HoldFailure::ChoiceChanged),
         super::HoldStatus::Failed(super::HoldFailure::DecodeFailed),
         super::HoldStatus::Failed(super::HoldFailure::NoConnection),
+        super::HoldStatus::Failed(super::HoldFailure::LocalNotAnswering),
+        super::HoldStatus::Failed(super::HoldFailure::LocalUnavailable),
     ] {
         let message = ControlToShell::VoiceHoldStatus {
             gesture: GESTURE,

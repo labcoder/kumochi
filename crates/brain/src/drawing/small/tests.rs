@@ -1,6 +1,7 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_scene::display::WideMeasure;
+use kumochi_scene::geom::{Rect, Vec2};
 use kumochi_scene::layout::{LayoutState, SurfaceGeometry, recover};
 use kumochi_scene::theme::Theme;
 use kumochi_scene::{Admission, GlobalBudget, Op, Record, Step, StopCut, parse_record};
@@ -60,6 +61,66 @@ fn picture(scene: &SceneState) -> (SceneState, LayoutState) {
         None,
     )
     .expect("ordinary layout recovery")
+}
+
+#[test]
+fn a_lone_shape_stays_on_the_side_it_was_asked_for() {
+    let stage = Rect {
+        origin: Vec2::new(0.0, 0.0),
+        size: Vec2::new(1000.0, 640.0),
+    };
+    let center = |raw: &str| {
+        let (mut scene, steps) = records(new(raw).expect("one drawing"));
+        commit(&mut scene, &mut GlobalBudget::default(), &steps[0]);
+        let card = picture(&scene).1.card_in_band(stage, stage.into());
+        let middle = card.expect("a card that fits").0.center();
+        [middle.x, middle.y]
+    };
+    for (position, at) in [
+        ("center", [500.0, 320.0]),
+        ("left", [240.0, 320.0]),
+        ("right", [760.0, 320.0]),
+        ("top", [500.0, 160.0]),
+        ("bottom", [500.0, 480.0]),
+    ] {
+        let raw = json!({"alt":"Mark","shapes":[{"kind":"square","position":position}]});
+        assert_eq!(center(&raw.to_string()), at, "{position}");
+    }
+    assert_eq!(
+        center(r#"{"alt":"Box","links":[{"from":"Alone"}]}"#),
+        [500.0, 320.0]
+    );
+}
+
+#[test]
+fn only_marks_that_lean_declare_a_canvas_and_only_as_long_as_they_need() {
+    for (shapes, size) in [
+        (r#"[{"kind":"square"}]"#, json!(null)),
+        (
+            r#"[{"kind":"square","position":"left"},{"kind":"text","text":"Hi"},{"kind":"circle","position":"right"}]"#,
+            json!(null),
+        ),
+        (
+            r#"[{"kind":"square","position":"top"},{"kind":"circle","position":"bottom","size":"large"}]"#,
+            json!(null),
+        ),
+        (
+            r#"[{"kind":"square","position":"left"}]"#,
+            json!([960., 198.]),
+        ),
+        (
+            r#"[{"kind":"square"},{"kind":"circle","position":"bottom","size":"large"}]"#,
+            json!([318., 600.]),
+        ),
+        (
+            r#"[{"kind":"square","position":"left"},{"kind":"circle","position":"top"}]"#,
+            json!([960., 600.]),
+        ),
+    ] {
+        let raw = format!(r#"{{"alt":"Marks","shapes":{shapes}}}"#);
+        let (scene, _) = records(new(&raw).expect("marks"));
+        assert_eq!(json!(scene.header())["size"], size, "{shapes}");
+    }
 }
 
 #[test]
@@ -147,15 +208,29 @@ fn shapes_beside_links_are_refused_only_for_words_no_link_names() {
             r#"{{"alt":"Flow","links":[{{"from":"Idea","to":"Draft"}},{{"from":"Aside"}}],"shapes":{shapes}}}"#
         ))
     };
-    for shapes in [
-        r#"[{"kind":"rectangle","text":"Idea"},{"kind":"rectangle","position":"bottom","text":"Notes"}]"#,
-        r#"[{"kind":"text","text":"idea"}]"#,
+    for (shapes, boxes) in [
+        (
+            r#"[{"kind":"rectangle","text":"Idea"},{"kind":"rectangle","position":"bottom","text":"Notes"}]"#,
+            r#"[{"from":"Notes"}]"#,
+        ),
+        (
+            r#"[{"kind":"text","text":"idea"},{"kind":"circle","text":" A \"b\" "},{"kind":"text","text":"idea"}]"#,
+            r#"[{"from":"idea"},{"from":"A \"b\""}]"#,
+        ),
     ] {
+        let error = beside(shapes).unwrap_err();
         assert_eq!(
-            beside(shapes).unwrap_err(),
-            SmallError::LooseBox,
-            "{shapes}"
+            error.tool_text(),
+            format!(
+                "Shapes beside links are not drawn, so a box would be lost. Add {boxes} to links, leave out shapes, and call draw again."
+            )
         );
+        for shown in [format!("{error:?}"), error.to_string()] {
+            assert_eq!(
+                shown,
+                "Shapes beside links are not drawn, and some have words no link names."
+            );
+        }
     }
     for shapes in [
         r#"[{"kind":"rectangle","text":"Idea"},{"kind":"circle","text":" Draft "},{"kind":"text","text":"Aside"}]"#,
@@ -168,6 +243,24 @@ fn shapes_beside_links_are_refused_only_for_words_no_link_names() {
             records(expansion).1,
             records(beside("[]").expect("links")).1
         );
+    }
+}
+
+#[test]
+fn a_refused_box_comes_back_as_a_link_that_is_drawn() {
+    for (links, lost) in [
+        (r#"{"from":"Idea","to":"Draft"}"#, r#"{"from":"Aside"}"#),
+        (
+            r#"{"from":"Idea","stage":1,"to":"Draft"},{"from":"Draft","stage":2,"to":"Book"}"#,
+            r#"{"from":"Aside","stage":2}"#,
+        ),
+    ] {
+        let refused = new(&format!(
+            r#"{{"alt":"Flow","links":[{links}],"shapes":[{{"kind":"square","text":"Aside"}}]}}"#
+        ));
+        let told = refused.unwrap_err().tool_text();
+        assert!(told.contains(&format!("Add [{lost}] to links")), "{told}");
+        new(&format!(r#"{{"alt":"Flow","links":[{links},{lost}]}}"#)).expect("drawn as told");
     }
 }
 
@@ -236,13 +329,13 @@ fn shape_text_only_merges_with_one_matching_label_at_the_same_position() {
     };
     assert_eq!(
         serde_json::to_value(circle).expect("shape JSON")["at"],
-        json!([480., 300.])
+        json!([480., 159.])
     );
     assert_eq!(circle.r.expect("radius").get().to_bits(), 135_f32.to_bits());
     assert_eq!(circle.label.as_ref().expect("label").as_str(), "OK");
     assert_eq!(
         serde_json::to_value(right).expect("text JSON")["at"],
-        json!([740., 300.])
+        json!([740., 159.])
     );
     assert_eq!(lowercase.text.as_str(), "ok");
 
@@ -256,6 +349,47 @@ fn shape_text_only_merges_with_one_matching_label_at_the_same_position() {
         &*steps[0].put,
         [Op::Shape(_), Op::Shape(_), Op::Text(_)]
     ));
+}
+
+#[test]
+fn only_marks_that_hide_one_another_are_refused_and_none_is_moved() {
+    let drawn = |shapes: &str, same_spot| {
+        let raw = format!(r#"{{"alt":"Marks","shapes":{shapes}}}"#);
+        create_or_add(raw.as_bytes(), &id("sheet"), Ok(Vec::new()), same_spot)
+    };
+    for shapes in [
+        r#"[{"kind":"square"},{"kind":"square","position":"center","size":"normal","text":"Hi"}]"#,
+        r#"[{"kind":"circle","position":"left"},{"kind":"square"},{"kind":"circle","position":"left"}]"#,
+    ] {
+        assert_eq!(
+            drawn(shapes, SameSpot::Refused).unwrap_err(),
+            SmallError::SameSpot
+        );
+        let (_, sent) = records(drawn(shapes, SameSpot::Drawn).expect("drawn as sent"));
+        assert_eq!(
+            sent,
+            records(new(&format!(r#"{{"alt":"Marks","shapes":{shapes}}}"#)).expect("marks")).1
+        );
+    }
+    let put = records(
+        drawn(
+            r#"[{"kind":"square"},{"kind":"circle"}]"#,
+            SameSpot::Refused,
+        )
+        .expect("two marks"),
+    );
+    let [Op::Shape(square), Op::Shape(circle)] = &*put.1[0].put else {
+        panic!("both marks");
+    };
+    assert_eq!(json!(square)["box"], json!([405., 225., 150., 150.]));
+    assert_eq!(json!(circle)["at"], json!([480., 300.]));
+    for apart in [
+        r#"[{"kind":"circle"},{"kind":"circle","size":"small"}]"#,
+        r#"[{"kind":"circle","position":"left"},{"kind":"circle","position":"right"}]"#,
+        r#"[{"kind":"square"},{"kind":"text","text":"Hi"},{"kind":"text","text":"there"}]"#,
+    ] {
+        assert!(drawn(apart, SameSpot::Refused).is_ok(), "{apart}");
+    }
 }
 
 #[test]
@@ -481,6 +615,14 @@ fn byte_and_small_offer_item_bounds_accept_the_limit_and_refuse_one_more() {
         new(&staged(MAX_ITEMS + 1)).unwrap_err(),
         SmallError::TooLarge
     );
+    let beside = |last| {
+        let shape = r#""shapes":[{"kind":"square","text":"C"}],"#;
+        new(&staged(last).replacen('{', &format!("{{{shape}"), 1)).unwrap_err()
+    };
+    let stage = MAX_ITEMS - 1;
+    let last = json!({"from":"C","stage":stage});
+    assert_eq!(beside(stage), SmallError::LooseBox(vec![last]));
+    assert_eq!(beside(MAX_ITEMS), SmallError::TooLarge, "no room to add it");
     let shapes =
         |count| json!({"alt":"x","shapes":vec![json!({"kind":"circle"}); count]}).to_string();
     assert_eq!(

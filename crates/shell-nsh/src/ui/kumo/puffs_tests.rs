@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::kumo::Body;
+use kumochi_shell_core::presence::kumo::{Body, Facts};
 use nsh_core::access::{Access, Capabilities};
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowPointerEvents, WindowState};
 use nsh_core::element::{Environment, Root, point, px, size};
@@ -17,7 +17,7 @@ use nsh_core::{
 };
 
 use super::super::away::tests::PLACED as HIS;
-use super::super::tests::{PULL, Peek, open as peek};
+use super::super::tests::{FACTS, PULL, Peek, open as peek};
 use super::*;
 use crate::platform::app::app_capabilities;
 use crate::platform::shell::pointer::PullInput;
@@ -72,6 +72,8 @@ struct Desktop {
     layers: HashMap<NodeId, Vec<f32>>,
     parents: HashMap<NodeId, NodeId>,
     frames: HashMap<NodeId, [f32; 4]>,
+    /// How many times a puff's layer that showed nothing was sent nothing again.
+    wasted: usize,
 }
 
 impl Desktop {
@@ -95,6 +97,7 @@ impl Desktop {
             layers: HashMap::new(),
             parents: HashMap::new(),
             frames: HashMap::new(),
+            wasted: 0,
         }
     }
 
@@ -142,7 +145,11 @@ impl Desktop {
                     layer: Some(layer),
                 } => {
                     let words = layer.uniforms.iter().map(|word| f32::from_bits(*word));
-                    self.layers.insert(id, words.collect());
+                    let words = words.collect::<Vec<_>>();
+                    let puff = words[34].to_bits() == 1.0_f32.to_bits();
+                    let nothing = puff && words[43] <= 0.0;
+                    let was = self.layers.insert(id, words);
+                    self.wasted += usize::from(nothing && was.is_some_and(|was| was[43] <= 0.0));
                     if let Some(payload) = self.core.shader_first_frame(id, layer.source_revision) {
                         self.core.component_event(id, EventKind::Ready, &payload);
                     }
@@ -177,20 +184,42 @@ impl Desktop {
 
     /// The system reports the window `name` on screen, `width` points wide.
     fn shown(&mut self, name: &str, width: f32) {
+        let mut state = WindowState::default();
+        state.visible = true;
+        state.content_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(550.0)));
+        self.report(name, state);
+    }
+
+    /// The system reports it still open and no longer on screen.
+    fn hidden(&mut self, name: &str) {
+        self.report(name, WindowState::default());
+    }
+
+    fn report(&mut self, name: &str, state: WindowState) {
         let (_, id) = *self
             .windows
             .iter()
             .find(|(id, _)| id == name)
             .expect("an open window");
-        let mut state = WindowState::default();
-        state.visible = true;
-        state.content_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(550.0)));
         self.core.component_event(
             id,
             EventKind::Window,
             &EventPayload::Window(Box::new(WindowEvent::State(Box::new(state)))),
         );
         self.settle();
+    }
+
+    /// Which layer draws his body, of the peek's and his own window's.
+    fn shows_him(&self) -> Option<NodeId> {
+        let mut his = self.layers.iter().filter(|(_, words)| words[32] > -1e4);
+        his.next().map(|(id, _)| *id)
+    }
+
+    /// How many puffs have a layer to draw in, showing or not.
+    fn mounted_puffs(&self) -> usize {
+        // A puff's unit is one point to a body unit; Kumo's own is many.
+        let one = |words: &&Vec<f32>| words[34].to_bits() == 1.0_f32.to_bits();
+        self.layers.values().filter(one).count()
     }
 
     /// Each puff that shows: its centre on the sheet, and its alpha.
@@ -224,11 +253,15 @@ struct Held {
 }
 
 impl Held {
+    /// With his own window up and showing him, which the sheet waits for.
     fn new(motion: Motion, displays: &[(PhysicalRect, f32)]) -> Self {
-        Self::declaring(app_capabilities(), motion, displays)
+        let mut held = Self::declaring(app_capabilities(), motion, displays);
+        held.desktop.shown("kumo", 400.0);
+        held.desktop.run(3);
+        held
     }
 
-    /// The same, in an app that may open only what `declared` grants.
+    /// Before the system has shown his window, in an app that may open only what `declared` grants.
     fn declaring(declared: Capabilities, motion: Motion, displays: &[(PhysicalRect, f32)]) -> Self {
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
@@ -273,6 +306,185 @@ impl Held {
     }
 }
 
+/// Opening either window is most of a frame's work. Mutations: open the sheet with his window; open
+/// it in the frame that first shows him there.
+#[test]
+fn the_sheet_opens_after_the_frame_that_shows_him_in_his_window() {
+    let mut held = Held::declaring(app_capabilities(), Motion::Full, &[DISPLAY]);
+    let at = held.carry(300);
+    let open = |held: &Held| ["kumo", "kumo-puffs"].map(|name| held.desktop.open(name));
+    assert_eq!(open(&held), [1, 0], "his window isn't up yet");
+    let peek = held.desktop.shows_him();
+    held.desktop.shown("kumo", 400.0);
+    let mut handed = None;
+    let mut opened = None;
+    for frame in 0..10 {
+        if handed.is_none() && held.desktop.shows_him() != peek {
+            handed = Some(frame);
+        }
+        if opened.is_none() && open(&held) == [1, 1] {
+            opened = Some(frame);
+        }
+        held.desktop.run(1);
+    }
+    assert_eq!(opened, handed.map(|frame| frame + 1), "after {handed:?}");
+    held.sheet_shown();
+    held.carry(at[0]);
+    assert_ne!(held.desktop.puffs(), []);
+}
+
+/// Mutation: let the wait for the frame after go on once his window has gone.
+#[test]
+fn a_window_gone_before_the_sheet_opens_takes_the_sheet_s_turn_with_it() {
+    let mut waiting = 0;
+    for frames in 0..6 {
+        let mut held = Held::declaring(app_capabilities(), Motion::Full, &[DISPLAY]);
+        held.carry(300);
+        let peek = held.desktop.shows_him();
+        held.desktop.shown("kumo", 400.0);
+        held.desktop.run(frames);
+        if held.desktop.open("kumo-puffs") == 1 {
+            break;
+        }
+        waiting += u32::from(held.desktop.shows_him() != peek);
+        held.desktop.hidden("kumo");
+        held.desktop.run(10);
+        assert_eq!(held.desktop.open("kumo-puffs"), 0, "gone after {frames}");
+    }
+    assert_eq!(waiting, 1, "the one frame between the two windows");
+}
+
+/// Opening the sheet, moving it into place and a puff's first draw are each a long part of a frame.
+/// Mutations: mount the three with the sheet; mount them all once it is in place; mount one in the
+/// frame that places it.
+#[test]
+fn the_puffs_come_one_a_frame_once_the_sheet_is_in_place() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.desktop.run(10);
+    assert_eq!(held.desktop.open("kumo-puffs"), 1);
+    assert_eq!(held.desktop.mounted_puffs(), 0, "not in place yet");
+    held.desktop.shown("kumo-puffs", 920.0);
+    assert_eq!(PLACED.with_borrow(Vec::len), 1);
+    let mounted = [0; 5].map(|_| {
+        let mounted = held.desktop.mounted_puffs();
+        held.desktop.run(1);
+        mounted
+    });
+    assert_eq!(mounted, [0, 1, 2, 3, 3]);
+}
+
+/// Mutation: keep a sheet that is in place once the last puff has gone.
+#[test]
+fn a_pull_that_ends_while_the_puffs_are_coming_leaves_none_behind() {
+    let body = Body {
+        floor: [700.0, 300.0],
+        width: 32.0,
+    };
+    let ends = [
+        PullInput::Up([360, 400]),
+        PullInput::Escaped,
+        PullInput::Lost,
+        PullInput::Aborted,
+        PullInput::Landed(Perched { revision: 1, body }),
+    ];
+    for end in ends {
+        for frames in 0..5 {
+            let mut held = Held::new(Motion::Full, &[DISPLAY]);
+            held.step(PullInput::Move([300, 400]), 1);
+            held.step(PullInput::Move([360, 400]), 1);
+            held.desktop.shown("kumo-puffs", 920.0);
+            held.desktop.run(frames);
+            held.step(end, 90);
+            assert_eq!(held.desktop.open("kumo-puffs"), 0, "{end:?} at {frames}");
+            assert_eq!(held.desktop.mounted_puffs(), 0, "{end:?} at {frames}");
+            assert!(!held.desktop.core.wants_frame(), "{end:?} at {frames}");
+        }
+    }
+}
+
+/// Mutation: bring the puffs in only by the first place the sheet was sent to.
+#[test]
+fn a_catch_or_another_display_does_not_stop_the_puffs_coming() {
+    let [left, right] = [0, 1440].map(|x| {
+        let origin = [x, 0];
+        let size = [1440, 900];
+        (PhysicalRect { origin, size }, 1.0)
+    });
+    for frames in 0..4 {
+        let mut held = Held::new(Motion::Full, &[left, right]);
+        held.step(PullInput::Move([300, 400]), 1);
+        held.step(PullInput::Move([360, 400]), 1);
+        held.desktop.shown("kumo-puffs", 1440.0);
+        held.desktop.run(frames);
+        held.step(PullInput::Up([360, 400]), 1);
+        held.tell
+            .try_send(|pulls, at| assert!(pulls.grab(8, Origin::Dock, [360, 400], at), "caught"))
+            .expect("pumped");
+        held.desktop.run(1);
+        held.step(PullInput::Move([1600, 400]), 6);
+        assert_eq!(held.desktop.mounted_puffs(), 3, "caught at {frames}");
+        held.carry(1600);
+        assert_ne!(held.desktop.puffs(), [], "caught at {frames}");
+    }
+}
+
+/// Mutation: start the travel at the first move after the sheet opened.
+#[test]
+fn the_first_stride_after_the_sheet_opens_earns_a_puff() {
+    let mut held = Held::declaring(app_capabilities(), Motion::Full, &[DISPLAY]);
+    // At rest in the hand by then, so nothing but the opening itself can start it.
+    held.desktop.run(60);
+    held.desktop.shown("kumo", 400.0);
+    held.desktop.run(4);
+    held.sheet_shown();
+    held.desktop.run(30);
+    assert_eq!(held.desktop.puffs(), []);
+    held.step(PullInput::Move([800, 60]), 4);
+    assert_eq!(held.desktop.puffs().len(), 1);
+}
+
+/// Taken again while the sheet is still up, he gets a new window, and shows in the peek till it is
+/// there. Mutations: earn puffs meanwhile; count the way he went meanwhile once it is.
+#[test]
+fn no_puff_is_earned_while_his_window_is_not_up() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.sheet_shown();
+    held.carry(300);
+    assert_ne!(held.desktop.puffs(), []);
+    held.step(PullInput::Aborted, 5);
+    held.tell
+        .try_send(|pulls, at| assert!(pulls.grab(8, Origin::Dock, [720, 60], at)))
+        .expect("pumped");
+    held.desktop.run(1);
+    let mut left = held.desktop.puffs().len();
+    assert!(left > 0, "what is out still fades");
+    let mut x = 300;
+    for _ in 0..32 {
+        x += 60;
+        held.step(PullInput::Move([x.min(1500), 400]), 1);
+        let now = held.desktop.puffs().len();
+        assert!(now <= left, "{now} after {left}");
+        left = now;
+    }
+    assert_eq!(left, 0);
+    assert_eq!(held.desktop.open("kumo-puffs"), 1, "kept for this pull");
+    held.desktop.shown("kumo", 400.0);
+    held.desktop.run(4);
+    assert_eq!(held.desktop.puffs(), [], "he has not moved since");
+    let [x, y] = held.carry(300);
+    assert_ne!(held.desktop.puffs(), []);
+
+    // Nor for how far he went while it was out of sight in the middle of a pull.
+    held.desktop.hidden("kumo");
+    held.step(PullInput::Move([x + 300, y]), 30);
+    assert_eq!(held.desktop.puffs(), []);
+    held.desktop.shown("kumo", 400.0);
+    for _ in 0..6 {
+        held.desktop.run(1);
+        assert_eq!(held.desktop.puffs(), [], "he has not moved since");
+    }
+}
+
 /// Mutations: leave the display's origin or scale out of a puff's place; size the sheet to his
 /// window; draw before the sheet is placed; keep it once held still with nothing to show.
 #[test]
@@ -303,6 +515,27 @@ fn puffs_follow_him_on_a_sheet_over_his_display() {
     assert_eq!(held.desktop.open("kumo-puffs"), 1, "still in the hand");
     assert!(!held.desktop.core.wants_frame(), "nothing left to step");
     assert!(PLACED.with_borrow(Vec::is_empty), "moved once");
+}
+
+/// A slow hand leaves a puff or two at a time, and he blinks meanwhile. Mutation: send the empty
+/// places each pose he takes.
+#[test]
+fn a_place_with_no_puff_in_it_is_left_alone() {
+    FACTS.set(Facts::READY);
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.sheet_shown();
+    held.desktop.wasted = 0;
+    let (mut most, mut open, mut shut) = (0, 0.0_f32, f32::MAX);
+    for x in 0..400 {
+        held.step(PullInput::Move([300 + 2 * x, 400]), 1);
+        most = most.max(held.desktop.puffs().len());
+        for words in held.desktop.layers.values() {
+            (open, shut) = (open.max(words[7]), shut.min(words[7]));
+        }
+    }
+    assert!((1..3).contains(&most), "{most} at once");
+    assert!(shut < open / 2.0, "he blinks: {shut} of {open}");
+    assert_eq!(held.desktop.wasted, 0);
 }
 
 /// Mutations: earn puffs on the way home; keep the sheet once he is let go and they are gone.
@@ -377,9 +610,15 @@ fn a_sheet_that_cannot_go_under_his_window_shows_nothing() {
     held.sheet_shown();
     let at = held.carry(300);
     assert_ne!(held.desktop.puffs(), []);
+    // Taken again before the last puff has faded, he gets a new window.
+    held.step(PullInput::Aborted, 5);
+    held.tell
+        .try_send(|pulls, at| assert!(pulls.grab(8, Origin::Dock, [720, 60], at)))
+        .expect("pumped");
+    held.desktop.run(1);
     REFUSED.set(true);
     PLACED.take();
-    held.desktop.shown("kumo", 200.0);
+    held.desktop.shown("kumo", 400.0);
     held.desktop.run(2);
     assert_eq!(
         PLACED.take().len(),
@@ -413,13 +652,22 @@ fn an_answer_for_an_earlier_move_does_not_stand_for_a_refused_one() {
 /// which leaves frames owed for good.
 #[test]
 fn a_sheet_that_cannot_open_asks_for_no_frame_once_he_is_home() {
-    let mut held = Held::declaring(Capabilities::default(), Motion::Full, &[DISPLAY]);
-    let at = held.carry(300);
-    assert_eq!(held.desktop.open("kumo-puffs"), 0, "refused");
-    held.desktop.run(2);
-    assert!(!held.desktop.core.wants_frame(), "nowhere to draw them");
-    held.step(PullInput::Up(at), 90);
-    assert!(!held.desktop.core.wants_frame(), "nothing left to step");
+    for (declared, his) in [(Capabilities::default(), 0), (app_capabilities(), 1)] {
+        let mut held = Held::declaring(declared, Motion::Full, &[DISPLAY]);
+        assert_eq!(held.desktop.open("kumo"), his);
+        if his == 1 {
+            // Refused from here on, so only the sheet is.
+            held.desktop.core.set_access(Arc::new(Access::default()));
+            held.desktop.shown("kumo", 400.0);
+            held.desktop.run(4);
+        }
+        let at = held.carry(300);
+        assert_eq!(held.desktop.open("kumo-puffs"), 0, "refused");
+        held.desktop.run(2);
+        assert!(!held.desktop.core.wants_frame(), "nowhere to draw them");
+        held.step(PullInput::Up(at), 90);
+        assert!(!held.desktop.core.wants_frame(), "nothing left to step");
+    }
 }
 
 /// Mutation: leave the sheet up as he sits, above the app he landed on.

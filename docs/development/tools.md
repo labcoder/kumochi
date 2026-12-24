@@ -190,17 +190,22 @@ duplicate and reuse checks still apply; a later change needs a new step id or no
 Only the resulting ordinary v1 record is written, not a new record type.
 
 The local route, gated by `LOCAL_CHAT`, offers compact creation as `draw`, whatever the
-model's context size, and never the full `records` tool. Only a complete compact call from
+model's context size, and never the full `records` tool. Only
+[a model that passed the drawing test](engines.md#which-local-models-draw) is offered it. Only a complete compact call from
 a finished round runs. The adapter expands
 one compact object (at most 16 KiB before and after expansion and 32 normalized items) into the
 same checked records. Labels match exactly; numbered stages become ordinary steps. A new drawing's
 stages start at 1 and an addition's at any number. Links are grouped by stage number, whatever order
 they came in; a gap, or a link with no number after a later stage, is refused. Empty lists
 are ignored. When the links contain items they win and the result says the shapes were skipped,
-unless a shape has words that no link names: that call is refused and asks for every box in `links`.
-Shapes that don't read never refuse the links. The schema asks for each shape's color and position; the color `default` is none, and the reader
-still takes a shape without either. Adding a link already in the diagram writes nothing. A text shape merges only with one identical shape label
-at the same position.
+unless a shape has words that no link names: that call is refused, and the refusal gives the links to
+add. Shapes that don't read never refuse the links. The schema asks for each shape's color and
+position; the color `default` is none, and the reader still takes a shape without either. Shapes that
+lean to one side declare a canvas, the default's length that way and just enough the other, so a lone
+mark stays on its side. Balanced ones declare none. Two marks of one kind and size on one spot hide
+one another, words aside, so they're refused until a round after the refusal; from then on the
+answer's marks are drawn as sent. Nothing is moved. Adding a link already in the diagram writes nothing. A text shape merges only with
+one identical shape label at the same position.
 
 Links with no matching box names start a new drawing. Additions are only to a diagram whose first
 step was committed by this answer. A lone new box can join its only eligible diagram. Exact box
@@ -468,7 +473,9 @@ follows the rename rules, and anything else is `Invalid`.
 `focus { task }` moves the user's typed input to a task, or back to Kumo. Kumo's runs may name any
 task; a task's run may name only Kumo, and anything else is `NotHere` (a named task's own run
 waits for OSC-116). Its write checks, in the call's transaction, that the target is a live thread,
-and is refused with `NoTask` otherwise. Once it commits, the coordinator sends
+and is refused with `NoTask` otherwise. A task kept from cloud models whole is refused the same way, so
+naming one never tells that it exists ([who a run is for](store.md#who-a-run-is-for)); Kumo's own chat
+may always be named. Once it commits, the coordinator sends
 `ControlToShell::Focus { run, thread }`.
 
 The shell applies it, as an explicit switch, only when all of these hold:

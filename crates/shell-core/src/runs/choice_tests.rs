@@ -537,15 +537,15 @@ fn a_missing_chat_without_a_delete_stays_missing_with_nothing_owed() {
     assert_eq!(runs.model_choice(), Choice::Missing);
 }
 
-/// A task's first turn for a local model ties it to that model, with the task still selected. The
+/// A task's first turn under a local default sets it to that model, with the task still selected. The
 /// brain says so once that's stored: the choice is read again, the last answer showing until then,
 /// and a read already in flight, which may have run before the write, is followed by another.
 /// Another chat's news reads nothing. Mutations: read when the turn is named; drop the news while a
 /// read is out; or forget the answer meanwhile.
 #[test]
-fn a_task_tied_to_its_local_model_has_its_choice_read_again() {
+fn a_task_set_to_the_local_default_has_its_choice_read_again() {
     let kept = found(
-        SavedChoice::Kept(ModelChoice {
+        SavedChoice::Chosen(ModelChoice {
             connection: ConnectionKind::LocalChat,
             ..picked()
         }),

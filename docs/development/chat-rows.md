@@ -133,7 +133,8 @@ window, if trimming the oldest rows leaves their anchor in place.
 Capture `Mapping` when asking the host to measure a list index; a changed row-key sequence
 or history revision invalidates it. The host also checks that the surface and viewport dimensions
 still match. `measured_anchor` accepts a current index and returns a retained event ID and
-offset; for a non-message row it snaps to the nearest stored message. If the event is
+offset; for a non-message row it snaps to the nearest stored message, and the host keeps how far
+that message was from the top ([NativeShell](shell-nsh.md)). If the event is
 evicted, there is no anchor to restore.
 
 ## Asking for a page
@@ -144,10 +145,10 @@ for one, the same for both edges. It knows nothing about how the list is drawn.
 | Part | What it is | Who changes it |
 | --- | --- | --- |
 | `Wants` | The edge the reader is heading for, or `Fitting`, or nothing | Any reader motion sets the edge, and turning round replaces it. Opening the conversation or jumping to the newest sets `Fitting`. An admitted page sets nothing. |
-| `at` | The edges in view at the host's last settled look, for the current visit and `Mapping` | The host, each time the list settles |
+| `at` | The edges in view at the host's last settled look, or the one the reader has just come near, for the current visit and `Mapping` | The host, each time the list settles or the reader nears an edge |
 | `more` | Whether each side has more to load, or `None` while a read is in flight | `Threads` |
 
-A page is asked for when the reader is heading for an edge, the look found that edge in view,
+A page is asked for when the reader is heading for an edge, the look found that edge in view or near,
 that side has more and no read is in flight. A list that fits its viewport shows both edges and
 no motion can reach either, so `Fitting` asks for one page, older first, each time the
 conversation is opened or the reader jumps to the newest.

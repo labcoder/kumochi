@@ -2372,6 +2372,47 @@ fn a_spoken_turn_from_a_new_box_promotes_it_like_a_typed_one() {
     );
 }
 
+/// The brain's word that it stored a spoken turn may come before the name of its run, on the other
+/// pipe: the task is as real as when it comes after, also one a typed turn's name moved the draft to
+/// first. Mutations: forget the word once the claim is gone; confirm only a promotion the hold made.
+#[test]
+fn a_task_stored_before_its_run_is_named_stays_when_the_brain_is_lost() {
+    for early in [true, false] {
+        let new = Custody::default().new_draft();
+        let mut c = heard_on(new);
+        if early {
+            c.stored(G, PAIR);
+        }
+        let told = c.adopted(G, PAIR, tail_in(9, T));
+        assert_eq!(told, [moved(new, SlotKey::Task(T))], "early {early}");
+        if !early {
+            c.stored(G, PAIR);
+        }
+        assert_eq!(c.lost(PAIR).0, NOTHING, "early {early}");
+
+        let mut c = Custody::default();
+        let new = c.new_draft();
+        show(&mut c, Shown::Detail(new));
+        let field = typed(boxed(&mut c, 1, new), 1);
+        let _ = send(&mut c, field, 1);
+        let _ = c.heard(named(1, 5, T));
+        let _none = c.hold(G, PAIR).expect("admitted");
+        c.opened(G, PAIR);
+        c.listens(G, PAIR, CLOUD, false);
+        c.released(G, PAIR);
+        if early {
+            c.stored(G, PAIR);
+        }
+        assert_eq!(c.adopted(G, PAIR, tail_in(9, T)), NOTHING);
+        if !early {
+            c.stored(G, PAIR);
+        }
+        let told = c.lost(PAIR).0;
+        let back = |told: &Told| matches!(told, Told::Moved { .. });
+        assert!(!told.iter().any(back), "early {early}: {told:?}");
+    }
+}
+
 #[test]
 fn a_refused_turn_refills_a_draft_whose_taker_unmounted_before_its_takeover_landed() {
     let mut c = Custody::default();

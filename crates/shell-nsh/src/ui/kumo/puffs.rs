@@ -1,6 +1,6 @@
 //! The puffs behind a pulled Kumo, on a clear sheet of their own over the display he is on, just
-//! under his window and passing every click through. The peek's mount opens it with a pull and
-//! keeps it while he is held or a puff still shows. How it works: docs/development/kumo.md, "The
+//! under his window and passing every click through. The peek's mount opens it once his window shows
+//! him and keeps it while he is held or a puff still shows. How it works: docs/development/kumo.md, "The
 //! puff trail".
 
 use std::cell::{Cell, RefCell};
@@ -16,14 +16,14 @@ use nsh_core::element::desktop::{WindowRef, current_window, open_window, window}
 use nsh_core::element::{
     Accessible, IntoElement, Memo, ParentElement, Signal, Styled, View, cleanup, computed, dark,
     effect, native, next_frame, point, px, reduce_motion, run_on_main_thread, signal, size, spawn,
-    untracked, view,
+    untracked, view, when,
 };
 use nsh_core::shader::Shader;
 use nsh_core::time::now;
 
 use super::away::Picture;
 use super::view::{LateFrame, cloud};
-use super::{BODY, Place, Words};
+use super::{BODY, NOBODY, Place, Words};
 use crate::platform::app::dock_window_attributes;
 use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::{ADOPTED, Dock as _, Os, PUFF_MARKER};
@@ -64,6 +64,9 @@ struct Behind {
     pulls: KumoPull,
     picture: Picture,
     under: Memo<bool>,
+    /// His own window has shown him for a frame, so the sheet may open and puffs be earned. Opening
+    /// either is a long frame's work, and the two together were a dropped one.
+    clear: Signal<bool>,
     shown: Shown,
     trail: Trail,
     /// The cloud he was last shown as, in the sheet's points, which covers a puff.
@@ -89,6 +92,8 @@ impl Behind {
         let seated = !held && off.is_some_and(|off| off.seat.is_some());
         let cut = seated || self.pulls.rescaled();
         let held = held && !cut;
+        // While he waits for his window what is out fades and nothing is earned.
+        let earns = self.clear.get() && held;
         if off.is_none() || seated {
             self.refused = false;
         }
@@ -101,15 +106,15 @@ impl Behind {
                 self.cross(body);
             }
             if let Some(bounds) = self.follow(body)
-                && held
-                && !self.refused
+                && earns
             {
-                self.trail.accept(now, self.body.centre, bounds);
+                self.open();
+                if self.window.is_some() {
+                    self.trail.accept(now, self.body.centre, bounds);
+                }
             }
         }
-        if held {
-            self.open();
-        } else {
+        if !earns {
             self.trail.end();
         }
         let look = if dark() { Look::Dusk } else { Look::Day };
@@ -230,10 +235,23 @@ pub(super) fn behind(
         puffs: signal(Puffs::default()),
         words: signal(picture.words.get_untracked()),
     };
+    let clear = signal(false);
+    effect(move || {
+        if under.get() {
+            // Ends at the effect's next run, so a window gone within the frame leaves nothing set.
+            spawn(async move {
+                next_frame().await;
+                clear.set(true);
+            });
+        } else {
+            clear.set(false);
+        }
+    });
     let behind = Rc::new(RefCell::new(Behind {
         pulls,
         picture,
         under,
+        clear,
         shown,
         trail: Trail::default(),
         body: Cloud {
@@ -346,7 +364,25 @@ fn content(
             }));
         }
     });
-    let puffs = [0, 1, 2].map(|i| puff(i, shown, program.cloned(), drawn));
+    // A puff's first draw takes up to a third of a frame, as opening the sheet and moving it do.
+    let mounted = signal(0);
+    effect(move || {
+        if shown.placed.with(Option::is_some) {
+            spawn(async move {
+                while mounted.get_untracked() < 3 {
+                    next_frame().await;
+                    mounted.set(mounted.get_untracked() + 1);
+                }
+            });
+        }
+    });
+    let puffs = [0, 1, 2].map(|i| {
+        let program = program.cloned();
+        when(
+            move || mounted.get() > i,
+            move || puff(i, shown, program.clone(), drawn),
+        )
+    });
     view()
         .size_full()
         .pointer_events(nsh_core::PointerEvents::None)
@@ -361,7 +397,7 @@ fn content(
         .children(puffs)
 }
 
-/// The puff `i`, mounted as long as the sheet so that its shader is ready for the first one.
+/// The puff `i`, mounted before there is one to show so that its shader is ready for the first.
 fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> View {
     let puff = computed(move || shown.puffs.with(|puffs| puffs[i]));
     let place = computed(move || {
@@ -369,7 +405,7 @@ fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> V
         let mut place = Place {
             frame: [0.0, 0.0, width, height],
             // His body far out of sight, and a puff's unit one point to a body unit.
-            k: [-1e5, 0.0, 1.0, 0.0],
+            k: [NOBODY, 0.0, 1.0, 0.0],
             ..Place::default()
         };
         if let Some(Puff { cloud, alpha }) = puff.get() {

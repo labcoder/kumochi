@@ -16,27 +16,26 @@ use nsh_base::{
 };
 use nsh_core::color::rgb;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, ElementRef, ImageSrc, Interactive, IntoElement, Memo,
-    Owner, ParentElement, Signal, Styled, cleanup, computed, dark, dynamic, effect, element_ref,
-    image, pixel_ratio, px, relative, scroll, signal, spawn, stored, timer, untracked, use_context,
-    view, watch_scroll, when,
+    AccessibilityRole, Accessible, Element, ElementRef, Image, ImageSrc, Interactive, IntoElement,
+    Memo, Owner, ParentElement, Styled, View, cleanup, computed, dark, dynamic, effect,
+    element_ref, image, pixel_ratio, px, relative, signal, spawn, stored, timer, untracked,
+    use_context, view, watch_scroll, when,
 };
 use nsh_core::geometry::{Bounds, Points};
 
-use super::super::pictures::{Form, Ink, Pictures, Place, Shown, Written};
+use super::super::pictures::{Form, Ink, Opened, Pictures, Place, Shown, Written};
 use super::super::{Conversation, List};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
-use crate::ui::control::focus_ring;
 use crate::ui::theme::{Size, length};
 
 /// The plate's room around the picture, and its border.
-const PLATE: f32 = 12.0;
-const BORDER: f32 = 1.0;
-/// The tallest a picture shows, before Larger.
+pub(in super::super) const PLATE: f32 = 12.0;
+pub(in super::super) const BORDER: f32 = 1.0;
+/// The tallest a picture shows in its message.
 const TALLEST: f32 = 560.0;
-/// How many times its usual size Larger may draw a picture.
-const LARGER: f32 = 2.0;
+/// How many times that size it may be drawn over the chat.
+pub(in super::super) const LARGER: f32 = 2.0;
 /// How long after a change a card looks at where it is, so a fast scroll past one starts nothing
 /// at each step.
 pub(in super::super) const LOOK: Duration = Duration::from_millis(150);
@@ -86,7 +85,7 @@ impl Spot {
     clippy::cast_sign_loss,
     reason = "`as` saturates, and Fit refuses an empty box and cuts a large one"
 )]
-fn fit(width: Points, ratio: f32, times: f32) -> Option<Fit> {
+pub(in super::super) fn fit(width: Points, ratio: f32, times: f32) -> Option<Fit> {
     let side = |points: f32| (points * times * ratio).floor() as u32;
     let inside = width.0 - 2.0 * (PLATE + BORDER);
     Fit::new([side(inside), side(TALLEST)], ratio)
@@ -123,35 +122,19 @@ pub(super) fn card(
     // An answer's first two are drawn, whatever becomes of them. Its rows can mount in any order.
     let nth = computed(move || Some(above.get()? + place).filter(|&n| n < MAX_BLOCKS_PER_ANSWER));
     let at = computed(move || nth.get().map(|n| (answer, n)));
-    let large = computed(move || at.get().filter(|&at| pictures.enlarged(at)));
     let (frame, width) = (element_ref(), signal(Points(0.0)));
-    let boxes = computed(move || {
-        nth.get()?;
-        let boxed = |times| fit(width.get(), pixel_ratio(), times);
-        Some([boxed(1.0)?, boxed(LARGER)?])
-    });
     let form = computed(move || {
-        let ink = match kind {
-            diagram::Kind::Svg => Ink::Own,
-            diagram::Kind::Mermaid if dark() => Ink::Dusk,
-            diagram::Kind::Mermaid => Ink::Day,
-        };
-        let [usual, larger] = boxes.get()?;
-        let fit = if large.get().is_some() { larger } else { usual };
-        Some(Form { fit, ink })
+        nth.get()?;
+        Some(Form {
+            fit: fit(width.get(), pixel_ratio(), 1.0)?,
+            ink: ink(kind),
+            expanded: false,
+        })
     });
     ask_on_screen(frame, pictures, &source, form, at);
 
     let of = source.clone();
     let shown = computed(move || nth.get().and_then(|_| pictures.shown(&of, form.get())));
-    let grows = computed(move || {
-        let natural = shown.with(|shown| shown.as_ref().map(|shown| shown.natural));
-        let sizes = boxes.get().zip(natural);
-        let grows = sizes.is_some_and(|([usual, larger], natural)| {
-            usual.fitted(natural) != larger.fitted(natural)
-        });
-        grows && !pictures.given_up(&source)
-    });
     let reads = computed(move || at.get().is_some_and(|at| pictures.reads_code(at)));
     // The code goes only once the focus has left it, so a picture landing never drops the focus.
     let (block, held) = (element_ref(), signal(false));
@@ -161,10 +144,10 @@ pub(super) fn card(
     let face = computed(move || {
         let shown = shown.get().filter(|_| !reads.get() && !held.get())?;
         let name = shown.title.clone().unwrap_or_else(|| plain.clone());
-        Some((shown, name, large.get()))
+        Some((shown, name))
     });
     effect(move || {
-        let Some((_, name, _)) = face.get() else {
+        let Some((_, name)) = face.get() else {
             return;
         };
         row.names.update(|names| drop(names.insert(place, name)));
@@ -177,6 +160,20 @@ pub(super) fn card(
     });
     let words = Rc::clone(strings);
     let (list, height, under) = (use_context::<List>(), stored(Points(0.0)), element_ref());
+    let expand = move |opener| {
+        let visit = list.and_then(|list| list.visit.get_untracked());
+        if let Some((visit, at)) = visit.zip(at.get_untracked()) {
+            pictures.open(Some(Opened {
+                visit,
+                at,
+                source: source.clone(),
+                width: width.get_untracked(),
+                opener,
+            }));
+        }
+    };
+    let press = expand.clone();
+    let press = move || press(None);
     view()
         .w_full()
         .element_ref(&frame)
@@ -191,84 +188,66 @@ pub(super) fn card(
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
-                |(shown, name, large)| plate(shown, name, large, width).into_element(),
+                |(shown, name)| plate(shown, name, press.clone()).into_element(),
             )
         }))
         .child(when(
             move || face.with(Option::is_some) || (reads.get() && shown.with(Option::is_some)),
             move || {
-                let sized = move || {
-                    let sized = grows.get() || large.get().is_some();
-                    sized && face.with(Option::is_some)
-                };
-                let pressed = move |at| {
-                    if let Some(list) = list {
-                        list.pressed(at, row.key, frame);
+                let turn = move || {
+                    if let Some(at) = at.get_untracked() {
+                        if let Some(list) = list {
+                            list.pressed(at, row.key, frame);
+                        }
+                        pictures.turn(at);
                     }
                 };
-                let buttons = buttons(&words, pictures, at, reads, large, computed(sized), pressed);
+                let can_expand = move || face.with(Option::is_some);
+                let buttons = buttons(&words, reads, turn, can_expand, expand.clone());
                 view().element_ref(&under).child(buttons)
             },
         ))
 }
 
-/// Show code, and Larger or Smaller while the picture is `sized`: it can grow, or has.
-fn buttons<P: Fn(Place) + Copy + 'static>(
+/// Show code, and Expand while it `can_expand`.
+fn buttons(
     words: &Rc<Strings>,
-    pictures: Pictures,
-    at: Memo<Option<Place>>,
     reads: Memo<bool>,
-    large: Memo<Option<Place>>,
-    sized: Memo<bool>,
-    pressed: P,
-) -> impl IntoElement + use<P> {
-    let word = {
-        let words = Rc::clone(words);
-        move |text| words.get(text)
-    };
-    let press = move |act: fn(Pictures, Place)| {
-        move || {
-            if let Some(at) = at.get_untracked() {
-                pressed(at);
-                act(pictures, at);
-            }
+    turn: impl Fn() + 'static,
+    can_expand: impl Fn() -> bool + 'static,
+    expand: impl Fn(Option<ElementRef>) + Clone + 'static,
+) -> View {
+    let (code, picture) = (
+        words.get(Text::ChatShowCode),
+        words.get(Text::ChatShowPicture),
+    );
+    let label = move || {
+        if reads.get() {
+            picture.clone()
+        } else {
+            code.clone()
         }
     };
-    let code = word.clone();
-    let code = move || {
-        code(if reads.get() {
-            Text::ChatShowPicture
-        } else {
-            Text::ChatShowCode
-        })
-    };
+    let bigger = words.get(Text::ChatExpand);
     view()
         .flex_row()
         .pt(px(4.0))
         .child(
-            compact(code, Kind::Link, || false)
+            compact(label, Kind::Link, || false)
                 .ml(px(-COMPACT_LINK_INSET))
-                .on_press(press(Pictures::turn)),
+                .on_press(turn),
         )
-        .child(when(
-            move || sized.get(),
-            move || {
-                let word = word.clone();
-                let size = move || {
-                    word(if large.get().is_some() {
-                        Text::ChatSmaller
-                    } else {
-                        Text::ChatLarger
-                    })
-                };
-                compact(size, Kind::Link, || false).on_press(press(Pictures::resize))
-            },
-        ))
+        .child(when(can_expand, move || {
+            let (button, expand) = (element_ref(), expand.clone());
+            compact(bigger.clone(), Kind::Link, || false)
+                .element_ref(&button)
+                .on_press(move || expand(Some(button)))
+        }))
 }
 
 /// Asks for the picture once `frame` is inside its conversation's list, looking when the list
 /// moves, its contents or the picture's form change, or a drawing ends.
-fn ask_on_screen(
+pub(in super::super) fn ask_on_screen(
     frame: ElementRef,
     pictures: Pictures,
     source: &Written,
@@ -309,64 +288,55 @@ fn ask_on_screen(
     watch_scroll(move || screen.list.node(), move |_| moved());
 }
 
-/// The picture on the plate its [`Ink`] is read on, which stands empty at the same size once the
-/// picture gave up its room. A `large` one is at its own size, and scrolls sideways when that is
-/// wider than the card, where Tab stops at it so the arrow keys can move it. Any other is within
-/// the card and [`TALLEST`], whatever box its pixels were drawn for. `across` is the card's width.
+/// What a diagram is drawn in under the present look.
+pub(in super::super) fn ink(kind: diagram::Kind) -> Ink {
+    match kind {
+        diagram::Kind::Svg => Ink::Own,
+        diagram::Kind::Mermaid if dark() => Ink::Dusk,
+        diagram::Kind::Mermaid => Ink::Day,
+    }
+}
+
+/// A picture `tallest` points tall at most and its size in pixels. It is empty at the same size once
+/// it gave up its room.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
     reason = "a picture's side is at most 2,048"
 )]
-fn plate(
-    shown: Shown,
-    name: String,
-    large: Option<Place>,
-    across: Signal<Points>,
-) -> impl IntoElement + use<> {
+pub(in super::super) fn drawn(shown: Shown, tallest: f32) -> (Image, [f32; 2]) {
     let [width, height] = shown.size.map(|side| side as f32);
-    let widest = if large.is_some() {
-        f32::INFINITY
-    } else {
-        TALLEST * width / height
-    };
     let empty = || ImageSrc::rgba(1, 1, vec![0; 4]);
+    let widest = tallest * width / height;
     let picture = image(shown.image.unwrap_or_else(empty))
         .w(move || px((width / pixel_ratio()).min(widest)))
         .aspect_ratio(width / height);
-    let plate = view()
+    (picture, [width, height])
+}
+
+/// The picture on the plate its [`Ink`] is read on, within the card and [`TALLEST`], whatever box
+/// its pixels were drawn for. A press on it is Expand's, which Tab and a screen reader have.
+fn plate(shown: Shown, name: String, expand: impl Fn() + 'static) -> View {
+    let ground = rgb(shown.ink.plate());
+    let (picture, _) = drawn(shown, TALLEST);
+    view()
         .self_start()
         .max_w(relative(1.0))
         .border(px(BORDER))
         .border_color(|| theme().border)
         .rounded(|| px(length(Size::RadiusCard, 10.0)))
-        .bg(rgb(shown.ink.plate()));
-    if large.is_none() {
-        let picture = picture
-            .accessible(true)
-            .role(AccessibilityRole::Image)
-            .label(name)
-            .max_w(relative(1.0));
-        return plate.overflow_hidden().p(px(PLATE)).child(picture);
-    }
-    // Worked out, not watched: a wide picture drawn again must stay a stop, or a Mac takes the
-    // focus off it.
-    let wider = move || width / pixel_ratio() > across.get().0 - 2.0 * (PLATE + BORDER) + 0.5;
-    let room = view().p(px(PLATE)).child(picture.flex_shrink(0.0));
-    // It clips itself, so the plate doesn't cut its ring off, and is the picture to a screen
-    // reader, so the name is read once.
-    plate.child(
-        scroll()
-            .horizontal()
-            .overflow_hidden()
-            .rounded(|| px(length(Size::RadiusCard, 10.0) - BORDER))
-            .accessible(true)
-            .role(AccessibilityRole::Image)
-            .label(name)
-            .focusable(wider)
-            .focus_visible(focus_ring)
-            .child(room),
-    )
+        .bg(ground)
+        .overflow_hidden()
+        .p(px(PLATE))
+        .child(
+            picture
+                .accessible(true)
+                .role(AccessibilityRole::Image)
+                .label(name)
+                .max_w(relative(1.0))
+                .focusable(false)
+                .on_press(expand),
+        )
 }
 
 /// The block as an answer without pictures shows it. The styles come down from the answer's view.

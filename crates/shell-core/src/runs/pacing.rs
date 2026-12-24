@@ -11,7 +11,7 @@ use kumochi_protocol::message::{MAX_DRAW_STEPS_PER_RUN, MAX_SEGMENTS_PER_RUN, Se
 use crate::speaker::{Frontier, SEGMENT_WORDS};
 
 /// shortcut: the three fail-open waits are guesses, tuned at the desk on the reference machine.
-const LATE: Duration = Duration::from_secs(1);
+const LATE: Duration = Duration::from_millis(500);
 const STALLED: Duration = Duration::from_secs(3);
 /// The longest segment is 30 s; a started one that ends nothing for longer is stuck.
 const STUCK: Duration = Duration::from_secs(32);

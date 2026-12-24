@@ -14,7 +14,7 @@ shell-core adapts one more file (below), and the optional updater isn't linked.
 [markdown-rs](https://crates.io/crates/markdown/1.0.0) is vendored under `vendor/markdown/`
 with its [MIT license](vendor/markdown/license). `patch.diff` records the list-item fix from
 [upstream pull request 267](https://github.com/wooorm/markdown-rs/pull/267) and the local
-Setext heading fix.
+Setext heading fix and nesting limit.
 
 ## CLDR number spell-out data
 
@@ -225,13 +225,14 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   (`csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11`), which quantizes and converts the
   weights. Paragraph 5 and Attachment A of the license restrict what anyone may use the model for,
   including giving medical advice, impersonating someone without their consent, and spreading
-  machine-made content without saying it is machine-made. Nothing offers this part yet.
+  machine-made content without saying it is machine-made. Kumochi downloads it only when the user
+  installs it.
 - **LFM3-Audio 2B** by Liquid AI (`Q4_K_M` weights and the `Q8_0` audio projector), licensed under
-  the LFM Open License v1.0, from
+  the LFM Open License v1.0 ([full text](assets/licenses/LFM-Open-License-1.0.txt)), from
   [LiquidAI/LFM3-Audio-2B-GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF). Section 5
   limits Commercial Use: it's licensed only while the user's Legal Entity stays under annual
   revenue of 10 million US dollars, and qualified non-profits are exempt for non-commercial or
-  research purposes. Nothing offers this part yet.
+  research purposes. Kumochi downloads it only when the user installs it.
 
 ## Voice native runtime (shipped beside `kumochid.exe`)
 

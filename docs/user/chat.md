@@ -79,7 +79,8 @@ written.
 When your message names a video on this computer, a card under it offers **Play video**. Give the
 file's full path and an `.mp4` name, such as `C:\Clips\bug.mp4` on Windows or
 `/Users/you/Movies/bug.mp4` on a Mac. It plays in the chat, with pause and a bar to move through
-it. Kumochi doesn't look at the file until you press Play, and Kumo gets only your words, never the
+it. **Expand** opens the video bigger over the chat, where it plays on; **Close**, Esc or a click
+beside it puts it back. Kumochi doesn't look at the file until you press Play, and Kumo gets only your words, never the
 video. A video never starts by itself, and only one plays at a time. It stops when you scroll it out
 of sight, send a message, open another chat or close the panel, and pauses when you hold to talk.
 On Windows the file counts as in use while its video is open, even paused, so you can't replace or
@@ -98,8 +99,8 @@ problem and each call with how it ended. Those notes are never spoken. If an ans
 breaks off while Kumo is working, the line opens by itself so you can see how far it got.
 
 With Talk-back on, each sentence or line of an answer appears as Kumo starts saying it. If the
-voice is late, stops or can't speak, the whole answer shows at once and the rest streams as it
-arrives.
+voice takes more than half a second to start, stops or can't speak, the whole answer so far shows at
+once and the rest streams as it arrives.
 
 The chip at the start of the box's second row shows the model of the chat you're in and how hard
 it thinks, such as **Luna · High**. Press it to pick another: type to search, pick a model (the
@@ -115,6 +116,11 @@ In NativeShell, once a task has started, its chip is that task's model and level
 changes only that task, from its next message, and **Use the default** at the top of the list
 makes it follow **Models › Chat** again. While Kumochi checks a chat's model the chip can't be
 pressed, and if a change can't be saved the chip goes back to the saved one.
+
+In Ollama 0.34.3 or later, a model that can answer without thinking first is asked to, in every chat.
+Answers start sooner, and a small model no longer uses up its whole answer on thinking before it draws
+or replies. A question that takes several steps to work out may get a weaker answer. A model that
+can't stop thinking works as before.
 
 If nothing is connected that could answer, a card above the box says **I need a model to think
 with**, and **Open Connections** takes you there; the box stays, so you can write ahead. If your
@@ -183,8 +189,9 @@ that task. Changing your words closes the question the same way as Not now. If t
 
 On Windows, Kumochi tries to draw the first two finished diagrams in each completed answer as you
 scroll to them: SVG drawings and Mermaid flowcharts. **Show code** under a picture turns it back to
-its code, and **Show picture** returns it, drawing it again if need be. **Larger** draws a wide one
-bigger; scroll sideways in it, or Tab to it and use the Left and Right keys. Pictures are drawn on
+its code, and **Show picture** returns it, drawing it again if need be. **Expand**, or a
+click on the picture, opens it bigger over the chat; scroll in it, or Tab to it and use the arrow keys.
+**Close**, Esc or a click beside it closes it. Pictures are drawn on
 this computer, and nothing in a diagram can load anything from the web. A diagram Kumochi can't draw
 safely stays code, and so do all diagrams on a Mac.
 

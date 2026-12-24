@@ -19,7 +19,7 @@ mod work;
 macro_rules! texts {
     ($($key:ident => $id:literal),* $(,)?) => {
         /// Every string the shell shows. A unit test checks each one is in the catalog.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Text {
             $($key),*
         }
@@ -203,8 +203,8 @@ texts! {
     ChatDiagram => "chat-diagram",
     ChatShowCode => "chat-show-code",
     ChatShowPicture => "chat-show-picture",
-    ChatLarger => "chat-larger",
-    ChatSmaller => "chat-smaller",
+    ChatExpand => "chat-expand",
+    ChatCollapse => "chat-collapse",
     ChatVideoPlay => "chat-video-play",
     ChatVideoPause => "chat-video-pause",
     ChatVideoPosition => "chat-video-position",
@@ -218,6 +218,8 @@ texts! {
     ChatCopyAssistant => "chat-copy-assistant",
     ChatScreenSent => "chat-screen-sent",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
+    ChatCauseChatGptUnreachable => "chat-cause-chatgpt-unreachable",
+    ChatCauseAnthropicUnreachable => "chat-cause-anthropic-unreachable",
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
     ChatCauseAnthropicRetention => "error-anthropic-retention",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
@@ -486,6 +488,7 @@ texts! {
     LocalCheck => "settings-local-check",
     LocalRemove => "settings-local-remove",
     LocalRemote => "settings-local-remote",
+    LocalUnavailable => "settings-local-unavailable",
     LocalTextOnly => "settings-local-text-only",
     LocalMore => "settings-local-more",
     LocalFits => "settings-local-fits",
@@ -578,6 +581,7 @@ texts! {
     AboutParakeet => "about-parakeet",
     AboutPhonon => "about-phonon",
     AboutSupertonic => "about-supertonic",
+    AboutLfm3Audio => "about-lfm3-audio",
     AboutOpenFailed => "about-open-failed",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
@@ -667,6 +671,14 @@ texts! {
     VoiceOtherLanguages => "voice-other-languages",
     VoiceOtherLanguagesSpoken => "voice-other-languages-spoken",
     VoiceSupertonicName => "voice-supertonic-name",
+    VoiceGraphicsCard => "voice-graphics-card",
+    VoiceGraphicsCardDoes => "voice-graphics-card-does",
+    VoiceGraphicsCardName => "voice-graphics-card-name",
+    VoiceGraphicsCardWaiting => "voice-graphics-card-waiting",
+    VoiceGraphicsCardFailed => "voice-graphics-card-failed",
+    VoiceGraphicsCardUnfit => "voice-graphics-card-unfit",
+    VoiceGraphicsCardRestart => "voice-graphics-card-restart",
+    VoiceLfm3Audio => "voice-lfm3-audio",
     VoicePlay => "voice-play",
     VoiceStopPreview => "voice-stop-preview",
     VoicePreviewFailed => "voice-preview-failed",
@@ -700,6 +712,8 @@ texts! {
     HoldUnconfirmed => "hold-unconfirmed",
     HoldFailed => "hold-failed",
     HoldNoConnection => "hold-no-connection",
+    HoldLocalNotAnswering => "error-local-not-answering",
+    HoldLocalUnavailable => "error-local-moved",
     HoldLost => "hold-lost",
     HoldLostRestored => "hold-lost-restored",
     HoldLostPictured => "hold-lost-pictured",
@@ -752,6 +766,10 @@ texts! {
     VoiceCancelSetup => "voice-cancel-setup",
     VoiceCancelHelp => "voice-cancel-help",
     VoiceCancelAccessible => "voice-cancel-accessible",
+    VoiceStarting => "voice-starting",
+    VoiceReloading => "voice-reloading",
+    VoiceCancelling => "voice-cancelling",
+    VoiceRemoving => "voice-removing",
     VoiceRequestPending => "voice-request-pending",
     AssistantName => "settings-assistant-name",
     SettingsKumoName => "settings-kumo-name",

@@ -19,7 +19,9 @@ use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::named;
 use crate::connections::local::tests::read_request;
 use crate::coordinator::{Availability, EraseKey, Input};
+use crate::drawing::{Target, Write};
 use crate::runtime::account::Event;
+use crate::runtime::local::SavedServer;
 use crate::runtime::{Brain, Ended};
 use crate::store::{Failure, RunEnd, Store};
 use crate::tap::Tap;
@@ -28,6 +30,8 @@ use crate::test_support::{self, Scratch};
 /// How long a test waits to be sure something didn't happen.
 const QUIET: std::time::Duration = std::time::Duration::from_millis(200);
 const TASK: ThreadId = ThreadId(2);
+/// The model that may draw. Every other name here may not.
+const GEMMA: &str = "gemma4:12b";
 /// A round that ends in a call to draw.
 const CALL: &str = include_str!("../../fixtures/local/synthetic-whole-tool-call.sse");
 
@@ -78,14 +82,28 @@ async fn refused_text(
 /// How the shell hears one turn typed to `thread` end, and whether it was told before that that the
 /// turn was never kept.
 async fn ended(
+    brain: Brain,
+    thread: Option<ThreadId>,
+    text: &str,
+) -> (Phase, Option<ErrorKey>, bool) {
+    Box::pin(ended_as(brain, thread, text, RunId(1))).await
+}
+
+/// [`ended`] when the turn is `run`.
+async fn ended_as(
     mut brain: Brain,
     thread: Option<ThreadId>,
     text: &str,
+    turn_run: RunId,
 ) -> (Phase, Option<ErrorKey>, bool) {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        shell.scenes().await;
+        let first = shell.control().await.expect("the scenes come first");
+        assert!(matches!(
+            first,
+            ControlToShell::Scenes { .. } | ControlToShell::ScenesV1 { .. }
+        ));
         let turn = DataToBrain::TextSubmit {
             turn: 1,
             screen: ScreenChoice::None,
@@ -94,15 +112,15 @@ async fn ended(
         };
         let turn = frame::encode(&turn, Pipe::Data).expect("encodes");
         shell.data_out.write_all(&turn).await.expect("sent");
-        assert_eq!(shell.notice().await, (RunId(1), Phase::Thinking, None));
+        assert_eq!(shell.notice().await, (turn_run, Phase::Thinking, None));
         let (run, phase, error) = loop {
             let told = shell.notice().await;
             if told.1 != Phase::Answering {
                 break told;
             }
         };
-        assert_eq!(run, RunId(1));
-        let unkept = shell.kept == [(RunId(1), false)];
+        assert_eq!(run, turn_run);
+        let unkept = shell.kept == [(turn_run, false)];
         drop(shell);
         (phase, error.map(|error| error.key()), unkept)
     };
@@ -207,29 +225,51 @@ async fn stopping_a_model_that_is_still_loading_lets_an_erase_go_ahead() {
 struct Ollama {
     /// What `/v1/models` and `/api/tags` say of its one model.
     entries: [Mutex<String>; 2],
-    /// The next turn is answered with a call, and what `/api/tags` says from then on.
-    calls: Mutex<Option<String>>,
+    /// The next turn's answer, and what `/api/tags` says from then on.
+    calls: Mutex<Option<[String; 2]>>,
+    /// Every turn that offers the drawing tool is answered with a call that draws nothing.
+    insists: Mutex<bool>,
     /// The size `/api/ps` gives the model once it's loaded.
     loaded: Mutex<u32>,
     /// Takes the next load's connection, which then goes unanswered.
     loading: Mutex<Option<oneshot::Sender<TcpStream>>>,
     asked: Mutex<Vec<String>>,
+    /// Ends the server, whose port then refuses connections.
+    serving: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
 }
 
-/// Runs an [`Ollama`] whose model `m` is `entries`. It says in `/api/ps` that `m` is loaded with
+/// What an [`Ollama`] that serves `model` says of it.
+fn entries(model: &str) -> [String; 2] {
+    [
+        format!(r#"{{"id":"{model}"}}"#),
+        format!(r#"{{"model":"{model}"}}"#),
+    ]
+}
+
+/// The id in a `/v1/models` entry.
+fn listed_id(entry: &str) -> String {
+    let entry: serde_json::Value = serde_json::from_str(entry).expect("an entry");
+    entry["id"].as_str().expect("an id").to_owned()
+}
+
+/// Runs an [`Ollama`] whose one model is `entries`. It says in `/api/ps` that the model is loaded with
 /// `loaded` tokens once an empty chat has loaded it, and answers every turn with the same text. As
-/// Ollama does, it answers 404 to `m:local` once `m` is a remote model, but still answers `m`.
+/// Ollama does, it answers 404 to the model's `:local` name once it's a remote one, but still answers
+/// its own.
 fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama> {
     const TEXT: &str = include_str!("../../fixtures/local/synthetic-llama-server-text.sse");
+    let model = listed_id(entries[0]);
     let server = Arc::new(Ollama {
         entries: entries.map(|entry| Mutex::new(entry.to_owned())),
         calls: Mutex::default(),
+        insists: Mutex::default(),
         loaded: Mutex::new(loaded),
         loading: Mutex::default(),
         asked: Mutex::default(),
+        serving: std::sync::OnceLock::new(),
     });
     let kept = Arc::clone(&server);
-    tokio::spawn(async move {
+    let serving = tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.expect("accept");
             let request = read_request(&mut stream).await;
@@ -240,7 +280,8 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 .entries
                 .each_ref()
                 .map(|entry| entry.lock().expect("kept").clone());
-            let gone = request.contains(r#""model":"m:local""#) && tagged.contains("remote_");
+            let here = format!(r#""model":"{model}:local""#);
+            let gone = request.contains(&here) && tagged.contains("remote_");
             let status = if gone { "404 Not Found" } else { "200 OK" };
             let (kind, body) = if request.starts_with("GET /v1/models ") {
                 ("application/json", format!(r#"{{"data":[{listed}]}}"#))
@@ -248,11 +289,14 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 ("application/json", format!(r#"{{"models":[{tagged}]}}"#))
             } else if request.starts_with("GET /api/ps ") {
                 let loaded = *kept.loaded.lock().expect("kept");
-                let model = format!(r#"{{"model":"m","context_length":{loaded}}}"#);
+                let model = format!(r#"{{"model":"{model}","context_length":{loaded}}}"#);
                 let models = if ready { &model } else { "" };
                 ("application/json", format!(r#"{{"models":[{models}]}}"#))
             } else if request.starts_with("GET /api/version ") {
                 ("application/json", r#"{"version":"0.40.19"}"#.to_owned())
+            } else if request.starts_with("POST /api/show ") {
+                let shown = r#"{"thinking":{"values":[false,true],"default":true}}"#;
+                ("application/json", shown.to_owned())
             } else if request.starts_with("POST /api/chat ") {
                 if let Some(loading) = kept.loading.lock().expect("kept").take() {
                     kept.asked.lock().expect("kept").push(request);
@@ -260,9 +304,12 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                     continue;
                 }
                 ("application/json", r#"{"done":true}"#.to_owned())
-            } else if let Some(after) = kept.calls.lock().expect("kept").take() {
+            } else if let Some([answer, after]) = kept.calls.lock().expect("kept").take() {
                 *kept.entries[1].lock().expect("kept") = after;
-                ("text/event-stream", CALL.to_owned())
+                ("text/event-stream", answer)
+            } else if *kept.insists.lock().expect("kept") && request.contains(r#""tools":"#) {
+                let id = format!("call_{}", kept.asked.lock().expect("kept").len());
+                ("text/event-stream", CALL.replace("call_synthetic_0", &id))
             } else {
                 ("text/event-stream", TEXT.to_owned())
             };
@@ -275,6 +322,7 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 .expect("write");
         }
     });
+    server.serving.set(serving).expect("one server");
     server
 }
 
@@ -292,6 +340,12 @@ async fn on_ollama(scratch: &Scratch, loaded: u32) -> (Brain, Arc<Ollama>) {
     on_ollama_with(scratch, loaded, [r#"{"id":"m"}"#, r#"{"model":"m"}"#]).await
 }
 
+/// [`on_ollama`] with the model that may draw.
+async fn on_gemma(scratch: &Scratch, loaded: u32) -> (Brain, Arc<Ollama>) {
+    let [listed, tagged] = &entries(GEMMA);
+    on_ollama_with(scratch, loaded, [listed, tagged]).await
+}
+
 async fn on_ollama_with(
     scratch: &Scratch,
     loaded: u32,
@@ -300,8 +354,9 @@ async fn on_ollama_with(
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();
     let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    let model = listed_id(entries[0]);
     let asked = ollama(listener, loaded, entries);
-    let mut brain = started(scratch, server, ["m", "m"], "");
+    let mut brain = started(scratch, server, [&model, &model], "");
     brain.local.endpoint = LoopbackEndpoint::switched_on;
     brain.check_saved_server(None).expect("checking");
     checked(&mut brain).await;
@@ -358,6 +413,8 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
 
 /// The fields of the compact drawing tool, the only one a local model is offered.
 const COMPACT: [&str; 3] = ["alt", "links", "shapes"];
+/// What every turn says to an Ollama whose model can answer without thinking first.
+const UNTHINKING: &str = r#""reasoning_effort":"none""#;
 
 fn names(fields: &[&str]) -> BTreeSet<String> {
     fields.iter().map(|&field| field.to_owned()).collect()
@@ -390,7 +447,7 @@ fn drawing(turn: &str) -> (Option<u64>, BTreeSet<String>, bool) {
 async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
     for (loaded, length, answer) in [(32_768, 30_000, 4_096), (4_096, 1_000, 1_024)] {
         let scratch = Scratch::new(&format!("local-turn-sized-{loaded}"));
-        let (mut brain, asked) = on_ollama(&scratch, loaded).await;
+        let (mut brain, asked) = on_gemma(&scratch, loaded).await;
         answered(&mut brain, &scratch, 1, &"x".repeat(length)).await;
         answered(&mut brain, &scratch, 2, "second").await;
         let order = asked.asked.lock().expect("kept").clone();
@@ -402,7 +459,7 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
         let load: serde_json::Value = serde_json::from_str(load).expect("json");
         assert_eq!(
             load,
-            serde_json::json!({ "model": "m:local", "messages": [] })
+            serde_json::json!({ "model": "gemma4:12b:local", "messages": [] })
         );
         let order = order.iter().map(|request| request.lines().next());
         assert_eq!(
@@ -414,14 +471,17 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
                 "GET /api/ps HTTP/1.1",
                 "POST /api/chat HTTP/1.1",
                 "GET /api/ps HTTP/1.1",
+                "POST /api/show HTTP/1.1",
                 "POST /v1/chat/completions HTTP/1.1",
                 "GET /api/tags HTTP/1.1",
                 "GET /api/ps HTTP/1.1",
+                "POST /api/show HTTP/1.1",
                 "POST /v1/chat/completions HTTP/1.1",
             ]
         );
         for turn in turns(&asked) {
-            assert!(turn.contains(r#""model":"m:local""#), "{turn}");
+            assert!(turn.contains(r#""model":"gemma4:12b:local""#), "{turn}");
+            assert!(turn.contains(UNTHINKING), "{turn}");
             assert_eq!(drawing(&turn), (Some(answer), names(&COMPACT), false));
         }
         brain.close().await;
@@ -448,7 +508,8 @@ async fn a_turn_whose_model_is_still_loading_is_said_to_be_slow() {
         let turn = frame::encode(&turn, Pipe::Data).expect("encodes");
         shell.data_out.write_all(&turn).await.expect("sent");
         assert_eq!(shell.notice().await, (RunId(1), Phase::Thinking, None));
-        let load = loading.await.expect("the server is loading");
+        let load = timeout(PATIENCE, loading).await;
+        let load = load.expect("in time").expect("the server is loading");
         tokio::time::pause();
         let from = tokio::time::Instant::now();
         let slow = ControlToShell::LocalSlow { run: RunId(1) };
@@ -534,7 +595,11 @@ async fn a_listed_size_is_the_one_a_turn_is_fitted_to() {
     answered(&mut brain, &scratch, 1, "words").await;
     let asked = server.asked.lock().expect("kept").clone();
     let posts = asked.iter().filter(|request| request.starts_with("POST "));
-    assert_eq!(posts.count(), 1, "only the turn");
+    assert_eq!(
+        posts.count(),
+        2,
+        "only the question on thinking and the turn"
+    );
     let turn = turns(&server).pop().expect("a turn");
     assert!(turn.contains(r#""max_tokens":2048"#), "{turn}");
     brain.close().await;
@@ -546,7 +611,7 @@ async fn a_listed_size_is_the_one_a_turn_is_fitted_to() {
 #[tokio::test]
 async fn a_server_that_reports_its_size_once_loaded_may_answer_at_length_from_then_on() {
     let scratch = Scratch::new("local-turn-sized");
-    let (mut brain, asked) = on_ollama(&scratch, 0).await;
+    let (mut brain, asked) = on_gemma(&scratch, 0).await;
     answered(&mut brain, &scratch, 1, "first").await;
     *asked.loaded.lock().expect("kept") = 32_768;
     answered(&mut brain, &scratch, 2, "second").await;
@@ -561,9 +626,11 @@ async fn a_server_that_reports_its_size_once_loaded_may_answer_at_length_from_th
             "GET /api/ps HTTP/1.1",
             "POST /api/chat HTTP/1.1",
             "GET /api/ps HTTP/1.1",
+            "POST /api/show HTTP/1.1",
             "POST /v1/chat/completions HTTP/1.1",
             "GET /api/tags HTTP/1.1",
             "GET /api/ps HTTP/1.1",
+            "POST /api/show HTTP/1.1",
             "POST /v1/chat/completions HTTP/1.1",
         ]
     );
@@ -582,7 +649,7 @@ async fn a_server_that_reports_its_size_once_loaded_may_answer_at_length_from_th
 #[tokio::test]
 async fn older_turns_that_no_longer_fit_are_left_out_and_said_once() {
     let scratch = Scratch::new("local-turn-older");
-    let (mut brain, asked) = on_ollama(&scratch, 4_096).await;
+    let (mut brain, asked) = on_gemma(&scratch, 4_096).await;
     let noted = || {
         count(
             &scratch,
@@ -606,6 +673,36 @@ async fn older_turns_that_no_longer_fit_are_left_out_and_said_once() {
     brain.close().await;
 }
 
+/// What the store kept of why its only run ended.
+fn saved_reason(scratch: &Scratch) -> String {
+    let store = Store::open(&scratch.db()).expect("reopen");
+    let reason = store
+        .conn_for_tests()
+        .query_row("SELECT reason FROM runs", [], |row| row.get(0));
+    reason.expect("one run")
+}
+
+/// A message to a server that has stopped since it was checked is kept, and saved as never sent for
+/// that reason, so the chat can say to start the server. Mutation: save it as any other failure.
+#[tokio::test]
+async fn a_message_to_a_server_that_has_stopped_keeps_why() {
+    let scratch = Scratch::new("local-turn-stopped");
+    let (brain, server) = on_ollama(&scratch, 4_096).await;
+    let serving = server.serving.get().expect("serving");
+    serving.abort();
+    while !serving.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        Box::pin(refused(brain, Some(TASK))).await,
+        (Some(ErrorKey::LocalNotAnswering), false)
+    );
+    assert_eq!(
+        saved_reason(&scratch),
+        "connection/local_not_answering/not_sent"
+    );
+}
+
 /// A message too long for the model's context on its own is refused as that, and never sent.
 #[tokio::test]
 async fn a_message_longer_than_the_context_is_refused_unsent() {
@@ -615,6 +712,7 @@ async fn a_message_longer_than_the_context_is_refused_unsent() {
         Box::pin(refused_text(brain, Some(TASK), &"x".repeat(9_216))).await,
         (Some(ErrorKey::LocalTooLong), false)
     );
+    assert_eq!(saved_reason(&scratch), "connection/local_too_long/not_sent");
     assert_eq!(turns(&asked), Vec::<String>::new());
 }
 
@@ -652,7 +750,11 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
             .filter(|request| request.starts_with("POST "))
             .count()
     };
-    assert_eq!(posts(), 2, "the load and the turn");
+    assert_eq!(
+        posts(),
+        3,
+        "the load, the question on thinking and the turn"
+    );
     *server.entries[1].lock().expect("kept") = r#"{"model":"m","remote_model":"big"}"#.to_owned();
     brain.offline(Input::Turn {
         turn: 2,
@@ -667,7 +769,7 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
     })
     .await
     .expect("the second turn fails");
-    assert_eq!(posts(), 2, "nothing of the second is sent");
+    assert_eq!(posts(), 3, "nothing of the second is sent");
     brain.close().await;
 }
 
@@ -676,9 +778,9 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
 /// the name Ollama would pass on. A model that stays local gets its second round and answers.
 #[tokio::test]
 async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
-    const REMOTE: &str = r#"{"model":"m","remote_host":"https://ollama.com:443"}"#;
+    const REMOTE: &str = r#"{"model":"gemma4:12b","remote_host":"https://ollama.com:443"}"#;
     for (name, after, expected) in [
-        ("local", r#"{"model":"m"}"#, (Phase::Done, None)),
+        ("local", r#"{"model":"gemma4:12b"}"#, (Phase::Done, None)),
         (
             "remote",
             REMOTE,
@@ -686,20 +788,131 @@ async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
         ),
     ] {
         let scratch = Scratch::new(&format!("local-turn-rounds-{name}"));
-        let (mut brain, server) = on_ollama(&scratch, 32_768).await;
+        let (mut brain, server) = on_gemma(&scratch, 32_768).await;
         // The test brain's own stand-in would draw the call without an answer to follow up on.
         brain.fixture = None;
-        *server.calls.lock().expect("kept") = Some(after.to_owned());
+        *server.calls.lock().expect("kept") = Some([CALL, after].map(str::to_owned));
         let (phase, told, _) = Box::pin(ended(brain, Some(TASK), "draw")).await;
         assert_eq!((phase, told), expected, "{name}");
         let asked = server.asked.lock().expect("kept").clone();
         let posts = asked.iter().filter(|request| request.starts_with("POST "));
         let posts: Vec<_> = posts.collect();
-        assert_eq!(posts.len(), 3, "the load and two rounds");
+        assert_eq!(
+            posts.len(),
+            4,
+            "the load, the question on thinking and two rounds"
+        );
         for post in posts {
-            assert!(post.contains(r#""model":"m:local""#), "{post}");
+            assert!(post.contains(r#""model":"gemma4:12b:local""#), "{post}");
         }
     }
+}
+
+/// Only a model that passed the drawing test, by its exact name, is offered the tool. Any other is told
+/// it can't draw, and a call it makes up draws nothing. A drawing the chat already had stays either way.
+/// Mutations: offer it to every model; match the suggested names.
+#[tokio::test]
+async fn only_a_model_that_passed_may_draw_and_an_earlier_drawing_stays() {
+    const DRAWN: &str = r#"{\"alt\":\"Map\",\"links\":[{\"from\":\"Park\",\"to\":\"Zoo\"}]}"#;
+    for (at, (model, draws)) in [
+        (GEMMA, true),
+        ("ministral-3:3b", false),
+        ("gemma4:12b-it-q4_K_M", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let scratch = Scratch::new(&format!("local-turn-may-draw-{at}"));
+        std::fs::create_dir_all(scratch.dir()).expect("folder");
+        let (main, earlier) = {
+            let mut store = Store::open(&scratch.db()).expect("store");
+            store.recover().expect("recover");
+            let main = store.main_thread().expect("main");
+            store
+                .begin_turn(main, None, RunId(1), "a cloud turn")
+                .expect("turn");
+            let header = serde_json::json!({
+                "begin": {"v": 1, "scene": "earlier", "surface": "overlay", "alt": "Box"},
+                "layout_version": 2,
+            });
+            let drawn = store.drawing_write(&Write::Step {
+                thread: main,
+                run: RunId(1),
+                clear: Vec::new(),
+                target: Target::New(serde_json::from_value(header).expect("header")),
+                revision: 1,
+                layout_version: 2,
+                step: super::drawings::stored_step("a", "a"),
+                protected: false,
+            });
+            drawn.expect("a drawing");
+            let end = store.end_run(main, RunId(1), &[], RunEnd::Done);
+            end.expect("ended");
+            (main, store.drawing_scenes().expect("recovers").scenes)
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+        let [listed, tagged] = &entries(model);
+        let asked = ollama(listener, 32_768, [listed, tagged]);
+        let call = CALL.replace(r#"{\"shapes\":[]}"#, DRAWN);
+        assert_ne!(call, CALL);
+        *asked.calls.lock().expect("kept") = Some([call, tagged.clone()]);
+        let default = format!(
+            "[default_model]\nconnection = \"LocalChat\"\nmodel = \"{}\"\neffort = \"Low\"\n",
+            named(server, &id(model)).slug.as_str()
+        );
+        let mut brain = started(&scratch, server, [model, model], &default);
+        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        brain.check_saved_server(None).expect("checking");
+        checked(&mut brain).await;
+        brain.fixture = None;
+        let told = Box::pin(ended_as(brain, Some(main), "draw a map", RunId(2))).await;
+        assert_eq!(told, (Phase::Done, None, false), "{model}");
+        for turn in turns(&asked) {
+            let told = turn.contains("You can't draw for the user in this conversation");
+            let offered = turn.contains(r#""tools":"#);
+            assert_eq!((offered, told), (draws, !draws), "{model}");
+        }
+        let mut store = Store::open(&scratch.db()).expect("reopen");
+        store.recover().expect("recover");
+        let mut kept = store.drawing_scenes().expect("recovers").scenes;
+        kept.retain(|kept| kept.scene == earlier[0].scene);
+        assert_eq!(kept, earlier, "{model}");
+        let begun = "SELECT count(*) FROM events WHERE kind = 'scene_begin'";
+        assert_eq!(count(&scratch, begun), 1 + i64::from(draws), "{model}");
+    }
+}
+
+/// A model that only sends drawings that are refused gets three retries, then no tool, so it answers
+/// in words. Its next answer may draw again. None of its rounds may think, whatever came before.
+#[tokio::test]
+async fn a_model_whose_drawings_are_refused_answers_in_words_after_three_retries() {
+    let scratch = Scratch::new("local-turn-refused-draws");
+    let (mut brain, server) = on_gemma(&scratch, 32_768).await;
+    brain.fixture = None;
+    *server.insists.lock().expect("kept") = true;
+    for (turn, sent) in [(1, 5), (2, 10)] {
+        answered(&mut brain, &scratch, turn, "draw").await;
+        let turns = turns(&server);
+        let offers: Vec<_> = turns
+            .iter()
+            .map(|turn| {
+                (
+                    turn.contains(r#""tools":"#),
+                    turn.contains("You can't draw any more in this answer"),
+                )
+            })
+            .collect();
+        assert_eq!(offers.len(), sent);
+        assert!(turns.iter().all(|turn| turn.contains(UNTHINKING)));
+        let [tries @ .., last] = &offers[sent - 5..] else {
+            unreachable!()
+        };
+        assert_eq!(tries, [(true, false); 4]);
+        assert_eq!(*last, (false, true));
+    }
+    brain.close().await;
 }
 
 /// A turn waiting to hear its server's context size has one question out, which ends with the turn or
@@ -792,9 +1005,9 @@ async fn a_second_round_that_no_longer_fits_ends_the_turn_and_keeps_its_text() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();
     let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
-    let mut brain = started(&scratch, server, ["m", "m"], "");
+    let mut brain = started(&scratch, server, [GEMMA, GEMMA], "");
     brain
-        .set_local_server(Some((server, id("m"))))
+        .set_local_server(Some((server, id(GEMMA))))
         .expect("serving");
     // The test brain's own stand-in would draw the call without an answer to follow up on.
     brain.fixture = None;
@@ -843,8 +1056,8 @@ fn kept_nothing(scratch: &Scratch) {
     assert_eq!(rows, (0, 0, 0));
 }
 
-/// A saved server that wasn't running as the brain started is told as one to start, not as a build
-/// that can't answer.
+/// A saved server that isn't running as the brain starts is told as one to start, not as a build that
+/// can't answer, and the message is kept with that reason, as for a server that stops later.
 #[tokio::test]
 async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() {
     let scratch = Scratch::new("local-turn-down");
@@ -852,23 +1065,154 @@ async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() 
     let mut brain = started(&scratch, server, ["m", "m"], "");
     brain.local.endpoint = LoopbackEndpoint::switched_on;
     brain.check_saved_server(None).expect("checking");
+    checked(&mut brain).await;
+    assert_eq!(
+        Box::pin(refused(brain, Some(TASK))).await,
+        (Some(ErrorKey::LocalNotAnswering), false)
+    );
+    assert_eq!(
+        saved_reason(&scratch),
+        "connection/local_not_answering/not_sent"
+    );
+}
+
+/// Runs `brain` until `count` runs have ended as `state`.
+async fn ends(brain: &mut Brain, scratch: &Scratch, state: &str, runs: i64) {
+    let ended = format!("SELECT count(*) FROM runs WHERE state = '{state}'");
     timeout(PATIENCE, async {
-        loop {
-            let event = brain.account.next().await;
-            let checked = matches!(event, Event::LocalChecked { .. });
-            brain.account_input(event, None).expect("handled");
-            if checked {
-                return;
-            }
+        while count(scratch, &ended) < runs {
+            let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
+            settling.await.expect_err("idle never ends");
         }
     })
     .await
-    .expect("the check answered");
-    assert_eq!(
-        Box::pin(refused(brain, Some(TASK))).await,
-        (Some(ErrorKey::LocalNotAnswering), true)
-    );
-    kept_nothing(&scratch);
+    .unwrap_or_else(|_| panic!("{runs} {state}"));
+}
+
+/// Runs `brain` until its turn asks its server.
+async fn waits(brain: &mut Brain) {
+    timeout(PATIENCE, async {
+        while brain.round.is_none() {
+            let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
+            settling.await.expect_err("idle never ends");
+        }
+    })
+    .await
+    .expect("the turn waits");
+}
+
+/// A server started after the brain found it down answers the next message, and the one it never got
+/// once that is tried again. A message that comes while the first check is still out waits for it.
+/// Mutations: refuse a turn whose server isn't ready; ask it without checking it; check it twice.
+#[tokio::test]
+async fn a_server_started_after_the_brain_answers_the_next_message() {
+    for (name, down, tried, checks) in [
+        ("tried-again", true, true, 3),
+        ("next", true, false, 2),
+        ("checking", false, false, 1),
+    ] {
+        let scratch = Scratch::new(&format!("local-turn-later-{name}"));
+        let (held, server) = crate::connections::local::tests::unheard();
+        let mut brain = started(&scratch, server, ["m", "m"], "");
+        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        let turn = || Input::Turn {
+            turn: 1,
+            thread: Some(TASK),
+            text: "are you there".into(),
+        };
+        if down {
+            brain.check_saved_server(None).expect("checking");
+            checked(&mut brain).await;
+        }
+        if tried {
+            brain.offline(turn());
+            ends(&mut brain, &scratch, "failed", 1).await;
+        }
+        let listener = held.listen(16).expect("started");
+        if !down {
+            brain.check_saved_server(None).expect("checking");
+        }
+        let input = if tried {
+            let store = Store::open(&scratch.db()).expect("reopen");
+            let (rows, _) = store.pages().events_page(TASK, None, 9).expect("page");
+            let user = rows.iter().find(|row| row.run == Some(RunId(1)));
+            Input::Repeat {
+                turn: 2,
+                thread: TASK,
+                event: user.expect("the message is kept").id,
+                how: RepeatHow::TryAgain,
+                working: None,
+                sent_on: None,
+            }
+        } else {
+            turn()
+        };
+        brain.offline(input);
+        if !down {
+            waits(&mut brain).await;
+        }
+        let asked = ollama(listener, 4_096, [r#"{"id":"m"}"#, r#"{"model":"m"}"#]);
+        ends(&mut brain, &scratch, "done", 1).await;
+        let sent = turns(&asked);
+        assert_eq!(sent.len(), 1, "{name}");
+        assert!(sent[0].contains("are you there"), "{name}");
+        assert_eq!(brain.local.checks(), checks, "{name}");
+        brain.close().await;
+    }
+}
+
+/// A turn that waits for its server's check ends as moved once that server is removed or replaced, and
+/// never waits for the other one's answer. Mutations: leave it waiting; drop it only on a removal.
+#[tokio::test]
+async fn a_turn_waiting_for_a_check_ends_with_its_server() {
+    for replaced in [false, true] {
+        let scratch = Scratch::new(&format!("local-turn-check-ended-{replaced}"));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+        let mut brain = started(&scratch, server, ["m", "m"], "");
+        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        brain.check_saved_server(None).expect("checking");
+        brain.offline(Input::Turn {
+            turn: 1,
+            thread: Some(TASK),
+            text: "words".into(),
+        });
+        waits(&mut brain).await;
+        let other = replaced.then(|| SavedServer {
+            endpoint: server,
+            model: id("other"),
+            pictures: false,
+        });
+        brain.check_local_server(other, None).expect("changed");
+        ends(&mut brain, &scratch, "failed", 1).await;
+        assert_eq!(saved_reason(&scratch), "connection/local_moved/not_sent");
+        let now = brain.coordinator.availability_of(ConnectionKind::LocalChat);
+        assert_eq!(*now == Availability::Finding, replaced, "{now:?}");
+        brain.close().await;
+    }
+}
+
+/// A message to a cloud model neither waits for a server that is down nor asks it anything.
+/// Mutation: check the saved server for any turn.
+#[tokio::test]
+async fn a_cloud_turn_asks_nothing_of_a_server_that_is_down() {
+    let scratch = Scratch::new("local-turn-cloud");
+    let (_held, server) = crate::connections::local::tests::unheard();
+    let cloud = "[default_model]\nconnection = \"ChatGpt\"\nmodel = \"cloud\"\neffort = \"Low\"\n";
+    let mut brain = started(&scratch, server, ["m", "m"], cloud);
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.check_saved_server(None).expect("checking");
+    checked(&mut brain).await;
+    let checks = brain.local.checks();
+    let turn = Input::Turn {
+        turn: 1,
+        thread: None,
+        text: "words".into(),
+    };
+    taken(&mut brain, &scratch, turn).await;
+    assert_eq!(brain.local.checks(), checks);
+    brain.close().await;
 }
 
 /// A task set to one model and never used, then a restart with another behind the same address,

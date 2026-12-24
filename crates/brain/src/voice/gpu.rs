@@ -1,8 +1,8 @@
-use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kumochi_protocol::local_tier::Memory;
 use kumochi_protocol::message::SpokenLanguage;
 use tokio::sync::watch;
 
@@ -10,7 +10,7 @@ use super::LoadEvent;
 pub(crate) use super::resident::Card;
 use super::resident::{Owner, Worker};
 use crate::platform::Job;
-use crate::supervise::Generation;
+use crate::supervise::{Ending, Generation, SpawnFailure};
 use crate::voice_gpu::{
     GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech, Spoken, memory,
 };
@@ -27,10 +27,15 @@ const GIVE_WAY_AFTER: Duration = Duration::from_secs(10);
 pub(crate) type Gpu = Owner<GpuVoiceHandle>;
 pub(crate) type Resident = super::resident::Resident<GpuVoiceHandle>;
 
+/// Whether a computer with `memory` has a card big enough for the voice.
+pub(crate) fn fits(memory: Memory) -> bool {
+    matches!(memory, Memory::Graphics(bytes) if memory::admits(bytes))
+}
+
 impl Worker for GpuVoiceHandle {
     const NAME: &'static str = "gpu";
 
-    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> io::Result<Self> {
+    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> Result<Self, SpawnFailure> {
         GpuVoiceSupervisor::start_owned(exe, jobs, limit)
     }
 
@@ -46,6 +51,10 @@ impl Worker for GpuVoiceHandle {
 
     fn ended(&self) -> watch::Receiver<Option<Generation>> {
         self.ended()
+    }
+
+    fn ending(&self) -> Ending {
+        self.ending()
     }
 }
 

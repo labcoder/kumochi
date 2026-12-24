@@ -674,6 +674,10 @@ Settings is drawn as Paper lays it out, from five more:
   `settings_view::preview` draws the pictures: Dusk's and Day's skies stay the same in either
   look, and the backdrops show this look's `glass-thin`, `glass` and `background`. The skies, the blur behind
   and Solid's stripes are `preview-*` tokens. The picture dims while the choice can't be made.
+  `ui::radio::row` is a choice on a line of its own, with notes that can change under it. The system
+  takes the focus from a disabled control, so one that is disabled while it has the focus only dims,
+  takes no press and adds "unavailable" to its name until the focus leaves. It is scrolled to when it
+  changes place in its list while it has the focus.
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
@@ -765,7 +769,8 @@ a dropdown row under General; it saves with the appearance and shows Saving… a
 notes. The name and help fields say Unsaved or Saved under their label at rest. Once an edit made
 there is saved, a check and the text's own color mark that Saved, in the same line, until the next
 edit or until General is left (`general::saved_line`). It follows the brain's yes to that edit
-(`FieldState::saves`), so a refused save never gets it, whatever text comes back. A voice model's row is one line, what it does, its
+(`FieldState::saves`), so a refused save never gets it, whatever text comes back. Shortcut says
+what it's waiting for or found under its buttons, so none of them moves when pressed. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -924,11 +929,19 @@ tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise, in 
 names (Control + Command on a Mac; see the composer below). It shows the live
 chord, a saved custom one or the default (`Binding::named`), and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
-is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
-model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
+is the glance row: the voice word, with a `primary` dot while voice is on, then the default model by
+the name Chat's button gives it (`Settings::default_model_name`), each its own reader stop; a long
+model name truncates. Until a catalog lists the model the row leaves it out, since a local model's slug
+is a tag of ours and not a name. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
+
+A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
+lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
+at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
+**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. A screen
+reader gets the whole of it either way.
 
 The root owns three values:
 
@@ -1084,10 +1097,10 @@ that relaunched it counts no crash and clears no drawing for 71
 ([runs](runs.md#shell-crash-containment)). A link that can't start logs on a thread of its own
 too (`note_failure`), dropping the line if the OS refuses one.
 
-The pump (`shell.rs`) is one task that takes the link's events in order, in batches
-(`link::batch`), and hands each to a plain reducer, `Shell`, which holds the open `Session` and a
-`presenter::Refuser` ([scene.md](scene.md)). It knows no NativeShell type, so it's tested without
-the framework. What it does with each event:
+The pump (`shell/pump.rs`) is one task that takes the link's events in order, in batches
+(`link::batch`), and hands each to a plain reducer, `Shell` (`shell.rs`), which holds the open
+`Session` and a `presenter::Refuser` ([scene.md](scene.md)). It knows no NativeShell type, so it's
+tested without the framework. What it does with each event:
 
 - **`Connected`** keeps the session and tells the refuser. An open one disarms the start limit.
 - **Any other state** drops the session and tells the refuser, and nothing is credited until the
@@ -1660,6 +1673,9 @@ opens still mounts then. Mounted inside the motion, Kumo on its first frame and 
 before the first frame. That frame is drawn about 30 ms after the pointer instead of 11 and shows
 the card where the second frame used to, and the opening settles when it did.
 
+Words that change as the peek is asked to close reach the card before it moves, so they say so
+(`PeekCopy::closing`). The card keeps the ones it had until it is asked to open again.
+
 Mounting isn't showing. The first line mounts only for a peek, never for a panel asked for from
 the bar, and an ask withdrawn before its first frame takes the mount back. The line is drawn, and
 exposed to a screen reader, only once the words show and the card's clip has passed its centre,
@@ -2064,7 +2080,11 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an Anthropic key
 refused or out of credit) or Pick another model (a model that needs data retention the key has
 off). The first two open Settings › Connections through the header's navigation; the last opens the
-box's own picker, as the plan card's does, in Kumo's chat and in a task.
+box's own picker, as the plan card's does, in Kumo's chat and in a task. What's wrong with the model
+on this computer is said in its error's own words with no move, such as "The model server on this
+computer isn't answering. Start it, then try again.", since Try again is on the line above.
+A provider that couldn't be reached is named with no move either ("I couldn't reach ChatGPT."), under
+Not sent and Try again.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
 add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
@@ -2178,10 +2198,11 @@ live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its fi
 it paced, and from then `Shown::part` shows text up to the end of the furthest segment playback
 has started or finished. The first time speech doesn't lead, the run opens for good and shows
 everything received: no more segments, `RunEnd`, any stop of its speech (Esc, a hold, the
-brain's revoke, a stopped worker), silent playback, a bad hint, 1 s of idle voice with a
+brain's revoke, a stopped worker), silent playback, a bad hint, 0.5 s of idle voice with a
 segment waiting, 3 s of idle voice with text hidden, or 32 s with a segment started and nothing
-finishing. The output owner's changes wake the pump with a `Tick`; every settle reads the
-session's frontier and the run's one deadline, and asks to be woken at it. A run with no
+finishing. The 0.5 s is a guess: people read faster than a slow voice starts. Phonon losing its
+pacing on a slower computer, or people saying the text runs ahead of the voice, means raising it.
+The output owner's changes wake the pump with a `Tick`; every settle reads the session's frontier and the run's one deadline, and asks to be woken at it. A run with no
 `ReplySpeech` streams as before. The regular Windows and macOS NativeShell builds pace queued
 spoken replies when Talk back and playback are available; they do not need step-by-step drawing
 narration. While speech paces a reply, the live row starts with just its speaker's name instead
@@ -2233,7 +2254,11 @@ A native reader movement names the committed visit, viewport and row mapping. Ch
 wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
 off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
-the last measured message or end across host changes until it can be measured. While following,
+the last measured message or end across host changes until it can be measured. A place in a
+row that isn't a message is kept in `known_end`, also while the list has no height. A day's or
+loading line is kept by the first other row under it. Any other row, such as an opened activity row,
+is kept by itself, since its height changes when it opens or rewraps. When an older page adds work
+to the top of that activity row, either place moves to the row under it. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps. Latest has a slot of its own below the list that keeps its height while Latest
@@ -2324,8 +2349,11 @@ leaves a row alone doesn't rebuild its text view.
 The workspace uses the vendored `markdown` 1.0.0 reader for NativeShell, GPUI Kit and brain
 task snippets. Its `patch.diff` keeps adjacent list items separate after an unclosed fence,
 and uses the moved opening event when a stray Setext underline becomes part of another heading.
-Both fixes keep the parsed text instead of dropping it or changing the saved answer. Remove the
-pin when a release contains both fixes and the answer regressions pass against it.
+Both fixes keep the parsed text instead of dropping it or changing the saved answer. It also opens
+at most 32 quotes and list items in one another and reads the marks past them as text: Chat draws no
+deeper, and the reader's time grows with the square of the depth. A footnote it doesn't open is text
+too, not a link definition, which would hide its words. Remove the pin when a release contains both
+fixes and a nesting limit, and the answer regressions pass against it.
 
 ```mermaid
 flowchart LR
@@ -2407,12 +2435,27 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
-- **Larger** shows beside Show code under a picture a larger box would draw larger, going by the size
-  the SVG gives itself. It draws that one diagram in a box twice as wide and tall, still never over
-  the SVG's own size, and becomes Smaller. A picture wider than the card then scrolls sideways in its
-  plate, and Tab stops at it so the Left and Right keys can move it. Until the larger one lands the
-  usual one stays. If it can't be drawn the diagram goes back to its usual size and stays a picture,
-  and nothing else is given up on. The choice lasts as long as the conversation.
+- **Expand** shows beside Show code under every picture, and a press on the picture does the same. It
+  opens the picture over the dimmed chat (`chat_view/lightbox.rs`), in the panel or window it was
+  pressed in. The host disables its own content meanwhile and hides it from screen readers
+  (`Conversation::covered`), so Tab and a screen reader stay in the picture. The picture is drawn
+  once more, in a box twice as wide and tall as the message's and still never over the SVG's own size.
+  Where it is larger than the room it scrolls both ways, and Tab stops at each way it scrolls. Until
+  that one lands, or if it can't be drawn, the view shows the message's picture, and nothing else is
+  given up on. The message keeps its own picture, so the chat doesn't move.
+- **It closes** on Close, Esc or a press beside the picture, and with the visit it was opened in, which
+  ends as the panel hides or a message is sent. `Chat::expanded` tells the pump one is open:
+  Esc's press closes it before it stops Kumo or clears a drawing, though after a pending hold.
+  Once its visit has ended or a message was sent, Esc passes it by, though the view may still show it.
+- **One at a time.** A visit has room for one picture or one expanded video. Two fingers can press two
+  Expand buttons before either shows, so the press itself takes the room (`Pictures::open`,
+  `Pictures::video_opens`) and the second does nothing.
+- **The focus goes back** to Expand, or to the message box after a press on the picture
+  (`List::hand_back`). The system scrolls the chat to what takes the focus, so where the whole of
+  Expand isn't in view, as when the chat moved on under the picture, the message box takes it and the
+  chat stays where it is. It isn't a dialog, since the system gives a dialog's focus back whatever is
+  in view. The system still scrolls Expand 16 points clear of the list's edge, so the chat can move
+  that far when the mouse pressed it nearer.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title
@@ -2452,8 +2495,8 @@ flowchart LR
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
-- **A pressed button stays in view.** Show code, Larger and their opposites change the card's height,
-  Larger only once its picture lands. The list then scrolls just far enough to show the button and
+- **A pressed button stays in view.** Show code and Show picture change the card's height.
+  The list then scrolls just far enough to show the button and
   its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
   when they already show, after another press, when the reader or the rows have moved since, or while
   it follows its end. Show picture on code lists taller than its picture takes the card off
@@ -2843,8 +2886,8 @@ answer), or with `TYPED_SCREEN` off.
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
     default, and with no default, which may mean the brain couldn't read its settings, a chat's chip
-    shows its choice but can't be pressed. Neither can one the brain answered `Kept`, a task that
-    holds a turn of its local model; a task only set to one may still change. A chat's picker never
+    shows its choice but can't be pressed. Neither can one answered `Kept`, which no brain sends
+    now: a task set to a local model may change, whatever turns it holds. A chat's picker never
     lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
@@ -3114,12 +3157,18 @@ intent with it, and Browse's `select` runs only when the open thread changes. Ne
 the target is lent (`Model::lent`: a card's reply, or Carry on from Kumo's chat); its release
 applies the intent.
 
+A task that no brain kept was never made. When custody takes its provisional name back (`Told::Moved`
+from the task to New: the pair was lost, or the brain turned the turn down), `Model::task_unmade`
+moves the intent to New too, whether or not the tab shows. So Tasks never opens a task id the store
+doesn't have, or one it gives to another task later.
+
 ```mermaid
 stateDiagram-v2
     Overview --> Task: a card, Open the task, Next
     Overview --> New: New task
     Task --> Overview: All tasks
     New --> Overview: All tasks, or the tab left while its first message is unnamed
+    Task --> New: the brain never kept its first message
     New --> Task: its first RunState names it
     Task --> Task: Next
 ```
@@ -4049,8 +4098,9 @@ applies each call's steps at once.
   `voice::reply::Writing` keeps the pace and only a place in the reply's text: 35 letters a
   second, eased faster when the reply is ahead, so the last word comes within about 10 seconds of
   the reply's end. Words show whole; a run of more than 16 letters without a space shows as it's
-  written. It asks for a wake every 50 ms while letters wait and for none after. It lets go of old
-  text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
+  written. It asks for a wake every 50 ms while letters wait and for none after. A run of blank
+  lines is read as one, there and in the announcement, since the Markdown reader takes far longer
+  over a run than its length. It lets go of old text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
   break or a space, where the lines can wrap anew once and the marks around the cut can show.
   `ui/written.rs` is one wrapped text that eases up a line as each fills; with reduced motion
   nothing eases and a line shows once it's whole. What the reply came to is its `Outcome`, which
@@ -4538,10 +4588,34 @@ flowchart LR
   file or an event that comes late for an ended play is dropped. The view mounts the video only while
   its play lasts, so ending the play closes the file. Until then
   Windows won't let the file be deleted, renamed or saved over.
+- **In one host.** The panel and the window share the player, and the one that is left keeps its rows
+  and hides late. So a card mounts and ends only the play it started (`clip::Own`). Otherwise the sound
+  came twice, and a window's late hiding could stop the video just started in the other.
 - **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
   scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
   isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
   list out anew. Coming back shows the card, and playing takes a new press.
+- **Expand** stands after the time once the video has loaded, and Close takes its place while the video
+  is over the chat. A dialog is a view of its own, and a video can't move into one without a new
+  player. So the card itself takes a fixed place over the panel or window (`position: fixed`), with the
+  chat dimmed behind it: the backend moves the card's view, and the player keeps its place and its
+  file. The message keeps the card's room, so the chat doesn't move. Its usual fill is see-through, so
+  over the chat it takes a question's, `popover`.
+- **Nothing behind it is reached.** The card is mounted beside the host's content while it is
+  expanded, and the host disables that content and hides it from screen readers
+  (`Conversation::covered`), as a dialog's window would. The move takes the system's focus from the
+  card, so Expand and Close hand it back to the button. As for a picture, the system scrolls that
+  button up to 16 points clear of the list's edge. Where the button isn't wholly in view once the card
+  is back, the message box takes the focus instead, so the chat stays where it is.
+- **It goes back** on Close, Esc or a press beside it, with the visit it was opened in, and when its
+  play ends. `Chat::expanded` tells the pump, as for a [picture](#diagram-pictures). The chat can move
+  on under it, so going back is looked at as a scroll is, and a card out of sight then stops.
+- **Its message can go.** The list keeps the row that holds an open overlay, wherever it scrolls. The
+  history keeps the newest 200 messages, and once it drops the video's the card goes back whole: the
+  video stops, the chat is uncovered and the message box takes the focus.
+- **The chat's keys.** The system gives the list its keys from a card in its rows, wherever that is
+  drawn. While a picture or a video is over the chat, the list acts on neither them nor the wheel
+  (`List::hears`).
 - **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
 - **Controls.** One button through every state, so a press never takes the focus from under the
   keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
@@ -4723,6 +4797,12 @@ an older answer's Copy code stopped with the button out of view (OSC-1967). With
 scroll remembers what it shows and looks for it again on each frame (`scroll::reveal_again`), so it
 ends with the whole control in view. Any other scroll of that view ends this one and is left alone.
 
+A control more than a screen away in a scroll view may not be built, and a command such as a focus
+builds it. Upstream, the command goes out before the new view's events and settings, and both
+backends refuse to focus a view that isn't a Tab stop yet: the question on a task card scrolled out
+of sight opened without the keyboard (OSC-1972). With the patch, the view's events and settings go
+out first.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -4765,6 +4845,15 @@ A question (`ui::question`) takes its room from its own dialog, which the platfo
 window it opens in: the dock or the pop-out. `window()` is only ever the dock's outer size. The
 card is never wider than that room and leaves 16 points above and below it; past that its body
 scrolls, so the title and both buttons stay in view.
+
+A dialog that closes gives the focus back to the control it took it from. Escape closes one while
+its own window handles the key, but a button has the app remove it, in the main window's turn.
+Upstream's Windows backend looked for the control only in the window handling input, so **Cancel**
+gave nothing back in the dock or the pop-out (OSC-1988). The patch remembers the control by its own
+window and gives the focus back there once that window is the active one, no other dialog covers the
+control and nothing in that window took the focus meanwhile (`Nav::give_back`). The backend reports
+one focus for all the windows, so a dialog that closes behind another window neither moves the
+keyboard nor reports a focus until the person is back in its window.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
@@ -4876,7 +4965,11 @@ trackpad and its glide, thumb, keys, selection autoscroll, release snaps and opt
 clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
 row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
-`cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
+`cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. While a trackpad
+holds a list pulled past an edge, the backend keeps the fingers' travel, 20 times the pull. A page
+that lands there leaves the content within the list's limits, so the patch makes the next move go on
+from what shows; upstream went on from that travel, and Chat jumped by up to 19 times the pull
+(OSC-1978, `--lib a_page_landing`). The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
@@ -5201,9 +5294,13 @@ RichEdit can ignore a request to reveal the caret while Windows Settings has foc
 The field then limits the offset to where the last line meets the bottom of the box, because
 RichEdit itself accepts any offset up to the text's height. It does both again when the layout
 changes the box's size, which comes after the new text size.
+On Windows, Tab and Shift+Tab select the text of a one-line field they reach, as Windows' dialogs
+do. A field with several lines, such as the message box, keeps its caret and selection, so the next
+letter doesn't replace the draft.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
 switch, the typing position in a scrolled draft, a box filled to its last line after text or the
-box changes size, and the final metrics after a simulated composition.
+box changes size, the final metrics after a simulated composition, and the caret and selection
+after Tab leaves and returns.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
@@ -5306,11 +5403,16 @@ motion-cache text tests assert no colour fringes; upstream's versions skip that 
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
 good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
-rows (`scroll::tests::reader`, below), its file requests and its backdrop placement reuse
-(`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D). The
-rest run with `cargo test -p nsh-platform-windows --lib`,
-with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
+rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
+(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), its backdrop placement reuse
+(`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D), and when
+a fill counts as settled (`shader::host::tests`). The rest run with
+`cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
+
+A window of the app's own draws areas that lie close together as one box, when that adds at most
+256 × 256 pixels (`BOXED` in `render.rs`). Direct2D clips to several areas through a layer, which
+costs more time than it saves in a nearly empty window such as Kumo's puffs'.
 
 A window with a DirectComposition tree draws only what changed unless its last frame placed a
 composed item (a web view or a component's visual). Upstream draws such a window whole for as
@@ -5324,7 +5426,8 @@ frame that drew it. Shader views on their own visual (OSC-1683) build on this.
 
 A fill shader in a see-through window of the app's own, such as Kumo's cloud in the dock, can
 present its frames to a DirectComposition visual of its own (`shader/host.rs`). It does so once
-it has shown two new frames in a row without moving. The window composes the visual where the
+it has stayed put for 500 ms (`SETTLED`) and shown two new frames there: hosting makes a swap chain
+and a move ends it, so a fill that only pauses is drawn all the way. The window composes the visual where the
 view is, as it would a web view, and a frame where only the shader changed draws nothing of the
 window: no Direct2D pass, `EndDraw` or `Present1`. The window's pass decides, from what it
 already knows: the fill draws nothing else (no content, children, border or overflow), its
@@ -5376,7 +5479,7 @@ was unavailable, or the sample's mapping or viewport size is stale, Chat measure
 viewport afresh instead of trusting the sample.
 The ordinary coalesced `on_scroll` is unchanged.
 
-Chat's list never decides to load history. It tells the shell two things, and
+Chat's list never decides to load history. It tells the shell three things, and
 `Wants::look` in `shell-core` (see [chat rows](chat-rows.md#asking-for-a-page)) is the one
 place a page is asked for:
 
@@ -5389,6 +5492,14 @@ place a page is asked for:
   frame after a notch that no sample followed. A look is dropped if the visit, mapping,
   viewport or reader moved while it was measured. Older messages is a look from the start of
   the list, where the button is drawn.
+- `Input::Nearing`: a reader sample that has just come within `AHEAD`, 600 points, of an edge. It
+  counts as a look with that edge in view, so a flick or a steady wheel carries on into the page
+  instead of stopping for it. In 30 ms, about the longest a page took, the hardest flick logged on
+  a Mac covered 512 points.
+
+One approach asks once: `Nearing` is sent only by the sample that crosses the line. A list with
+less than that to scroll, or an approach made while another read is in flight, asks at the edge
+itself, as a page key does.
 
 An edge is in view from half a point short of its clamp, for a sample and for a measured look
 alike: the engine moves a list no nearer than that, so a notch from there moves nothing.
@@ -5400,6 +5511,34 @@ nothing the list shows, no new look follows it, and the page comes with the read
 
 The list hears every notch over it, including one the composer's own scroll still owns. At a
 clamp under the pointer that notch loads one page, and the reader's place is kept.
+
+A page of older messages goes in above the reader without moving what they see. A message cut by
+the top of the list holds its own place, by its anchor. When a day's line or the loading line is
+there instead, `List::keep_row` holds the first other row under it, as far from the top as it was,
+and only if every row above that one has been measured at this width. If the page adds work to the
+top of the activity row held, the row under that one is held instead. That place goes to the
+list in the same commit as the new rows: the row the list holds by itself can be another. It goes as
+`ElementRef::keep_index`, which the `nsh-core` patch adds. Upstream's scrolls to a row are absolute,
+and the backends end a wheel's glide on one, so a notch turned just before the page landed was
+lost. `keep_index` sends the list's own relative scroll, which the glide moves along with. The wheel
+can also move the list after that commit and before the backend applies it. The held place moves by
+as much, so that part of the notch isn't taken back. The space above a message depends on who wrote
+the row before it, so `Conversation::publish` corrects a held place when an older row changes that
+space. While the page loads, the loading line can be shorter than
+the Older messages button it stands in for. The list can't scroll above its start, so the message
+sits higher by the difference until the page arrives.
+
+Chat may not know the reader's place when a page lands: the engine refuses a wheel's sample that was
+taken before the list's last change, and at the very start no other sample follows it. The list's
+own offset is still right then, so the list holds its first visible row by itself, at its very
+start too because Chat listens for `on_load_more_at_start`. The `nsh-core` patch makes it hold the
+next row when the page replaces that one, as it does a loading line. The key Chat gives the list for
+a day's line includes the row under it, so older messages of the same day replace that line too.
+
+The list takes a scroll to a row by the row's number, and reads it after the same commit's row
+changes. A newer page can land in the frame that would put the reader back at their message, and
+evict rows above it: the number would then name a later message. So that scroll waits while the
+chat has rows the list hasn't been given, and the frame after they arrive puts the reader back.
 
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.

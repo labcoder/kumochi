@@ -568,7 +568,8 @@ without its own saved choice a typed run ends with `ModelUnavailable` and Open S
 `default_model` is never rewritten; remove the key to reset it.
 
 `local_server` is the model server on this computer the user saved. The brain checks it as it
-starts, after each save and when asked again, and never while `LOCAL_CHAT` is off (see
+starts, after each save, when asked again and when a turn comes to one that isn't ready, and never
+while `LOCAL_CHAT` is off (see
 [engines](engines.md#the-local-servers-check)). Nothing else names the server: choices and tasks
 carry a name worked out from that endpoint and model, so changing either one, here or by hand, makes
 it another server, and changing it back makes it the same one again.
@@ -676,7 +677,9 @@ downloading. The view passes the offered intent to `Save::Voice`; install and re
 Cancel remains one **global** setup action; when several parts can offer it, the first row
 gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
 it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
-Neither waits on the shell thread, and the row never infers completion from a request answer.
+Neither waits on the shell thread, and the row never infers completion from a request answer. Until
+that answer comes, the pressed model's line says what it's doing, such as "Removing…"; a Cancel shows
+on every model with a setup to cancel.
 
 A lost brain link clears the live state and sends no settings command. With the link up, a
 host-reported loss of Internet suppresses install and retry but not inspecting progress,
@@ -685,10 +688,18 @@ is unknown, an explicit install can still try and report the brain's actual fail
 host can use OS reachability; it never probes a remote endpoint for this section.
 
 **Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
-present, so nowhere while [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) is switched
-off. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+present, which is where [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) can run: on
+Windows x64. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
 language.
+
+**Graphics card voice** shows only where `VoiceView.gpu` is present: on Windows x64 with a big
+enough card, or with files of [the GPU voice](voice.md#the-gpu-voice-worker) left to remove. It speaks
+only beside the voice of the saved language, so Install and Retry need that one installed and a card that can run it. Without both
+the row stays only while there's a setup to cancel or files to remove, and says "Can't run on this
+graphics card" if the card is the reason. A reply in a language without its own voice stays text. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
+and a failure "Installed · not in use", since answers go on in the other voice. While it's ready,
+Kumo's voice names it.
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
@@ -735,8 +746,14 @@ stateDiagram-v2
   Ollama's servers.
 - **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
   that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
+- **Finding keeps the focus.** Enter leaves it in the address, and Find models isn't disabled while a
+  list is read, since the system takes the focus from a disabled control. A second press asks nothing, and
+  neither does one while a server is being saved, whose list it would replace.
 - **One read of an address at a time.** A list read has its own place in the queue of settings
   answers, so a refused read ends the wait and never marks a setting as not saved.
+- **Pictures are asked for only where they can go.** While `LOCAL_PICTURES` is off, as in every
+  build now, the brain sends the server none, and the section has no switch for them
+  (`LocalSection::pictures`).
 - **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
   server and model the user saw, so it's dropped once another is saved. The yes is refused while the
   list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
@@ -754,6 +771,11 @@ stateDiagram-v2
   open to pick.
 - **A pick moves no row.** When a server lists one suggested model under two names, the suggestion
   takes the same one whichever is in use.
+- **A model keeps its radio, and so the keyboard focus.** NativeShell knows a row by its server and
+  model, not by its words, in one list of the suggested models and the others: it stays mounted while
+  its notes change and as it moves to the suggestions when the list first arrives. One that can no
+  longer be picked while it has the focus stays a stop until the focus leaves, and one that moves in the
+  list while it has the focus is scrolled back into view (`ui::radio::row`).
 - **What was never tried is said.** `LocalTier::tried` knows that both graphics-card models ran only on
   a 24 GiB card and that none ran on a Mac.
 - **Ready means a turn can be sent.** The server's check doesn't ask where a model runs, so a saved
@@ -870,6 +892,10 @@ rows have none of these yet.
 
 In NativeShell, provider actions wrap within the available width in both Settings and Welcome.
 Wrapping keeps the original tab order. Welcome still omits Disconnect and the GitHub row.
+A button stays mounted, and so keeps the keyboard focus, while its row offers the same action under
+the same words. Its press sends the action of the row as it shows then, never the one it was made with.
+A row takes its Check away as it starts checking, so a Check with the focus stays until the focus
+leaves: while the row doesn't offer it, it looks and reads as unavailable, and a press does nothing.
 
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as

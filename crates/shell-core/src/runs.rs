@@ -618,8 +618,8 @@ impl Runs {
         self.choice.asked(self.revision, self.thread())
     }
 
-    /// `EventsChanged`: a turn may have tied `thread` to its local model for good, so its choice is
-    /// read again while it's the target; the last answer shows until then.
+    /// `EventsChanged`: a turn may have set `thread` to the local default it followed, so its choice
+    /// is read again while it's the target; the last answer shows until then.
     pub fn events_changed(&mut self, thread: ThreadId) {
         self.choice.sync(self.revision, self.thread());
         self.choice.changed(thread);
@@ -1001,6 +1001,30 @@ impl Runs {
 
     pub fn shown(&self) -> Option<&Shown> {
         self.shown.as_ref()
+    }
+
+    /// The main chat's live run, until either pipe ends it or it's stopped here.
+    #[must_use]
+    pub fn moving_chat(&self) -> Option<RunId> {
+        self.live
+            .filter(|live| {
+                Some(live.thread) == self.main
+                    && !live.state_ended
+                    && !live.data_ended
+                    && !self.output_fenced(live.run)
+            })
+            .map(|live| live.run)
+    }
+
+    /// Whether the main chat's moving answer shows nothing yet: no words and no work.
+    #[must_use]
+    pub fn wordless(&self) -> bool {
+        self.moving_chat().is_some_and(|run| {
+            let shown = self.shown.as_ref().filter(|shown| shown.run == run);
+            shown.is_none_or(|shown| {
+                shown.turn.groups().is_empty() && shown.part(0).0.trim().is_empty()
+            })
+        })
     }
 
     pub fn retry_ready(&self, run: RunId) -> bool {

@@ -199,7 +199,11 @@ Kumo takes no press on the peek and the pump admits none.
   him at his widest and only moves after that, once a commit, through its marker
   (`Dock::place_kumo`) in physical pixels. The peek goes on drawing him until this window is on
   screen, has drawn a frame, and has made a move to where he is that the system took. Then, in one
-  commit, the peek leaves his body out and this window shows it. He lands on the pixels the peek
+  commit, the peek leaves his body out and this window shows it. The trail there fades as he goes,
+  and then the peek's empty picture rests where he does at home and changes with nothing he does, so
+  carrying him doesn't draw the dock again. Once he has been 24 points away the trail stays hidden,
+  because he swings past his place on the way home. It fades back in as he comes to rest, when he
+  can no longer swing more than 2 points from it (`Off::trail`). He lands on the pixels the peek
   draws him at and goes back the same way: one commit gives him to the peek and empties the window,
   which closes two frames later. If it can't open, the peek draws him throughout, cut off at the
   dock's edge, and only the next pull asks again. The mount lasts while he is away, so his
@@ -488,14 +492,20 @@ His own window moves with him, so it can't hold what he leaves behind. The puffs
 transparent window, the size of the display he is on, which passes every click through, never takes
 focus and sits directly under his (`Dock::place_puffs`).
 
-- **When it is there.** It opens with the pull and stays while he is held, since a window takes
-  longer to show than a puff lives. Once he is let go it closes with the last puff, and at once as
-  he lands on another app's window, since his own drops to that app's level, or as the dock's scale
-  changes. While it is
-  open no capture runs, because nothing leaves it out of one.
+- **When it is there.** It opens the frame after his own window first shows him, so opening two
+  windows isn't one frame's work, and the first puff is earned from then on. Taken again while the
+  sheet is still up, he earns none until his new window has shown him for a frame, and what is out
+  fades. It stays while he is held, since a window takes longer to show than a puff lives. Once he
+  is let go it closes with the last puff, and at once as he lands on another app's window, since
+  his own drops to that app's level, or as the dock's scale changes. While it is open no capture
+  runs, because nothing leaves it out of one.
+- **Its three puffs** come one a frame once the system took the sheet's first move, because opening
+  it, that move and each puff's first draw are each a long part of a frame. The first can show
+  while the others are still to come.
 - **When it draws.** Nothing shows until the window is on screen and the system took the latest move, under his window once that shows.
   Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
-  costs no shading. With nothing left to fade, no frame is asked for and nothing redraws.
+  costs no shading, and one with no puff in it isn't drawn again. With nothing left to fade, no
+  frame is asked for and nothing redraws.
 - **Another display.** The sheet moves there with a fresh trail, since what was out was left in the
   other display's points. Once he is let go the sheet stays where it is, so what is out fades there
   while he flies home.
@@ -594,7 +604,12 @@ to 0 on settling.
 `presence::kumo::task::Attention` follows the NativeShell reducer's link events. Settings
 identify Kumo's main thread. The brain's latest live run shows Thinking while its phase is
 Thinking, on Kumo's chat or a task; after that only a run on another thread contributes Working,
-whether or not this shell sent the turn. Kumo's own streaming reply adds no run mood: foreground
+whether or not this shell sent the turn. On Kumo's chat Thinking also outlasts its phase until the
+answer shows something (`Runs::wordless`): its first words, which a spoken reply holds back for the
+voice, or a work row. An answer that ends, fails or is stopped first ends it too, in either phase
+and without waiting for the brain's word (`Runs::moving_chat`). It stays from the moment Answering
+arrives, before any text does, so the word never leaves and comes back.
+After that Kumo's own streaming reply adds no run mood: foreground
 cues and notices still win, otherwise its reply expression can sit on Ready or, with voice off,
 Quiet. A matching thread row may supply its title.
 Terminal marks come only from the current pair's committed attention snapshot, not from the

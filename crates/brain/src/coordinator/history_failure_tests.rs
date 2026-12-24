@@ -2,11 +2,12 @@ use kumochi_protocol::message::{
     DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause, SceneCuts,
 };
 
-use super::super::history_failure::delivery;
+use super::super::history_failure::{delivery, from_finish};
 use super::{
     BuildKey, Coordinator, Effect, Failure, Input, Interruption, R, RunEnd, SendKey, StoreOp, T,
     TurnEvent, end_run, engine_key, fresh, started,
 };
+use crate::connections::local::Failure as LocalFailure;
 use crate::connections::model::error::{Failure as Responses, ProviderError, RejectionOrigin};
 use crate::engines::{EngineFailure, Finish};
 
@@ -285,13 +286,134 @@ fn a_4xx_keeps_its_cause_without_a_whole_body_and_a_5xx_needs_one() {
     }
 }
 
-/// An unreachable host is still saved and shown as it was before it had a name of its own.
+/// A model server on this computer that can't be reached is saved as that, with nothing sent, but only
+/// for the first round: a later round's server had the turn, and may have answered part of it.
+/// Mutations: save it as the generic failure; save it for every round.
 #[test]
-fn an_unreachable_host_keeps_the_generic_history_and_notice() {
+fn an_unreachable_local_server_is_saved_as_the_cause_for_the_first_round_only() {
+    let unreachable = EngineFailure::Local(LocalFailure::Unreachable);
     let mut core = started();
     grant(&mut core);
-    let effects = finish(&mut core, EngineFailure::Stream(Responses::Unreachable));
-    assert!(effects.contains(&end_run(None, None, RunEnd::Failed(Failure::Engine))));
+    let end = saved(
+        HistoryFailureCause::LocalNotAnswering,
+        DeliveryProof::NotSent,
+    );
+    let effects = finish(&mut core, unreachable.clone());
+    assert!(effects.contains(&end_run(None, None, end)), "{effects:?}");
+
+    let mut core = started();
+    grant(&mut core);
+    let key = BuildKey {
+        round: 2,
+        ..engine_key(&core, R)
+    };
+    for wrote_reply in [false, true] {
+        let run = core.current.live_mut().unwrap();
+        run.progress.wrote_reply = wrote_reply;
+        let failed = Finish::Failed(unreachable.clone());
+        assert_eq!(from_finish(key, run, &failed), Failure::Engine);
+    }
+}
+
+/// A turn whose bearer never came wasn't sent, and is saved so, naming `ChatGPT` when that is what
+/// couldn't be reached. Once a grant could carry the turn it proves nothing. Mutations: save it as
+/// the generic failure; save it after a grant.
+#[test]
+fn a_turn_with_no_bearer_is_saved_as_not_sent() {
+    for (notice, cause) in [
+        (
+            Some(ErrorKey::AccountOffline),
+            HistoryFailureCause::ChatGptUnreachable,
+        ),
+        (
+            Some(ErrorKey::CredentialsUnavailable),
+            HistoryFailureCause::Refused,
+        ),
+        (None, HistoryFailureCause::Refused),
+    ] {
+        let failure = EngineFailure::Access(notice.map(Into::into));
+        let effects = finish(&mut started(), failure.clone());
+        let end = saved(cause, DeliveryProof::NotSent);
+        assert!(effects.contains(&end_run(None, None, end)), "{effects:?}");
+
+        let mut core = started();
+        grant(&mut core);
+        let key = engine_key(&core, R);
+        for wrote_reply in [false, true] {
+            let run = core.current.live_mut().unwrap();
+            run.progress.wrote_reply = wrote_reply;
+            let failed = Finish::Failed(failure.clone());
+            assert_eq!(from_finish(key, run, &failed), Failure::Engine);
+        }
+    }
+}
+
+/// A turn refused before it could go keeps what is wrong with the model on this computer, or the
+/// provider that couldn't be reached, and any other refusal stays generic. Mutation: save every
+/// refusal as `Refused`.
+#[test]
+fn a_refusal_keeps_what_is_wrong_with_its_model() {
+    use HistoryFailureCause as Cause;
+
+    for (reason, cause) in [
+        (ErrorKey::LocalNotAnswering, Cause::LocalNotAnswering),
+        (ErrorKey::LocalModelGone, Cause::LocalModelGone),
+        (ErrorKey::LocalTooLong, Cause::LocalTooLong),
+        (ErrorKey::LocalRemote, Cause::LocalRemote),
+        (ErrorKey::LocalOllamaOld, Cause::LocalOllamaOld),
+        (ErrorKey::LocalMoved, Cause::LocalMoved),
+        (ErrorKey::AccountOffline, Cause::ChatGptUnreachable),
+        (ErrorKey::AnthropicUnreachable, Cause::AnthropicUnreachable),
+        (ErrorKey::ModelUnavailable, Cause::Refused),
+    ] {
+        let mut core = started();
+        let mut effects = Vec::new();
+        core.fail_with(R, Failure::Engine, reason.into(), &mut effects)
+            .expect("the run is current");
+        let end = saved(cause, DeliveryProof::NotSent);
+        assert!(
+            effects.contains(&end_run(None, None, end)),
+            "{reason:?}: {effects:?}"
+        );
+    }
+}
+
+/// A provider that couldn't be reached is saved by name, with nothing sent, but only for the first
+/// round: a later one's provider had the turn. Its notice is a dropped connection's. Mutations: save
+/// it as the generic failure; save it for every round.
+#[test]
+fn an_unreachable_provider_is_saved_by_name_for_the_first_round_only() {
+    use crate::connections::anthropic::error::Failure as Anthropic;
+
+    for (failure, cause) in [
+        (
+            EngineFailure::Stream(Responses::Unreachable),
+            HistoryFailureCause::ChatGptUnreachable,
+        ),
+        (
+            EngineFailure::Anthropic(Anthropic::Unreachable),
+            HistoryFailureCause::AnthropicUnreachable,
+        ),
+    ] {
+        let mut core = started();
+        grant(&mut core);
+        let effects = finish(&mut core, failure.clone());
+        let end = saved(cause, DeliveryProof::NotSent);
+        assert!(effects.contains(&end_run(None, None, end)), "{effects:?}");
+
+        let mut core = started();
+        grant(&mut core);
+        let key = BuildKey {
+            round: 2,
+            ..engine_key(&core, R)
+        };
+        for wrote_reply in [false, true] {
+            let run = core.current.live_mut().unwrap();
+            run.progress.wrote_reply = wrote_reply;
+            let failed = Finish::Failed(failure.clone());
+            assert_eq!(from_finish(key, run, &failed), Failure::Engine);
+        }
+    }
     assert_eq!(
         Responses::Unreachable.user_error(),
         Responses::Transport.user_error()

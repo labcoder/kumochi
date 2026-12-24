@@ -158,6 +158,68 @@ fn a_short_reply_shows_until_it_has_been_read() {
     assert!(later.wakes.is_empty() && later.copy.is_none(), "all quiet");
 }
 
+/// The words that take the reply's place as the peek closes say it's closing, and the next hold's
+/// don't. Mutation: call no words closing.
+#[test]
+fn the_words_after_a_reply_say_the_card_is_closing() {
+    let now = Instant::now();
+    let (mut shell, _heard) = answering(now);
+    text(&mut shell, "Yes.");
+    end(&mut shell);
+    let (now, shown, _) = written(&mut shell, now);
+    let closing = |asked: Asked| asked.copy.map(|copy| (copy.reply.is_some(), copy.closing));
+    assert_eq!(closing(shown), Some((true, false)));
+    let closed = at(&mut shell, now + Duration::from_secs(7));
+    assert_eq!(closed.peek, [Some(Visibility::Rest)]);
+    assert_eq!(closing(closed), Some((false, true)));
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    assert_eq!(closing(at(&mut shell, now)), Some((false, false)));
+}
+
+/// So do the words that take Thinking's place when the answer is only in Chat.
+#[test]
+fn the_words_after_thinking_say_the_card_is_closing() {
+    let now = Instant::now();
+    let (mut shell, _heard) = released(now);
+    answer(&mut shell, Phase::Thinking);
+    let copy = at(&mut shell, now).copy.expect("the state's words change");
+    assert_eq!((&*copy.first, copy.closing), ("Thinking", false));
+    let (id, _) = open_chat(&mut shell, now);
+    close_chat(&mut shell, id, now);
+    assert_eq!(at(&mut shell, now).peek, [Some(Visibility::Open)]);
+    text(&mut shell, "Yes.");
+    end(&mut shell);
+    let closed = at(&mut shell, now);
+    assert_eq!(closed.peek, [Some(Visibility::Rest)]);
+    let copy = closed.copy.expect("they change again");
+    assert!(copy.closing && copy.first != "Thinking", "{}", copy.first);
+}
+
+/// A run of blank lines is said as one, in code too, and only what Markdown calls blank is: spaces
+/// and tabs, not a no-break space. Mutations: read them all for the announcement; call every
+/// Unicode space blank.
+#[test]
+fn a_run_of_blank_lines_is_said_as_one() {
+    let run = |line: &str| format!("```\none{}two\n```", line.repeat(100));
+    for (markdown, said) in [
+        (run("\n"), "one\n\ntwo"),
+        (run("\r\n"), "one\n\ntwo"),
+        (run("\r"), "one\n\ntwo"),
+        (
+            "Intro\n\u{a0}\n\n    [keep](required)".to_owned(),
+            "Intro\n\u{a0}\n\n[keep](required)",
+        ),
+        ("One\r\n\r\nTwo".to_owned(), "One\n\nTwo"),
+    ] {
+        let now = Instant::now();
+        let (mut shell, _heard) = answering(now);
+        text(&mut shell, &markdown);
+        end(&mut shell);
+        let done = at(&mut shell, Instant::now());
+        assert_eq!(done.said(), [said], "{markdown:?}");
+    }
+}
+
 /// A long reply that comes at once is said whole when it's complete, written out to its last
 /// words, and closes after the time to read them. Nothing wakes the pump to write after that.
 /// Mutations: start the time at the reply's end; announce the written words; wake again; ask for a

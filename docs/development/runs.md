@@ -558,7 +558,9 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   so a later sign-in never answers it: `SignInNeeded` for `ChatGPT`, and `ModelUnavailable` with
   Open Settings for another kind, since a notice's Sign in starts `ChatGPT`'s. Before the
   binding, a change to a kind takes that kind out of the arrival, and the run fails once no kind
-  is left. The local kind's arrival tag stays, since only the first build's choice says whether
+  is left and no local server was saved as it arrived. A turn also records that saved server, ready
+  or not: a local choice [waits for its check](engines.md#the-local-servers-check) instead of
+  failing. The local kind's arrival tag stays, since only the first build's choice says whether
   the run was local: a local choice whose server is gone or replaced fails `LocalMoved`, and a
   run pinned elsewhere is never told it was local. After the binding, only a change to the
   route's own kind matters. A catalog-only change keeps
@@ -570,11 +572,15 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **History keeps evidence about the original turn.** The run remembers its first user-turn
   grant, separate from inline compaction. A closed connection failure and accepted answer
   text prove a partial answer. Without text, a pre-seed sign-out or failed bearer admission
-  can prove the user-turn request never went out, and so does a cloud host that couldn't be reached
-  before a write; a `Whole` HTTP refusal of its first upload
+  can prove the user-turn request never went out, and so does a host, or a model server on this
+  computer, that couldn't be reached before a write; a `Whole` HTTP refusal of its first upload
   ([responses.md](responses.md), "What a refusal proves"), whatever its status, proves it
-  wasn't accepted. `history_failure::delivery` works this out apart from the cause, and a failure
-  with no cause to save, such as an unreachable host, is still saved as the generic one. History
+  wasn't accepted. `history_failure::delivery` works this out apart from the cause. A provider that
+  couldn't be reached is saved by name with `NotSent` (`ChatGptUnreachable`, `AnthropicUnreachable`),
+  for the run's first round only, since a later round's provider had the turn. A turn whose bearer
+  never came before that grant is `NotSent` too: under `ChatGptUnreachable` when the account's reason
+  is that ChatGPT couldn't be reached, and as `Refused` when it has no cause of its own. A dropped
+  connection may have carried the turn, so it's still saved as the generic failure. History
   asks less of a 4xx: one that names a cause and answered the whole upload is saved as not
   accepted even when its body was cut or unreadable, because its status says the message needs a
   fix first. An early
@@ -584,7 +590,11 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A generic
   `Engine` refusal (`fail_with`) before any grant that could carry this user turn, such as nothing
   connected, a model the route doesn't offer or a screen it can't take, is saved as `Refused`
-  with `NotSent` (OSC-1872). That proves only that the current turn wasn't sent: an inline rewrite
+  with `NotSent` (OSC-1872). One refused because the provider couldn't be reached is saved under
+  that provider's cause. When the model on this computer is what's wrong, it's saved under that
+  cause instead (`history_failure::refused`): its server isn't answering, the model is gone, runs on
+  Ollama's servers or isn't the one the conversation started with, Ollama is too old, or the message
+  is too long. The chat says it under the message, so it lasts past the live run state. That proves only that the current turn wasn't sent: an inline rewrite
   before it may have sent the previous summary, and a bearer may have been fetched. A specific
   cause, such as `ChatGptSignIn` with `NotSent`, keeps its own, and after that grant a refusal
   keeps the failure it was given. A run that a newer turn replaces before that grant ends
@@ -641,13 +651,13 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **Draws come only from an offered tool** (D13-H2). A `draw` call opens the draw buffer only
   when the admitted request offered `draw`, or when the dev fixture answers (`trusted_draw`,
   which exists only in debug builds). Any other draw is an unknown call and draws nothing.
-- **The shell hears why** in `RunState.error`, sent only with `Failed`. shortcut: it isn't
-  stored, so a reloaded page shows the generic failure.
+- **The shell hears why** in `RunState.error`, sent only with `Failed`. shortcut: only the causes
+  in `HistoryFailureCause` are stored, so for any other a reloaded page shows the generic failure.
 
 ### Falling back
 
-A message in Kumo's chat whose cloud model never got it, or turned it down before answering, goes on
-under the local server instead of failing (`coordinator/fallback.rs`). It keeps its run, so the
+A message whose cloud model never got it, or turned it down before answering, goes on under the local
+server instead of failing (`coordinator/fallback.rs`), in Kumo's chat or a task. It keeps its run, so the
 person sees one message, one line saying why, and one answer. Two facts decide: the run's error and
 what is proven about delivery. `fallback::why` holds the whole table; a key it doesn't list never
 falls back.
@@ -658,7 +668,7 @@ falls back.
 | `ModelUnavailable` | only when the kind's models were never listed, for the reason they weren't (`set_unread`, which the runtime reports with each availability). A model that's gone is the person's to replace |
 | Anything else: a wrong request, a missing data-retention setting, a lost connection, a cut or partial answer | never |
 
-All of this must hold too: the run is in Kumo's chat and hasn't moved before; it has no answer
+All of this must hold too: the run hasn't moved before; it has no answer
 text, tool call or drawing; its picture, if it has one, is a hold's own screenshot; and the local
 server that was ready when the message arrived is the same one, and ready now. Otherwise the run ends
 as it does with no local model. With `LOCAL_CHAT` off no turn records a local server, so nothing moves.
@@ -705,6 +715,10 @@ sequenceDiagram
   screenshot, and its message moves at its first build as a typed one does.
 - **The shell hears who answers.** Once the move is stored, `MovedToLocal` names the model the run
   moved to, whatever the local server serves by then, and the peek says so until the run ends.
+- **A task moves as Kumo's chat does.** Its turn is the local server's from then on, so Kumo's cloud
+  requests leave it out, and a task whose first turn moved is hidden whole until it has a title that
+  isn't those words ([store.md](store.md#who-a-run-is-for)). `EventsChanged` names the run's own
+  conversation.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.

@@ -1,16 +1,21 @@
 # Voice
 
-Voice runs locally after its optional models are installed. The two parts download separately:
+Voice runs locally after its optional models are installed. Each part downloads separately:
 
 | Part | Downloads | Installed size |
 |---|---|---|
 | Speech input | Parakeet TDT 0.6B v3, int8 | 670 MB |
 | Spoken replies | Phonon 31M (Q8), its tokenizer and configuration, and the Juniper voice | 65 MB |
+| [Talking back in other languages](#other-languages), optional | Supertonic 3 (int8) | 145 MB |
+| [Graphics card voice](#graphics-card-voice), optional | LFM3-Audio 2B (Q4_K_M), its audio projector and the llama.cpp libraries that run it | 1,479 MB |
 
 Sizes are decimal megabytes. Files come from pinned revisions on Hugging Face and its
-`hf.co` download servers, without an account or credentials. Installation and download
+`hf.co` download servers, without an account or credentials. The graphics card voice's libraries
+come from llama.cpp's pinned release on GitHub. Installation and download
 verification check each file's expected size and SHA-256. Start-up and idle reload do not
-repeat SHA-256 verification. The native runtime ships with the app, not as a download.
+repeat SHA-256 verification for speech input or the Juniper voice. The Supertonic and graphics card
+voices' model files are checked again each time they load, and the graphics card voice's libraries
+each time its process starts. The other parts' native runtime ships with the app, not as a download.
 
 Downloads need space for the remaining bytes plus 10%. Cancelled or interrupted downloads
 keep their partial files for a later explicit attempt; they never resume just because the app
@@ -23,7 +28,8 @@ There is no model picker.
 In NativeShell, the tab shows each part on one line: what it does, its installation and load
 status, and its size, such as **Speech to text · Installed · 670 MB**. Its buttons say
 **Install** and **Remove**. Screen readers also hear the model's name, and each part's buttons
-say which model they act on.
+say which model they act on. Removing a voice while it's speaking stops the sound and keeps the
+answer's text.
 **Speak answers aloud** saves a preference and never downloads a model. The first spoken replies
 install turns the preference on only if you haven't already set it. **Installed · ready**
 (**Installed** in NativeShell) describes the voice model. Spoken replies also need an available
@@ -58,9 +64,55 @@ Only that status establishes whether a model is ready or unloaded.
 
 Tab and Shift+Tab reach the labeled controls; Enter or Space activates a focused model button.
 These are explicit Settings actions; opening the tab or reconnecting does not start setup.
-The tab does not remove models or open the microphone.
+**Remove** deletes only the model on its own row. The tab does not open the microphone.
 
 A newly saved drawing step's narration goes to Chat if it isn't queued for speech.
+
+## Other languages
+
+In NativeShell on Windows (x64), Kumo can speak its answers in Spanish, French or Brazilian Portuguese
+too:
+
+1. In **Settings → Voice**, choose the language under **Voice language**.
+2. Press **Install** beside **Talking back in other languages**. One download of 145 MB covers all three.
+
+**Voice language** changes the voice, not the words, so pick the language your answers are in. It
+applies from the next answer. Until the voice for the chosen language is installed, answers stay as
+text: English needs **Talking back**, and the other three need this one. This voice takes longer to
+start than the English one, so an answer's words often show before you hear them.
+
+Supertonic 3's license doesn't allow some uses, such as giving medical advice or impersonating
+someone without their consent. Read it under **Settings → About → Licenses and notices**.
+
+## Graphics card voice
+
+In NativeShell on Windows (x64), Kumo can answer in a more natural voice that runs on your graphics
+card. It speaks all four languages and needs a card with at least 2.25 GiB of its own memory. It works
+beside the installed voice for your **Voice language**, so install that first: **Settings → Voice** then
+shows a **Graphics card voice** row if your card is big enough. **Install** downloads about 1.4 GB.
+
+While it's loaded, the voice uses about 1.9 GB of the card's memory. **Free memory when idle** doesn't
+change that. Ten seconds after it stops speaking, Kumochi checks the card once. If other
+programs have filled it, the voice unloads, and loads again for a later answer once there's room.
+
+Each answer is heard in one voice. Kumo uses the other voice, Juniper for English and Supertonic for
+the rest, when the graphics card voice isn't loaded, or fails or is too slow before it makes a sound.
+If it fails later in an answer, the speech stops there and the text stays. The row says how it's doing:
+
+| The row says | What it means |
+|---|---|
+| **Installed** | It speaks your answers when the card can keep up |
+| **Installed · waiting for graphics memory** | The card is too full, so the other voice speaks for now |
+| **Installed · not in use** | It failed or was too slow, so the other voice speaks. **Retry setup** or a restart tries it again |
+| **Can't run on this graphics card** | Its files are still here, but this card can't run it. **Remove** deletes them |
+
+**Remove** stops the voice, even in the middle of an answer, and deletes its files. A cancelled first
+download also leaves files that **Remove** deletes. The other voices stay installed. Removing the one
+for your **Voice language** also stops this voice, because Kumo speaks a language only while that
+language's own voice is installed.
+
+LFM3-Audio's license limits commercial use by larger companies. Read it under **Settings → About →
+Licenses and notices**.
 
 ## Hold to speak
 

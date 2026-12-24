@@ -5,6 +5,7 @@ use crate::config::tuning::ContextTuning;
 use crate::context::build::{Turn, build};
 use crate::context::compact::{compaction, rewrite};
 use crate::context::local::build_local;
+use crate::context::window::Limits;
 use crate::context::{BOUND, BuildError, Built, PictureRecipient, Route, Supplied};
 use crate::coordinator::{
     BuildContext, CompactBuilt, CompactContext, ContextBuilt, JobAsk, JobBuilt, JobKind, ReadJob,
@@ -207,6 +208,7 @@ pub(super) fn read(
         drawings,
         picture_models,
         key_results,
+        refused_draws,
         ..
     } = job;
     let Some(mut snapshot) = snapshot else {
@@ -249,8 +251,12 @@ pub(super) fn read(
                             })
                     });
                     if is_local(&snapshot) {
-                        let Some(window) = arrived.window() else {
+                        let Some(limits) = arrived.limits() else {
                             return Ok(Err(BuildError::Unsized));
+                        };
+                        let limits = Limits {
+                            refused_draws,
+                            ..limits
                         };
                         return scope
                             .query(conn, || {
@@ -261,14 +267,10 @@ pub(super) fn read(
                                     key.run,
                                     picture.as_ref(),
                                     &drawings,
-                                    window.limits(),
+                                    limits,
                                 ))
                             })
                             .map_err(StoreError::from);
-                    }
-                    // A task tied to a local model never reaches a cloud read, whatever its snapshot says.
-                    if read.source(thread)?.is_some_and(|source| source.tied) {
-                        return Ok(Err(BuildError::Origin));
                     }
                     let answers_chatgpt = snapshot
                         .choice
@@ -350,9 +352,8 @@ pub(super) fn read_compact(
                     let read = Snapshot::begin(conn)?.controlled(scope.clone());
                     #[cfg(test)]
                     hold();
-                    // Nothing is compacted for a local run, or in a local task whatever its run's choice.
-                    if is_local(&snapshot) || read.source(thread)?.is_some_and(|source| source.tied)
-                    {
+                    // Nothing is compacted for a local run.
+                    if is_local(&snapshot) {
                         return Ok(Err(BuildError::LocalContent));
                     }
                     let found = rewrite(&read, &snapshot, thread, room);
@@ -426,10 +427,8 @@ pub(super) fn read_job(
                     snapshot.choice = read
                         .stored_choice(key.thread)?
                         .execution(snapshot.choice.take())?;
-                    // Nothing titles or summarizes for a local model, or reads its task for a cloud one.
-                    if is_local(&snapshot)
-                        || read.source(key.thread)?.is_some_and(|source| source.tied)
-                    {
+                    // Nothing titles or summarizes for a local model.
+                    if is_local(&snapshot) {
                         read.end()?;
                         return Ok(Ok(None));
                     }

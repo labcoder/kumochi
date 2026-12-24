@@ -208,14 +208,22 @@ impl Place {
     fn vacated(self) -> Self {
         let [_, y, unit, perch] = self.k;
         Self {
-            k: [-1e5, y, unit, perch],
+            k: [NOBODY, y, unit, perch],
             ..self
         }
     }
+
+    /// Whether nothing shows in it: his body is out of sight and so is the trail.
+    fn empty(self) -> bool {
+        self.k[0] <= NOBODY && self.puffs.iter().all(|[.., alpha]| *alpha <= 0.0)
+    }
 }
 
+/// Where in its box a body is that nobody sees.
+const NOBODY: f32 = -1e5;
+
 /// How far, in points, Kumo leaves his perch before the trail is gone.
-const TRAIL_FADE: f32 = 24.0;
+pub(crate) const TRAIL_FADE: f32 = 24.0;
 
 /// Kumo as he rests on the open peek, which is what a press can take; none where the peek isn't
 /// open or has no room for him.

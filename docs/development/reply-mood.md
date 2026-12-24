@@ -8,7 +8,7 @@ Choose a small deterministic local rule on the **assistant's accepted reply text
 
 For Spanish, French and Portuguese, `locales/reply-openings.rs` lists a few complete, punctuated opening sentences. Match the whole sentence after trimming surrounding whitespace, with Unicode lowercasing and straight or typographic apostrophes; French congratulations also accepts the listed spaces before `!`. This is a compile-time catalog, not an interface locale or a language detector. Empty, quoted, code-fenced, or otherwise unmatched openings stay Neutral. Celebration is Excited, empathy is Sad, and approval is Happy. The rule recognizes the reply's expression, not the user's mood; it does not infer implicit tone, sarcasm, or later changes.
 
-The chat path already accepts provider reply text without an interface-language filter; **How Kumo should help** can request a reply language while the interface remains English. The same released-text seam runs before optional speech, but matching text there does not add spoken-language support. The shipping CPU checkpoint is English (`phonon-31m-en`), and the dormant GPU route also accepts only English. Multilingual speech support would first need an approved multilingual speech route, not a change to this classifier.
+The chat path already accepts provider reply text without an interface-language filter; **How Kumo should help** can request a reply language while the interface remains English. The same released-text seam runs before optional speech, but matching text there does not add spoken-language support. Which languages Kumo speaks is **Voice language**'s choice ([voice.md](voice.md)), and doesn't change this classifier.
 
 | 1.0 route | Structured model-authored mood | Local choice |
 | --- | --- | --- |

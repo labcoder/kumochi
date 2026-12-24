@@ -104,12 +104,10 @@ fn route_choice_keeps_the_same_slug_on_each_connection_after_reopen() {
     }
 }
 
-/// A thread saved on the local server keeps that route: no build serves it yet, so no later model
-/// write can move a turn typed under it to another route.
-/// A task set to a model on this computer may still change while nothing was said to it. From its
-/// first local turn it stays, whatever is written; Kumo's chat may always change.
+/// A task's model can change like Kumo's chat's, whatever turns it holds: who may read each turn is
+/// kept with the turn. Mutation: refuse a write to a task that holds a local turn.
 #[test]
-fn a_task_keeps_its_local_model_from_its_first_local_turn() {
+fn a_tasks_model_can_change_after_a_local_turn() {
     use kumochi_protocol::message::ConnectionKind;
 
     let scratch = Scratch::new("route-choice-local-kept");
@@ -127,10 +125,13 @@ fn a_task_keeps_its_local_model_from_its_first_local_turn() {
         None,
         Some(on(ConnectionKind::LocalChat)),
     ];
-    let write_all = |store: &mut Store, thread, kept: bool| {
+    let write_all = |store: &mut Store, thread| {
         for write in &writes {
             let result = store.set_model(thread, write.as_ref()).expect("save");
-            assert_eq!(result == ChoiceRead::Failed, kept, "{thread:?} {write:?}");
+            assert!(
+                matches!(result, ChoiceRead::Found { .. }),
+                "{thread:?} {write:?}: {result:?}"
+            );
         }
     };
     let read = |store: &Store, thread| {
@@ -141,7 +142,7 @@ fn a_task_keeps_its_local_model_from_its_first_local_turn() {
         }
     };
     let local = on(ConnectionKind::LocalChat);
-    write_all(&mut store, thread, false);
+    write_all(&mut store, thread);
     assert_eq!(read(&store, thread), SavedChoice::Chosen(local.clone()));
     for thread in [thread, main] {
         let run = store.high_water().expect("ids").1.0 + 1;
@@ -156,10 +157,10 @@ fn a_task_keeps_its_local_model_from_its_first_local_turn() {
             )
             .expect("a local turn");
     }
-    write_all(&mut store, thread, true);
-    write_all(&mut store, main, false);
-    assert_eq!(read(&store, thread), SavedChoice::Kept(local.clone()));
-    assert_eq!(read(&store, main), SavedChoice::Chosen(local));
+    for thread in [thread, main] {
+        write_all(&mut store, thread);
+        assert_eq!(read(&store, thread), SavedChoice::Chosen(local.clone()));
+    }
     assert_eq!(
         store.saved_route(thread).expect("route"),
         Some(ConnectionKind::LocalChat)

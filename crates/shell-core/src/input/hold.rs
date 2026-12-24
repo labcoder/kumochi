@@ -66,6 +66,8 @@ pub enum Intent {
 pub struct Delivery {
     pub effects: [Option<Effect>; 3],
     pub intents: [Option<Intent>; 3],
+    /// A hold was recognized with no connection ready for it: it has no intent and armed nothing.
+    pub unheard: bool,
 }
 
 pub struct Fence {
@@ -184,6 +186,7 @@ impl Fence {
         session: impl Fn() -> Option<u64>,
     ) -> Delivery {
         let mut intents = std::array::from_fn(|_| None);
+        let mut unheard = false;
         for (at, effect) in reduced.iter().enumerate() {
             intents[at] = match effect {
                 Some(Effect::Listening) => {
@@ -202,6 +205,7 @@ impl Fence {
                 Some(Effect::HoldStarted) => {
                     if self.origin.is_none() || self.origin != session() {
                         self.current = None;
+                        unheard = true;
                         tracing::debug!(stage = ?InputStage::Gesture, reason = ?InputReason::Paused, ?by, "held speech input boundary");
                         continue;
                     }
@@ -230,6 +234,7 @@ impl Fence {
                 effect.filter(|effect| matches!(effect, Effect::OpenInput | Effect::Resting))
             }),
             intents,
+            unheard,
         }
     }
 }
@@ -725,8 +730,10 @@ mod tests {
                     panic!("a new chord arms capture");
                 };
                 assert_eq!(token.gesture(), GestureId(3));
+                assert!(!recognised.unheard);
                 token.discard_unstarted().unwrap();
             } else {
+                assert!(recognised.unheard, "the hold says it wasn't heard");
                 assert!(recognised.intents.iter().all(Option::is_none));
                 assert_eq!(gate.latest(), 0);
             }

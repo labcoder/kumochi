@@ -1,5 +1,6 @@
 //! A video the person's own message names, as a card under it: its name and Play video, then the
-//! picture and its controls while it plays. The file is left alone until the press.
+//! picture and its controls while it plays. The file is left alone until the press. Expand has the
+//! same card fill the panel or window over the dimmed chat, so its one player plays on.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -7,21 +8,22 @@ use std::time::Duration;
 use async_channel::Receiver;
 use kumochi_shell_core::attach::Unread;
 use kumochi_shell_core::clip::{Clip, ClipPath, NoPlay, Player, Turn};
-use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::RowKey;
 use nsh_base::{SliderValue, slider, theme};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, Owner,
-    ParentElement, Signal, Stored, Styled, VideoInfo, VideoProgress, View, blocking, cleanup,
-    computed, dynamic, effect, element_ref, px, relative, signal, spawn, stored, timer, untracked,
-    use_context, video_file, view, watch_scroll, when,
+    AccessibilityRole, Accessible, AdaptiveColor, Element, ElementRef, Interactive, IntoElement,
+    Memo, Owner, ParentElement, Signal, Stored, Styled, VideoInfo, VideoProgress, View, blocking,
+    cleanup, computed, dynamic, effect, element_ref, px, relative, signal, spawn, stored, timer,
+    untracked, use_context, video_file, view, watch_scroll, when,
 };
 use nsh_core::geometry::{Bounds, Points};
 use nsh_core::{LiveRegion, VideoFile};
 
 use super::List;
 use super::answer::picture::{LOOK, Screen, Spot};
+use super::lightbox::layer;
 use super::row::caption;
 use crate::platform::shell::chat::Stretch;
 use crate::ui::button::{Kind, compact};
@@ -88,29 +90,73 @@ impl Clips {
         self.player().update(Player::hush);
     }
 
-    fn play(self, row: RowKey, clip: ClipPath) {
+    fn play(self, row: RowKey, clip: ClipPath) -> Option<Turn> {
         let open = self.0.with(|store| Rc::clone(&store.open));
         let player = self.player();
-        let mut turn = None;
-        player.update(|player| turn = Some(player.play(row)));
-        let Some(turn) = turn else {
-            return;
-        };
+        let mut started = None;
+        player.update(|player| started = Some(player.play(row)));
+        let turn = started?;
         let opening = open(clip);
         drop(spawn(async move {
             let file = opening.recv().await.unwrap_or(Err(NoPlay::Unplayable));
             player.update(|player| player.opened(turn, file));
         }));
+        started
+    }
+}
+
+/// The play one card started. The panel and the window each have a card for the same message, and the
+/// one that is left keeps its card and hides late, so a card shows and ends no play but its own.
+#[derive(Clone, Copy)]
+struct Own {
+    clips: Clips,
+    row: RowKey,
+    turn: Signal<Option<Turn>>,
+}
+
+impl Own {
+    fn new(clips: Clips, row: RowKey) -> Self {
+        let turn = signal(None);
+        Self { clips, row, turn }
     }
 
-    fn stop(self, row: RowKey) {
+    fn play(self, clip: ClipPath) {
+        self.turn.set(self.clips.play(self.row, clip));
+    }
+
+    /// The play while it lasts, and whether it is paused.
+    fn state(self) -> Option<(Turn, bool)> {
+        let own = self.turn.get()?;
+        let state =
+            |player: &Player<_>| player.at(self.row).map(|(turn, paused, _)| (turn, paused));
+        self.clips
+            .player()
+            .with(state)
+            .filter(|(turn, _)| *turn == own)
+    }
+
+    /// The play and its file, once that is open.
+    fn open(self) -> Option<(Turn, VideoFile)> {
+        let own = self.turn.get()?;
+        self.clips
+            .player()
+            .with(|player| match player.at(self.row)? {
+                (turn, _, Clip::Open(file)) if turn == own => Some((turn, file.clone())),
+                _ => None,
+            })
+    }
+
+    fn stop(self) {
         // The conversation can be gone by the time its last card is.
-        let Some(player) = self.0.try_with(|store| store.player) else {
+        let Some(player) = self.clips.0.try_with(|store| store.player) else {
             return;
         };
-        let plays = untracked(|| player.try_get()).is_some_and(|player| player.at(row).is_some());
-        if plays {
-            player.update(|player| player.stop(row));
+        let plays = |turn| {
+            let player = untracked(|| player.try_get());
+            player.is_some_and(|player| player.at(self.row).is_some_and(|(now, ..)| now == turn))
+        };
+        if let Some(turn) = self.turn.get_untracked().filter(|&turn| plays(turn)) {
+            player.update(|player| player.stop(turn));
         }
     }
 }
@@ -143,29 +189,23 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
     let (frame, name) = (element_ref(), clip.name().to_owned());
     // Below the picture: the button, the seek bar and why nothing plays.
     let (under, button) = (element_ref(), element_ref());
-    let (at, height) = ((key, 0), stored(px(0.0)));
+    let at = (key, 0);
     let pressed = move || list.pressed(at, key, frame);
     let reshaped = move || list.pressed_still(at);
-    let state = move || {
-        clips
-            .player()
-            .with(|p| p.at(key).map(|(turn, paused, _)| (turn, paused)))
-    };
-    let playing = computed(move || {
-        clips.player().with(|player| match player.at(key)? {
-            (turn, _, Clip::Open(file)) => Some((turn, file.clone())),
-            _ => None,
-        })
-    });
+    let own = Own::new(clips, key);
+    let state = move || own.state();
+    let playing = computed(move || own.open());
     let refused = computed(move || {
         clips.player().with(|player| match player.at(key)? {
             (.., Clip::Refused(why)) => Some(*why),
             _ => None,
         })
     });
+    let turn = computed(move || playing.with(|playing| playing.as_ref().map(|(turn, _)| *turn)));
+    let expansion = Expansion::new(list, turn, button);
     let runs = computed(move || refused.get().is_none() && matches!(state(), Some((_, false))));
     let controls = signal(None::<Controls>);
-    stop_out_of_sight(frame, clips, key);
+    stop_out_of_sight(frame, own, expansion);
 
     let (play, pause) = (
         strings.get(Text::ChatVideoPlay),
@@ -184,21 +224,27 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
         Some((turn, true)) => clips.player().update(|player| player.resume(turn)),
         None => {
             pressed();
-            clips.play(key, clip.clone());
+            own.play(clip.clone());
         }
     };
     let play_or_pause = compact(label, Kind::Secondary, move || !list.active.get())
         .element_ref(&button)
         .on_press(press);
-    let position = strings.get(Text::ChatVideoPosition);
-    view()
+    let words = Words::new(&strings);
+    let row = move |controls: Controls| controls.row(&words, expansion);
+    let card = view()
         .element_ref(&frame)
+        .app_class(move || {
+            expansion
+                .over()
+                .then(|| "fixed inset-4 w-auto max-w-none".into())
+        })
         .on_layout(move |bounds: &Bounds<Points>| {
-            if height.replace(bounds.size.height) != bounds.size.height {
+            if expansion.resized(bounds.size.height) {
                 list.keep_in_view(at, under);
             }
         })
-        .role(AccessibilityRole::Group)
+        .role(move || expansion.role())
         .label(name.clone())
         .w(px(WIDTH))
         .max_w(relative(1.0))
@@ -208,7 +254,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
         .rounded(px(10.0))
         .border(px(1.0))
         .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .bg(move || expansion.ground())
         .child(body(name).truncate())
         .child(dynamic(move || {
             playing.get().map(|(turn, file)| {
@@ -219,7 +265,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                         controls.set(None);
                     }
                 });
-                picture(clips, made, file, move || !runs.get(), reshaped)
+                picture(clips, made, file, move || !runs.get(), reshaped, expansion)
             })
         }))
         .child(
@@ -227,29 +273,191 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                 .element_ref(&under)
                 .flex_col()
                 .gap(px(8.0))
-                .child(buttons(play_or_pause, button, controls, position))
-                .child(when(
-                    move || refused.get().is_some(),
-                    move || {
-                        let says = refused.get().map(|why| strings.get(why.text()));
-                        view()
-                            .accessibility_live_region(|| LiveRegion::Polite)
-                            .child(caption(says.unwrap_or_default()))
-                    },
-                )),
-        )
+                .child(buttons(play_or_pause, controls, expansion, row))
+                .child(why_not(refused, strings)),
+        );
+    expansion.around(card)
 }
 
-/// Play or Pause, then the seek bar and the time while a video is open. When those go, the focus in
-/// them goes to `play`.
+/// The line saying why nothing plays, while something is `refused`.
+fn why_not(refused: Memo<Option<NoPlay>>, strings: Rc<Strings>) -> impl IntoElement {
+    when(
+        move || refused.get().is_some(),
+        move || {
+            let says = refused.get().map(|why| strings.get(why.text()));
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(caption(says.unwrap_or_default()))
+        },
+    )
+}
+
+/// Whether a card's video is over the chat.
+#[derive(Clone, Copy)]
+struct Expansion {
+    list: Stored<List>,
+    turn: Memo<Option<Turn>>,
+    /// The play that was expanded, its visit, and the height its card had in the message.
+    opened: Signal<Option<(Turn, u64, Points)>>,
+    /// The visit and the height, while both last.
+    now: Memo<Option<(u64, Points)>>,
+    /// The height the card has in the message.
+    height: Stored<Points>,
+    /// Expand, which is Close while the card is over the chat.
+    button: ElementRef,
+    /// Play or Pause.
+    play: ElementRef,
+    /// The focus is on its way back from over the chat.
+    returning: Stored<bool>,
+}
+
+impl Expansion {
+    fn new(list: List, turn: Memo<Option<Turn>>, play: ElementRef) -> Self {
+        let visit = list.visit;
+        let opened = signal(None);
+        let now = computed(move || {
+            let (of, during, height) = opened.get()?;
+            (turn.get() == Some(of) && visit.get() == Some(during)).then_some((during, height))
+        });
+        let expansion = Self {
+            list: stored(list),
+            turn,
+            opened,
+            now,
+            height: stored(px(0.0)),
+            button: element_ref(),
+            play,
+            returning: stored(false),
+        };
+        // A play that ends by itself takes the card back, and the focus was in it.
+        effect(move || {
+            if now.with(Option::is_none) && opened.with_untracked(Option::is_some) {
+                expansion.go_back(play);
+            }
+        });
+        // The history can drop the message as newer ones come, and the card goes with it.
+        cleanup(move || {
+            let Some((_, during, _)) = opened.get_untracked() else {
+                return;
+            };
+            list.conversation.pictures.video_closes(during);
+            if untracked(|| visit.try_get()) == Some(Some(during)) {
+                list.field.focus();
+            }
+        });
+        expansion
+    }
+
+    fn over(self) -> bool {
+        self.now.with(Option::is_some)
+    }
+
+    fn role(self) -> AccessibilityRole {
+        if self.over() {
+            AccessibilityRole::Dialog
+        } else {
+            AccessibilityRole::Group
+        }
+    }
+
+    /// The card's own fill is see-through, and the header and the box would show through it.
+    fn ground(self) -> AdaptiveColor {
+        if self.over() {
+            theme().popover
+        } else {
+            theme().card
+        }
+    }
+
+    /// Takes the card's new height, and whether that is another one in its message.
+    fn resized(self, height: Points) -> bool {
+        self.now.with_untracked(Option::is_none) && self.height.replace(height) != height
+    }
+
+    /// The system takes the card out and puts it back at each turn, and the focus in it with it.
+    fn turn(self) {
+        if self.now.with_untracked(Option::is_some) {
+            self.close();
+        } else if let Some((turn, visit)) = self
+            .turn
+            .get_untracked()
+            .zip(self.list.get().visit.get_untracked())
+            .filter(|(_, visit)| self.list.get().conversation.pictures.video_opens(*visit))
+        {
+            self.opened.set(Some((turn, visit, self.height.get())));
+            self.button.focus();
+        }
+    }
+
+    fn close(self) {
+        self.go_back(self.button);
+    }
+
+    /// Puts the card back in its message, and the focus on `to` there if it is in view.
+    fn go_back(self, to: ElementRef) {
+        let Some((_, during, _)) = self.opened.get_untracked() else {
+            return;
+        };
+        self.opened.set(None);
+        let list = self.list.get();
+        list.conversation.pictures.video_closes(during);
+        self.returning.replace(true);
+        list.hand_back(Some(to), during, move || {
+            self.returning.try_with(|returning| *returning = false);
+        });
+    }
+
+    /// The message keeps the card's room while it is over the chat, so nothing there moves.
+    fn around(self, card: View) -> View {
+        view()
+            .style_with(move |s| match self.now.get() {
+                Some((_, height)) => s.h(height),
+                None => s,
+            })
+            .child(dynamic(move || {
+                let (visit, _) = self.now.get()?;
+                let close = move || self.close();
+                // Esc and Close are the keyboard's and a screen reader's.
+                let behind = layer(self.list.get(), visit, close)
+                    .focusable(false)
+                    .accessibility_elements_hidden(true);
+                Some(behind.on_press(close))
+            }))
+            .child(card)
+    }
+}
+
+struct Words {
+    position: String,
+    expand: String,
+    collapse: String,
+}
+
+impl Words {
+    fn new(strings: &Strings) -> Self {
+        Self {
+            position: strings.get(Text::ChatVideoPosition),
+            expand: strings.get(Text::ChatExpand),
+            collapse: strings.get(Text::ChatCollapse),
+        }
+    }
+}
+
+/// Play or Pause, then the `row` of a video that is open. When that goes, the focus in it goes to
+/// Play, unless it is on its way back from over the chat.
 fn buttons(
     play_or_pause: impl IntoElement,
-    play: ElementRef,
     controls: Signal<Option<Controls>>,
-    position: String,
+    expansion: Expansion,
+    row: impl Fn(Controls) -> View + 'static,
 ) -> View {
     let bar = element_ref();
-    hand_on_focus(bar, move || controls.with(|_| ()), play);
+    let to_play = move || {
+        if !expansion.returning.get() {
+            expansion.play.focus();
+        }
+    };
+    hand_on_focus(bar, move || controls.with(|_| ()), to_play);
     view()
         .flex_row()
         .items_center()
@@ -258,7 +466,7 @@ fn buttons(
         .child(dynamic(move || {
             controls
                 .get()
-                .map(|controls| controls.row(position.clone()).element_ref(&bar))
+                .map(|controls| row(controls).element_ref(&bar))
         }))
 }
 
@@ -268,6 +476,7 @@ fn picture(
     file: VideoFile,
     paused: impl Fn() -> bool + 'static,
     resizes: impl Fn() + 'static,
+    expansion: Expansion,
 ) -> impl IntoElement {
     let turn = controls.turn;
     let shape = signal(16.0 / 9.0);
@@ -277,6 +486,12 @@ fn picture(
         .w_full()
         .max_h(px(TALLEST))
         .aspect_ratio(move || shape.get())
+        // As large as the room it is given, in its own shape.
+        .app_class(move || {
+            expansion
+                .over()
+                .then(|| "flex-1 min-h-0 max-h-none aspect-auto".into())
+        })
         .rounded(px(6.0))
         .paused(paused)
         .on_load(move |info: &VideoInfo| {
@@ -325,12 +540,22 @@ impl Controls {
         self.time.set(to);
     }
 
-    /// The seek bar and the time.
-    fn row(self, position: String) -> View {
+    /// The seek bar, the time, and Expand once the video has its shape, which then is Close.
+    fn row(self, words: &Words, expansion: Expansion) -> View {
+        let (expand, collapse) = (words.expand.clone(), words.collapse.clone());
+        let label = move || {
+            if expansion.over() {
+                collapse.clone()
+            } else {
+                expand.clone()
+            }
+        };
         view()
             .flex_1()
             .min_w(px(0.0))
             .flex_row()
+            // At large text the time and the button go under the bar.
+            .flex_wrap()
             .items_center()
             .gap(px(8.0))
             .child(
@@ -340,8 +565,8 @@ impl Controls {
                     // Anywhere by pointer, and a hundredth of the video by key.
                     .step(0.0)
                     .disabled(move || self.length.get() <= 0.0)
-                    .accessibility_label(Some(position.into()))
-                    .app_class("flex-1 min-w-0")
+                    .accessibility_label(Some(words.position.clone().into()))
+                    .app_class("flex-1 min-w-24")
                     .track_class(Some("h-6 justify-center".into()))
                     .indicator_class(Some("h-1 rounded-full bg-muted".into()))
                     .range_class(Some("h-1 rounded-full bg-primary".into()))
@@ -354,6 +579,11 @@ impl Controls {
             .child(caption(move || {
                 format!("{} / {}", clock(self.time.get()), clock(self.length.get()))
             }))
+            .child(
+                compact(label, Kind::Secondary, move || self.length.get() <= 0.0)
+                    .element_ref(&expansion.button)
+                    .on_press(move || expansion.turn()),
+            )
     }
 }
 
@@ -371,12 +601,12 @@ fn clock(seconds: f64) -> String {
 /// Ends the play in `frame` once its card is out of sight: scrolled fully off its list, unmounted, as
 /// every row is when its host hides, or in a window that hides while its host stays, as the Mac's do
 /// with the app. A window under others, or without the focus, still shows.
-fn stop_out_of_sight(frame: ElementRef, clips: Clips, row: RowKey) {
-    cleanup(move || clips.stop(row));
+fn stop_out_of_sight(frame: ElementRef, own: Own, expansion: Expansion) {
+    cleanup(move || own.stop());
     let window = current_window();
     effect(move || {
         if window.state().is_some_and(|state| !state.visible) {
-            clips.stop(row);
+            own.stop();
         }
     });
     let Some(screen) = use_context::<Screen>() else {
@@ -384,27 +614,28 @@ fn stop_out_of_sight(frame: ElementRef, clips: Clips, row: RowKey) {
     };
     let spot = Spot::new(frame, screen);
     let (owner, looking) = (Owner::current(), stored(false));
-    watch_scroll(
-        move || screen.list.node(),
-        move |_| {
-            let plays = clips
-                .player()
-                .with_untracked(|player| player.at(row).is_some());
-            if !plays || looking.replace(true) {
-                return;
-            }
-            owner.run(|| {
-                drop(spawn(async move {
-                    timer(LOOK).await;
-                    // A scroll from here on is looked at anew.
-                    looking.replace(false);
-                    if spot.away().await >= 0.0 {
-                        clips.stop(row);
-                    }
-                }));
-            });
-        },
-    );
+    let look = move || {
+        if untracked(|| own.state()).is_none() || looking.replace(true) {
+            return;
+        }
+        owner.run(|| {
+            drop(spawn(async move {
+                timer(LOOK).await;
+                // A scroll from here on is looked at anew.
+                looking.replace(false);
+                if spot.away().await >= 0.0 {
+                    own.stop();
+                }
+            }));
+        });
+    };
+    watch_scroll(move || screen.list.node(), move |_| look());
+    // The chat can have moved on under an expanded card, which goes back to its message.
+    effect(move || {
+        if !expansion.over() {
+            look();
+        }
+    });
 }
 
 #[cfg(test)]

@@ -35,6 +35,7 @@ impl Window {
         Limits {
             bound,
             draw: drawing(bound),
+            refused_draws: 0,
         }
     }
 }
@@ -45,6 +46,8 @@ pub(crate) struct Limits {
     /// The most bytes of JSON, everything included.
     pub(crate) bound: usize,
     pub(crate) draw: Option<ToolSchema>,
+    /// The run's rounds so far that held a refused compact drawing.
+    pub(crate) refused_draws: u32,
 }
 
 /// The one place that picks the drawing tool a local request of at most `bound` bytes is offered: the

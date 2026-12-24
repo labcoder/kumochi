@@ -88,6 +88,8 @@ enum Stage {
     Check(u64, Option<ShortcutChord>),
     Writing(Write),
     Blocked,
+    /// The pair is gone; the chord it last confirmed is still heard, for a failed link's line.
+    Offline,
 }
 
 /// A Settings reply alone is never a native input lease.
@@ -133,8 +135,19 @@ impl Binding {
         self.move_to(Stage::Idle, None);
     }
 
+    /// The pair is gone, and any edit with it. The chord it last confirmed stays the live route;
+    /// one that couldn't be heard, or that no pair ever named, stays off.
     pub fn disconnected(&mut self) {
+        let heard = self.named().is_some();
         if self.committed.take().is_some() {
+            let stage = if heard { Stage::Offline } else { Stage::Idle };
+            self.move_to(stage, None);
+        }
+    }
+
+    /// Nothing is heard any more: the shell quits, or its profile is being erased.
+    pub fn close(&mut self) {
+        if self.committed.take().is_some() || matches!(self.stage, Stage::Offline) {
             self.move_to(Stage::Idle, None);
         }
     }
@@ -174,12 +187,14 @@ impl Binding {
 
     #[must_use]
     pub fn route(&self) -> Route {
+        let live = |chord| match chord {
+            Some(super::DEFAULT) => Target::Default,
+            Some(chord) => Target::Custom(chord),
+            None => Target::Off,
+        };
         let target = match self.stage {
-            Stage::Idle if !self.unconfirmed => match self.chord() {
-                Some(super::DEFAULT) => Target::Default,
-                Some(chord) => Target::Custom(chord),
-                None => Target::Off,
-            },
+            Stage::Idle if !self.unconfirmed => live(self.chord()),
+            Stage::Offline => live(Some(self.named)),
             Stage::Capture(owner) => Target::Capture(owner),
             Stage::Practice(owner) => self
                 .chord()
@@ -199,10 +214,12 @@ impl Binding {
         self.checked && self.route() == (Route { serial, target })
     }
 
-    /// Whether the live route `serial` is the current one and its listener checked it.
+    /// Whether the live route `serial` is the current one, its listener checked it, and the pair's
+    /// own settings named its chord, so it may start something. A lost pair's chord never may.
     #[must_use]
     pub fn live(&self, serial: u64) -> bool {
-        self.checked && serial == self.serial && self.route().target.live()
+        let named = self.committed.is_some();
+        named && self.checked && serial == self.serial && self.route().target.live()
     }
 
     pub fn act(&mut self, owner: u64, action: Action) {

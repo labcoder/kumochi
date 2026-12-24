@@ -18,7 +18,7 @@ use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
 /// The card's height under its first line's top, less a 4-point margin.
-const ROOM: f32 = 61.0;
+pub(super) const ROOM: f32 = 61.0;
 const ROLL_MS: f32 = 160.0;
 
 /// How many lines a reply takes on the card, and whether the line under it fits too.

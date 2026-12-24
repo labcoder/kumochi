@@ -30,7 +30,7 @@ pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumoc
 
 /// Kumochi's own documents: where the repository keeps each, and the name the package gives
 /// it. About opens them by that name.
-pub const DOCUMENTS: [(&str, &str); 5] = [
+pub const DOCUMENTS: [(&str, &str); 6] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
     ("assets/licenses/CC-BY-4.0.txt", "parakeet-license.txt"),
@@ -38,6 +38,10 @@ pub const DOCUMENTS: [(&str, &str); 5] = [
     (
         "assets/licenses/BigScience-Open-RAIL-M.txt",
         "supertonic-license.txt",
+    ),
+    (
+        "assets/licenses/LFM-Open-License-1.0.txt",
+        "lfm3-audio-license.txt",
     ),
 ];
 
@@ -665,6 +669,10 @@ pub const SCREEN_FAULT_ENV: &str = "KUMOCHI_SCREEN_FAULT";
 /// Whether a user may point Kumochi at a model server on this machine's loopback address. Off:
 /// no setting, saved choice or job can reach one until a release turns it on.
 pub const LOCAL_CHAT: bool = false;
+
+/// Whether that server may be sent pictures. Off: no request to it carries one, and Settings doesn't
+/// ask the user to allow it.
+pub const LOCAL_PICTURES: bool = false;
 
 /// The oldest Ollama that can answer: the first that takes a name it runs only on this computer
 /// (docs/development/engines.md, "Before each run"). `docs/user/tuning.md` names it too.

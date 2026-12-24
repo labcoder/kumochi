@@ -709,12 +709,22 @@ pub(in crate::platform) fn settings_at(generation: u64, position: DockPosition) 
     }
 }
 
+/// The chat's status alone, with nothing in the foreground.
+fn projected(
+    shell: &Shell,
+    now: Instant,
+    at: std::time::SystemTime,
+) -> kumochi_shell_core::presence::kumo::task::Projection<'_> {
+    let runs = shell.chat.runs();
+    shell.attention.project(&runs, Facts::READY, now, at)
+}
+
 #[test]
 fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() {
     use kumochi_protocol::message::{
         Phase, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadKind, ThreadRow, WorkingTask,
     };
-    use kumochi_shell_core::presence::kumo::{Facts, Run};
+    use kumochi_shell_core::presence::kumo::Run;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let mut shell = Shell::new(LinkHandle::detached());
@@ -769,17 +779,12 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         shell.attention.working(),
         Some(WorkingTask { thread: task, run })
     );
-    assert_eq!(
-        shell.attention.project(Facts::READY, now, at).facts.run,
-        Run::Thinking
-    );
+    assert_eq!(projected(&shell, now, at).facts.run, Run::Thinking);
     assert!(shell.apply(phase(1, task, run, Phase::Done)).is_none());
-    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert_eq!(projected(&shell, now, at).notice, None);
     assert!(shell.apply(notice(1)).is_none());
     assert_eq!(
-        shell
-            .attention
-            .project(Facts::READY, now, at)
+        projected(&shell, now, at)
             .notice
             .map(|row| row.title.as_str()),
         Some("Task eight")
@@ -797,7 +802,7 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         "opened"
     );
     assert!(shell.apply(notice(1)).is_none());
-    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert_eq!(projected(&shell, now, at).notice, None);
 }
 
 /// A shell with its dock bound and placed at the center, so a failed link asks the tray to offer
@@ -4369,6 +4374,121 @@ fn a_stopped_link_arms_only_retry_and_quit() {
     assert_eq!(owed(&mut shell), ["retry", "reconnecting", "withdraw"]);
 }
 
+/// The user's own shortcut stays armed through a loss. While the link tries again it starts
+/// nothing; once it failed, a double tap and a hold each show its line and send nothing, then or
+/// after the brain is back. A quit lets go of it. Mutations: drop the shortcut with the pair; arm
+/// the default; drop the unheard hold; answer it before the link failed; keep it through a quit.
+#[test]
+fn a_saved_shortcut_shows_a_failed_links_line_and_sends_nothing() {
+    let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+    let now = Instant::now();
+    let (link, heard) = recording();
+    let (mut shell, _) = placed(link, now);
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    let saved = |generation| {
+        let mut settings = settings_at(generation, DockPosition::TopCenter);
+        let LinkEvent::Settings { view, .. } = &mut settings else {
+            unreachable!()
+        };
+        view.shortcut = ShortcutView::Custom(chord);
+        settings
+    };
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(saved(1));
+    let mut at = now;
+    let mut presses = |shell: &mut Shell, line: Option<Text>| {
+        let route = shell.shortcut.route;
+        assert_eq!(route.target, ShortcutTarget::Custom(chord));
+        let checked = ShortcutEvent::Checked(route.serial, Listener::Ready);
+        shell.native(NativeEvent::Shortcut(checked), at);
+        let lease = ShortcutLease {
+            serial: route.serial,
+            epoch: 9,
+        };
+        for effect in [KeyEffect::CheckedOpen(lease), KeyEffect::HoldUnheard] {
+            at += Duration::from_secs(60);
+            shell.native(NativeEvent::Tick, at);
+            owed(shell);
+            shell.native(NativeEvent::Keys { stamp: 1, effect }, at);
+            let opened = owed(shell).contains(&"peek Some(Open)".to_owned());
+            assert_eq!(opened, line.is_some(), "{effect:?}");
+            if let Some(line) = line {
+                assert_eq!(shell.copy.status_word(), line, "{effect:?}");
+            }
+            assert!(shell.panel().is_none(), "{effect:?} opened nothing");
+        }
+    };
+    controls(&heard);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    presses(&mut shell, None);
+    shell.apply(failed());
+    presses(&mut shell, Some(Text::Failed));
+
+    shell.apply(LinkEvent::Connected(session(2)));
+    shell.apply(saved(2));
+    assert_eq!(shell.shortcut.route.target, ShortcutTarget::Custom(chord));
+    assert_eq!(controls(&heard), [], "nothing was kept to send");
+
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(failed());
+    assert!(shell.ask_quit().is_some());
+    assert_eq!(shell.shortcut.route.target, ShortcutTarget::Off);
+}
+
+/// A stopped shell under the user's own shortcut, its lease from before the brain comes back.
+fn stopped_under_a_shortcut(now: Instant) -> (Shell, ShortcutLease) {
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(failed());
+    let serial = shell.shortcut.route.serial;
+    let checked = ShortcutEvent::Checked(serial, Listener::Ready);
+    shell.native(NativeEvent::Shortcut(checked), now);
+    (shell, ShortcutLease { serial, epoch: 9 })
+}
+
+/// A press from before the brain came back opens nothing on the new pair, before its settings name
+/// the shortcut or after. Mutation: let the lost pair's shortcut start something.
+#[test]
+fn a_press_from_a_lost_pair_opens_nothing_on_the_next() {
+    let now = Instant::now();
+    let (mut shell, lease) = stopped_under_a_shortcut(now);
+    let _ratchet = crate::platform::shortcut::tests::Ratchet::at(lease.serial, lease.epoch);
+    crate::platform::shortcut::CLOSED_THROUGH.store(0, std::sync::atomic::Ordering::SeqCst);
+    assert!(lease.current(), "the keys still hold it");
+    shell.apply(LinkEvent::Connected(session(2)));
+    let open = KeyEffect::CheckedOpen(lease);
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_none(), "before the pair's settings");
+    shell.apply(settings_at(2, DockPosition::TopCenter));
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_none(), "after them");
+}
+
+/// The system's quit lets go of a stopped shell's shortcut as it begins, and a press already queued
+/// then shows nothing. Mutations: close it only for the tray's quit; show the line while quitting.
+#[test]
+fn a_begun_quit_closes_a_stopped_shells_shortcut() {
+    let now = Instant::now();
+    let (mut shell, lease) = stopped_under_a_shortcut(now);
+    let later = now + Duration::from_secs(60);
+    shell.native(NativeEvent::Tick, later);
+    owed(&mut shell);
+    assert!(shell.link.begin_quit(), "as `Quit::begin` does first");
+    let (proved, _proof) = async_channel::bounded(1);
+    shell.native(NativeEvent::QuitBegun(proved), later);
+    assert_eq!(shell.shortcut.route.target, ShortcutTarget::Off);
+    owed(&mut shell);
+    for effect in [KeyEffect::CheckedOpen(lease), KeyEffect::HoldUnheard] {
+        shell.native(NativeEvent::Keys { stamp: 1, effect }, later);
+        assert!(owed(&mut shell).is_empty(), "{effect:?}");
+    }
+    press(&mut shell, Press::Hold(GestureId(3)), later);
+    assert_eq!(owed(&mut shell), ["talk escape GestureId(3)"]);
+}
+
 /// A stop after the dock's placement already failed can't place it for Retry, so the shell
 /// quits as before. Mutation: place it for Retry anyway, which waits on nothing.
 #[test]
@@ -4417,6 +4537,121 @@ fn task_phase(phase: Phase) -> LinkEvent {
     run_phase(2, 7, phase)
 }
 
+fn reply_data(message: DataToShell) -> LinkEvent {
+    LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    }
+}
+
+/// Mutations: end Thinking at Answering, when hidden text arrives, or not at the reveal; keep it
+/// past a work row, the answer's end, or a stop in either phase.
+#[test]
+fn thinking_lasts_until_the_answer_shows_something_or_ends() {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+
+    let run = RunId(5);
+    let text = |delta: &str| {
+        reply_data(DataToShell::AssistantText {
+            run,
+            delta: delta.into(),
+        })
+    };
+    let runs = |shell: &mut Shell| {
+        let facts = told(shell).0.into_iter();
+        facts.map(|told| told.facts.run).collect::<Vec<_>>()
+    };
+    let thinking = || {
+        let mut link = LinkHandle::detached();
+        let stops = link.record_controls();
+        let (mut shell, _) = placed(link, Instant::now());
+        shell.apply(LinkEvent::Connected(session(1)));
+        shell.apply(settings_at(1, DockPosition::Center));
+        shell.apply(run_phase(1, 5, Phase::Thinking));
+        shell.chat_settle(Instant::now());
+        assert_eq!(runs(&mut shell).last(), Some(&Run::Thinking));
+        (shell, stops)
+    };
+    let answering = || {
+        let (mut shell, stops) = thinking();
+        shell.apply(run_phase(1, 5, Phase::Answering));
+        shell.chat_settle(Instant::now());
+        assert_eq!(runs(&mut shell), [], "no words yet");
+        (shell, stops)
+    };
+    let hidden = || {
+        let (mut shell, stops) = answering();
+        for event in [
+            reply_data(DataToShell::ReplySpeech { run, spoken: true }),
+            text("One. "),
+            reply_data(DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            }),
+        ] {
+            shell.apply(event);
+            shell.chat_settle(Instant::now());
+        }
+        assert_eq!(runs(&mut shell), [], "the words wait for the voice");
+        (shell, stops)
+    };
+
+    let (mut shell, _stops) = hidden();
+    let due = shell
+        .chat
+        .runs()
+        .pace_deadline()
+        .expect("hidden words wait");
+    shell.chat_settle(due);
+    assert_eq!(runs(&mut shell), [Run::None], "the words show");
+
+    let stopped = |shell: &mut Shell, why| {
+        assert!(shell.stop_moving());
+        shell.chat_settle(Instant::now());
+        assert_eq!(runs(shell), [Run::None], "{why}");
+    };
+    let (mut shell, _stops) = hidden();
+    stopped(&mut shell, "a stop shows the words");
+    let (mut shell, _stops) = answering();
+    stopped(&mut shell, "a stop before any words");
+    let (mut shell, _stops) = thinking();
+    stopped(&mut shell, "a stop before the answer began");
+
+    for (event, why) in [
+        (text("One."), "words nothing speaks"),
+        (
+            reply_data(DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            }),
+            "a work row",
+        ),
+        (reply_data(DataToShell::RunEnd { run }), "no words"),
+        (run_phase(1, 5, Phase::Done), "done"),
+        (run_phase(1, 5, Phase::Interrupted), "stopped"),
+    ] {
+        let (mut shell, _stops) = answering();
+        shell.apply(event);
+        assert_eq!(runs(&mut shell), [Run::None], "{why}");
+    }
+    let (mut shell, _stops) = thinking();
+    shell.apply(reply_data(DataToShell::RunEnd { run }));
+    assert_eq!(runs(&mut shell), [Run::None], "its data ended first");
+    let (mut shell, _stops) = answering();
+    shell.apply(text("\n"));
+    assert_eq!(runs(&mut shell), [], "a blank line shows no words");
+    shell.apply(run_phase(1, 5, Phase::Failed));
+    assert!(
+        matches!(runs(&mut shell)[..], [Run::Failed(_)]),
+        "a failure takes its place"
+    );
+}
+
 #[test]
 fn kumo_hears_each_change_of_the_link_and_of_a_task_once() {
     let now = Instant::now();
@@ -4442,6 +4677,10 @@ fn kumo_hears_each_change_of_the_link_and_of_a_task_once() {
         "Kumo's chat thinks, told once"
     );
     shell.apply(run_phase(1, 5, Phase::Answering));
+    shell.apply(reply_data(DataToShell::AssistantText {
+        run: RunId(5),
+        delta: "Hello.".into(),
+    }));
     assert_eq!(
         told(&mut shell).0,
         [Told::only(Facts::READY)],
@@ -4670,9 +4909,19 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
         },
         bytes: 17,
     };
+    // Free, so the credit counted below is the hints' alone.
+    let words = |run| LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::AssistantText {
+            run: RunId(run),
+            delta: "Hello.".into(),
+        },
+        bytes: 0,
+    };
     let shown = |shell: &Shell| shell.kumo.facts.reply_expression;
 
     shell.apply(state(7, Phase::Answering));
+    shell.apply(words(7));
     shell.apply(hint(7, ReplyMood::Happy));
     assert_eq!(shown(&shell), Some(ReplyMood::Happy));
     assert_eq!(pair.granted(), 17, "a hint is credited once");
@@ -4697,6 +4946,7 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
         None,
         "a newer run ends the last reply's mood"
     );
+    shell.apply(words(8));
     shell.apply(hint(8, ReplyMood::Sad));
     assert_eq!(shown(&shell), Some(ReplyMood::Sad));
     shell.apply(hint(8, ReplyMood::Neutral));
@@ -4713,12 +4963,14 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
     assert_eq!(shown(&shell), None, "and no late hint brings it back");
 
     shell.apply(state(9, Phase::Answering));
+    shell.apply(words(9));
     shell.apply(hint(9, ReplyMood::Excited));
     assert_eq!(shown(&shell), Some(ReplyMood::Excited));
     shell.apply(state(9, Phase::Failed));
     assert_eq!(shown(&shell), None);
 
     shell.apply(state(10, Phase::Answering));
+    shell.apply(words(10));
     shell.apply(hint(10, ReplyMood::Sad));
     assert_eq!(shown(&shell), Some(ReplyMood::Sad));
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
