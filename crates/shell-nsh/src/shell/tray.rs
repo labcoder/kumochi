@@ -3,11 +3,13 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::DEFAULT_WARN_ON_WORKING_QUIT;
-use kumochi_shell_core::escape::Escape;
+use kumochi_shell_core::escape::{Escape, Panel};
+use kumochi_shell_core::presence::wanted::Event as SurfaceEvent;
 use kumochi_shell_core::settings::{QuitWarningAnswer, Save};
 
-use super::{Next, Owed, Pick, Request, Shell, WindowAsk};
+use super::{Act, Next, Offer, Owed, Pick, Request, Shell, WindowAsk};
 use crate::platform::TrayAnchor;
+use crate::platform::erase::Page;
 
 const SAVE_BY: Duration = Duration::from_secs(2);
 
@@ -374,6 +376,59 @@ impl Shell {
         if !self.quitting_or_restarting() {
             let act = self.ask_quit();
             self.owed.extend(act.map(Owed::Act));
+        }
+    }
+
+    /// A tray pick: a position is saved and wanted, a Retry counts only while the tray shows it,
+    /// once, and nothing counts after the quit.
+    pub(super) fn picked(&mut self, pick: Pick, now: Instant) -> Option<Request> {
+        if self.quit {
+            return None;
+        }
+        match pick {
+            Pick::Position(_) if self.inert() => None,
+            Pick::Open => {
+                if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
+                    self.surface(SurfaceEvent::TrayOpen, now);
+                }
+                None
+            }
+            Pick::Window(tab) => {
+                if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
+                    self.surface(SurfaceEvent::OpenWindow(tab), now);
+                }
+                None
+            }
+            Pick::Settings(target) => {
+                if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
+                    self.surface(SurfaceEvent::OpenSettings(target), now);
+                }
+                None
+            }
+            Pick::Position(position) => {
+                let pair = self.session.as_ref().map(|session| (&self.link, session));
+                self.prefs.apply_save(Save::DockPosition(position), pair);
+                let choice = self.prefs.dock_position_choice()?;
+                self.placing.want(choice.into(), &mut self.dock, now)
+            }
+            Pick::Retry(id) if self.offer == Offer::Shown(id) => {
+                self.offer = Offer::Retrying;
+                self.owed.extend([
+                    Owed::Act(Act::Retry(self.link.clone())),
+                    Owed::Act(Act::Reconnecting),
+                    Owed::Next(Next::Offer(None)),
+                ]);
+                None
+            }
+            Pick::Escape(shown) if self.escape_control(now) == Some(shown) => {
+                self.escape(Panel::Closed, now);
+                None
+            }
+            Pick::Retry(_) | Pick::Escape(_) => None,
+            Pick::Quit => {
+                self.ask_tray_quit();
+                None
+            }
         }
     }
 }

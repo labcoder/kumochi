@@ -1,3 +1,4 @@
+// Modified for Kumochi: a footnote the document did not open is text, not a link definition.
 //! Definition occurs in the [content] content type.
 //!
 //! ## Grammar
@@ -185,6 +186,25 @@ pub fn label_after(tokenizer: &mut Tokenizer) -> State {
                 tokenizer.events.len() - 1,
                 &[Name::DefinitionLabelString],
             );
+
+            // The document opens a footnote before this unless it is past the nesting limit, or
+            // indented under a definition. Its words are text there, not a link's address.
+            if tokenizer
+                .parse_state
+                .options
+                .constructs
+                .gfm_footnote_definition
+                && Slice::from_position(
+                    tokenizer.parse_state.bytes,
+                    &Position::from_exit_event(&tokenizer.events, tokenizer.tokenize_state.end),
+                )
+                .as_str()
+                .strip_prefix('^')
+                .is_some_and(|label| !label.is_empty() && !label.contains(['\t', '\n', ' ']))
+            {
+                tokenizer.tokenize_state.end = 0;
+                return State::Nok;
+            }
 
             tokenizer.enter(Name::DefinitionMarker);
             tokenizer.consume();

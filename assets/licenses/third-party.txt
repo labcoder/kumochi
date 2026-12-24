@@ -14,7 +14,7 @@ shell-core adapts one more file (below), and the optional updater isn't linked.
 [markdown-rs](https://crates.io/crates/markdown/1.0.0) is vendored under `vendor/markdown/`
 with its [MIT license](vendor/markdown/license). `patch.diff` records the list-item fix from
 [upstream pull request 267](https://github.com/wooorm/markdown-rs/pull/267) and the local
-Setext heading fix.
+Setext heading fix and nesting limit.
 
 ## CLDR number spell-out data
 

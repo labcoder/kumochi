@@ -25,7 +25,8 @@ There is no model picker.
 In NativeShell, the tab shows each part on one line: what it does, its installation and load
 status, and its size, such as **Speech to text · Installed · 670 MB**. Its buttons say
 **Install** and **Remove**. Screen readers also hear the model's name, and each part's buttons
-say which model they act on.
+say which model they act on. Removing a voice while it's speaking stops the sound and keeps the
+answer's text.
 **Speak answers aloud** saves a preference and never downloads a model. The first spoken replies
 install turns the preference on only if you haven't already set it. **Installed · ready**
 (**Installed** in NativeShell) describes the voice model. Spoken replies also need an available

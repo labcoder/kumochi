@@ -568,7 +568,8 @@ without its own saved choice a typed run ends with `ModelUnavailable` and Open S
 `default_model` is never rewritten; remove the key to reset it.
 
 `local_server` is the model server on this computer the user saved. The brain checks it as it
-starts, after each save and when asked again, and never while `LOCAL_CHAT` is off (see
+starts, after each save, when asked again and when a turn comes to one that isn't ready, and never
+while `LOCAL_CHAT` is off (see
 [engines](engines.md#the-local-servers-check)). Nothing else names the server: choices and tasks
 carry a name worked out from that endpoint and model, so changing either one, here or by hand, makes
 it another server, and changing it back makes it the same one again.
@@ -745,8 +746,14 @@ stateDiagram-v2
   Ollama's servers.
 - **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
   that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
+- **Finding keeps the focus.** Enter leaves it in the address, and Find models isn't disabled while a
+  list is read, since the system takes the focus from a disabled control. A second press asks nothing, and
+  neither does one while a server is being saved, whose list it would replace.
 - **One read of an address at a time.** A list read has its own place in the queue of settings
   answers, so a refused read ends the wait and never marks a setting as not saved.
+- **Pictures are asked for only where they can go.** While `LOCAL_PICTURES` is off, as in every
+  build now, the brain sends the server none, and the section has no switch for them
+  (`LocalSection::pictures`).
 - **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
   server and model the user saw, so it's dropped once another is saved. The yes is refused while the
   list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
@@ -887,6 +894,8 @@ In NativeShell, provider actions wrap within the available width in both Setting
 Wrapping keeps the original tab order. Welcome still omits Disconnect and the GitHub row.
 A button stays mounted, and so keeps the keyboard focus, while its row offers the same action under
 the same words. Its press sends the action of the row as it shows then, never the one it was made with.
+A row takes its Check away as it starts checking, so a Check with the focus stays until the focus
+leaves: while the row doesn't offer it, it looks and reads as unavailable, and a press does nothing.
 
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as

@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; a focus scroll follows a target that moves (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; a focus scroll follows a target that moves; a trackpad goes on from what shows as rows land past an edge (docs/development/shell-nsh.md).
 //! Scroll views: offsets, wheel / trackpad / keyboard scrolling,
 //! snapping, sticky cells, zooming, the core's scroll requests, scroll
 //! events.
@@ -694,12 +694,15 @@ fn unstretched(p: f32, min: f32, max: f32, r: Rubber) -> f32 {
 /// shown)` after it. Past an edge a move further out stretches the content
 /// ([`stretched`]), and a move back takes the stretch back one to one, as
 /// AppKit's does (what goes past the edge then scrolls the content).
+/// Rows that land at an edge can leave content that was stretched there
+/// within the limits: the move goes on from where it shows, not from the
+/// fingers' travel past the old edge (Kumochi, OSC-1978).
 fn gesture_move(raw: f32, p: f32, d: f32, min: f32, max: f32, r: Rubber) -> (f32, f32) {
     if (p < min && d > 0.0) || (p > max && d < 0.0) {
         let shown = p + d;
         return (unstretched(shown, min, max, r), shown);
     }
-    let raw = raw + d;
+    let raw = if p > min && p < max { p } else { raw } + d;
     (raw, stretched(raw, min, max, r))
 }
 
@@ -4479,6 +4482,34 @@ mod tests {
             assert!((back - p).abs() < 1e-2, "{p} {back}");
         }
         assert_eq!(stretched(900.0, 0.0, 600.0, refresh), 615.0);
+    }
+
+    /// A page of rows lands while fingers hold content past an edge: above the
+    /// start it moves the content and the gesture along (`scroll_by`), below
+    /// the end it only makes room. The next move goes on from what shows,
+    /// either way the fingers go.
+    #[test]
+    fn a_page_landing_past_an_edge_leaves_the_fingers_where_the_content_shows() {
+        let r = Rubber {
+            bounces: true,
+            refresh: None,
+        };
+        let page = 4108.0;
+        for d in [5.0, -5.0] {
+            let p = -24.0;
+            let raw = unstretched(p, 0.0, 600.0, r);
+            let shown = p + page;
+            assert_eq!(
+                gesture_move(raw + page, shown, d, 0.0, 600.0 + page, r),
+                (shown + d, shown + d)
+            );
+            let p = 624.0;
+            let raw = unstretched(p, 0.0, 600.0, r);
+            assert_eq!(
+                gesture_move(raw, p, d, 0.0, 600.0 + page, r),
+                (p + d, p + d)
+            );
+        }
     }
 
     /// Let go past an edge, a view springs back as AppKit's

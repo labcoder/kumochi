@@ -245,6 +245,7 @@ fn local_server(status: Option<LocalStatus>) -> LocalSection {
         status,
         rows: local_rows(Some(0)),
         more: true,
+        pictures: true,
         ..LocalSection::default()
     }
 }
@@ -2323,6 +2324,7 @@ fn the_suggested_models_are_picked_by_name() {
 
 /// The screenshots switch asks of the server and model it was shown for. Another gets a switch of
 /// its own, and a press on the old one asks nothing. A yes can be taken back whatever the model reads.
+/// A build that sends the server no pictures has no switch and doesn't speak of screenshots.
 #[test]
 fn a_screenshots_switch_answers_only_for_its_own_model() {
     let mut page = Saving::open(Section::Models, 520.0, 1.0);
@@ -2374,6 +2376,63 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
         }
         old = mine;
     }
+    page.show(|s| {
+        s.local = Some(Arc::new(LocalSection {
+            pictures: false,
+            ..local_server(None)
+        }));
+    });
+    let words = page.words();
+    assert!(words.contains(&catalog().get(Text::LocalSwitching)));
+    assert!(!words.iter().any(|said| said.contains("creenshots")));
+}
+
+/// Someone who looks for a server stays where they pressed: Enter keeps the focus in the address, and
+/// Find models isn't disabled while the list is read, since the system takes the focus from a disabled
+/// control. Mutations: let Enter end the edit; disable the button while it's busy.
+#[test]
+fn looking_for_a_server_keeps_the_focus() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    for busy in [false, true] {
+        page.show(move |s| {
+            s.local = Some(Arc::new(LocalSection {
+                typed: "127.0.0.1:11434".to_owned(),
+                busy,
+                ..LocalSection::default()
+            }));
+        });
+        let find = catalog().get(Text::LocalFind);
+        let texts = page.page.texts();
+        let (words, ..) = texts
+            .iter()
+            .find(|(.., text)| *text == find)
+            .expect("Find models");
+        let path = path_from_root(&page.page.items, *words);
+        let now = page.page.items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if path.contains(id) && props.accessibility.role == AccessibilityRole::Button =>
+            {
+                Some(props.accessibility.state.disabled)
+            }
+            _ => None,
+        });
+        assert_eq!(now, Some(false), "busy: {busy}");
+    }
+    let items = &page.page.items;
+    let address = items.iter().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref()
+                == Some(&*catalog().get(Text::LocalAddress)) =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    });
+    let submit = items.iter().rev().find_map(|item| match item {
+        MountItem::Input { id, config } if Some(*id) == address => Some(config.submit()),
+        _ => None,
+    });
+    assert_eq!(submit, Some(nsh_core::SubmitBehavior::Submit));
 }
 
 /// Whatever the server on this computer answers, its address and buttons stay where they were, and

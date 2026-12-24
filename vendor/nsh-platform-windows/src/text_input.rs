@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; Tab keeps a multiline field's selection (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -3019,8 +3019,8 @@ pub(crate) fn focus(view: &NshView) {
 
 /// Focuses `view` without a press (`focus()`, `autoFocus`): with
 /// `selectTextOnFocus`, its whole text selected as the focus arrives. A
-/// press's own handling decides after it ([`pointer`]); Tab selects all
-/// anyway ([`tab_to`]).
+/// press's own handling decides after it ([`pointer`]); Tab selects a
+/// one-line field's text anyway ([`tab_to`]).
 fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
     let arrives = focused(surface).as_ref() != Some(view);
     set_focus(surface, Some(view));
@@ -3050,12 +3050,17 @@ pub(crate) fn blur_all(surface: &Rc<Surface>) {
     set_focus(surface, None);
 }
 
-/// Focuses `view`, reached with Tab: as in Windows' dialogs, its text is
-/// selected.
+/// Focuses `view`, reached with Tab: as in Windows' dialogs, a one-line
+/// field's text is selected. One with several lines keeps its caret and
+/// selection, so the next key doesn't replace a whole draft.
 pub(crate) fn tab_to(view: &NshView) {
     let Some(surface) = surface_of(view) else {
         return;
     };
+    if input_of(view).is_some_and(|i| i.multiline()) {
+        focus_selecting(&surface, view);
+        return;
+    }
     set_focus(&surface, Some(view));
     if let Some(input) = input_of(view)
         && input.focused.get()
@@ -4098,6 +4103,52 @@ mod tests {
     fn a_draft_keeps_the_typing_position_in_view_when_text_grows() {
         check_growing_draft(false);
         check_growing_draft(true);
+    }
+
+    #[test]
+    fn a_draft_keeps_its_caret_and_selection_when_tab_returns_to_it() {
+        let surface = Surface::new(Default::default());
+        let (draft, input) = typed_draft(&surface, "words to keep");
+        let name = NshView::new(6, nsh_core::ViewKind::Input);
+        name.state_mut().frame.origin = Point::new(Points(20.0), Points(200.0));
+        name.insert_before(&surface.root, None);
+        create(&surface, &name);
+        config(&surface, &name, &InputConfig::default());
+        resize(&name, (460.0, 20.0));
+        value(&name, "Kumo", 1, 0);
+        let line = input_of(&name).expect("the one-line field");
+        let tab = |shift| {
+            let event = KeyEvent {
+                vk: 0x09,
+                down: true,
+                repeat: false,
+                modifiers: Modifiers {
+                    shift,
+                    ..Default::default()
+                },
+                scan: 0,
+                extended: false,
+                sys: false,
+                translated: false,
+                time: None,
+            };
+            assert!(crate::input::tab(&surface, &event));
+        };
+        for (start, end) in [(0, 5), (5, 5)] {
+            for shift in [false, true] {
+                set_selection(&draft, start, end);
+                set_selection(&name, 4, 4);
+                tab(shift);
+                assert_eq!(focused(&surface).as_ref(), Some(&name));
+                assert_eq!(line.selection(), (0, 4), "one line, shift {shift}");
+                tab(shift);
+                assert_eq!(focused(&surface).as_ref(), Some(&draft));
+                assert_eq!(input.selection(), (start, end), "the draft, shift {shift}");
+            }
+        }
+        char_input(&surface, "!");
+        assert_eq!(input.text(), "words! to keep");
+        destroyed(&surface);
     }
 
     fn check_growing_draft(inactive: bool) {

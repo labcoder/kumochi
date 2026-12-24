@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file; a list row kept in place without ending a scroll (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file; a list row kept in place without ending a scroll; a culled view's settings before its command (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -4900,9 +4900,13 @@ impl<M: TextEngine> Core<M> {
             if matches!(command, Command::InsertText(_)) && self.sensitive_input(key) {
                 continue;
             }
-            // A culled view is made for it.
-            if !self.nodes[key as usize].created && !self.uncull(key) {
-                continue;
+            // A culled view is made for it, with its events and settings
+            // first: platforms focus only a view that is a stop already.
+            if !self.nodes[key as usize].created {
+                if !self.uncull(key) {
+                    continue;
+                }
+                self.flush_dirty();
             }
             let node = &self.nodes[key as usize];
             if id != crate::ROOT_ID

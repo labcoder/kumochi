@@ -1509,13 +1509,14 @@ pub(in crate::runtime) async fn serving_here(
     })
 }
 
-/// The kinds in Kumo's chat from `run` on, each `fell_back` with its reason.
+/// The kinds in `run`'s conversation from it on, each `fell_back` with its reason.
 pub(in crate::runtime) fn said_from(scratch: &Scratch, run: RunId) -> Vec<String> {
     let conn = rusqlite::Connection::open(scratch.db()).expect("raw open");
     let mut rows = conn
         .prepare(
             "SELECT kind || ifnull(' ' || json_extract(body, '$.why'), '') FROM events
-             WHERE thread = 1 AND id >= (SELECT min(id) FROM events WHERE run = ?1) ORDER BY id",
+             WHERE thread = (SELECT thread FROM runs WHERE id = ?1)
+             AND id >= (SELECT min(id) FROM events WHERE run = ?1) ORDER BY id",
         )
         .expect("prepared");
     rows.query_map([run.0.cast_signed()], |row| row.get(0))
@@ -1535,15 +1536,16 @@ enum Out {
 
 /// A message its cloud model refused, or that never left, is answered here. The cloud is sent it
 /// at most once and the local server exactly once, and what the cloud is sent once it's back holds
-/// neither the message nor its answer. A key found refused has no model to be back, so the next
-/// message comes here too, with no post. Mutations: leave the run as the cloud's; build it again on
-/// its cloud route.
+/// neither the message nor its answer, in Kumo's chat or a task. A key found refused has no model to
+/// be back, so the next message comes here too, with no post. Mutations: leave the run as the
+/// cloud's; build it again on its cloud route.
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one session per way out")]
 async fn a_message_the_cloud_never_took_is_answered_here() {
     const HERE: &str = "from loopback.";
-    for (out, posts, here, context, chat) in [
+    for (thread, out, posts, here, context, chat) in [
         (
+            MAIN,
             Out::Refused(529),
             2,
             1,
@@ -1558,6 +1560,22 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             ][..],
         ),
         (
+            CLOUD_TASK,
+            Out::Refused(529),
+            2,
+            1,
+            4_096,
+            &[
+                "user",
+                "fell_back Outage",
+                "assistant_text",
+                "turns_left_out",
+                "user",
+                "assistant_text",
+            ],
+        ),
+        (
+            MAIN,
             Out::Unreachable,
             1,
             1,
@@ -1572,6 +1590,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             ],
         ),
         (
+            MAIN,
             Out::Refused(401),
             1,
             2,
@@ -1587,7 +1606,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
         ),
     ] {
         let name = chat[1].replace(' ', "-");
-        let scratch = Scratch::new(&format!("local-words-{name}"));
+        let scratch = Scratch::new(&format!("local-words-{name}-{}", thread.0));
         drop(before_sending_on(&scratch));
         let store = seed_key(&scratch);
         let peer = Scripted(Arc::new(Mutex::new(Script {
@@ -1608,7 +1627,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             let message = DataToBrain::TextSubmit {
                 turn: 1,
                 screen: ScreenChoice::None,
-                thread: Some(MAIN),
+                thread: Some(thread),
                 text: KEPT.into(),
             };
             submit(&mut shell, message).await;
@@ -1637,7 +1656,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             assert_eq!(reached(&mut shell, RunId(3), Phase::Done).await, None);
             let answer = answers("Again.");
             peer.0.lock().expect("peer").responses.push_back(answer);
-            submit(&mut shell, now(2, MAIN)).await;
+            submit(&mut shell, now(2, thread)).await;
             assert_eq!(reached(&mut shell, RunId(4), Phase::Done).await, None);
             drop(shell);
         };
@@ -1684,6 +1703,74 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
         );
         assert_eq!(said_from(&scratch, RunId(3)), chat, "{out:?}");
     }
+}
+
+/// A new task whose first message fell back is titled at its first cloud turn, from that turn alone.
+/// Mutation: ask for a title only at a task's first turn; or make it from the turn that moved.
+#[tokio::test]
+async fn a_task_whose_first_message_fell_back_is_titled_at_its_first_cloud_turn() {
+    const NEW: ThreadId = ThreadId(4);
+    let scratch = Scratch::new("local-words-late-title");
+    let mut store = before_sending_on(&scratch);
+    let first = RunId(3);
+    store
+        .begin_turn(NEW, Some(KEPT), first, KEPT)
+        .expect("turn");
+    let moved = crate::store::FellBack {
+        why: kumochi_protocol::message::FallbackReason::Outage,
+        from: ConnectionKind::AnthropicKey,
+        model: kumochi_protocol::message::ModelName::new("Local model").expect("name"),
+        without_screen: false,
+    };
+    let model = LocalModelId::new("m").expect("id");
+    let server = (TAG, "127.0.0.1:1", &model);
+    assert!(store.fall_back(NEW, first, server, &moved).expect("moved"));
+    store
+        .end_run(NEW, first, &answered(KEPT), RunEnd::Done)
+        .expect("ended");
+    drop(store);
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [
+            http("application/json", &listing(&[MODEL]).to_string()),
+            answers("Again."),
+            answers("Synthetic title"),
+        ]
+        .into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, seed_key(&scratch), peer.clone(), 3);
+    let mut seen = brain.observe();
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        connected(&mut shell).await;
+        submit(&mut shell, now(1, NEW)).await;
+        assert_eq!(reached(&mut shell, RunId(4), Phase::Done).await, None);
+        while !matches!(
+            seen.recv().await.expect("the brain reports"),
+            crate::runtime::Seen::StoreOpQueued(StoreOp::SetTitle { .. })
+        ) {}
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("a title is stored");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let sent = posted(&peer);
+    assert_eq!(sent.len(), 2, "the turn and its title");
+    assert!(sent.iter().all(|body| !body.contains(KEPT)), "{sent:?}");
+    let title: (String, String) = rusqlite::Connection::open(scratch.db())
+        .expect("raw open")
+        .query_row(
+            "SELECT title, title_source FROM threads WHERE id = ?1",
+            [NEW.0.cast_signed()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the task");
+    assert_eq!(title, ("Synthetic title".to_owned(), "model".to_owned()));
 }
 
 /// A key whose models were never listed when Kumochi started posts nothing, and the message is

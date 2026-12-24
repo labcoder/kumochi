@@ -154,7 +154,7 @@ pub struct HoldSnapshot {
 
 impl HoldSnapshot {
     /// The kind the hold answers on: its choice's, else `ChatGPT`'s.
-    pub(super) fn kind(&self) -> ConnectionKind {
+    pub(crate) fn kind(&self) -> ConnectionKind {
         self.defaults
             .choice
             .as_ref()
@@ -361,7 +361,8 @@ impl Coordinator {
         }
     }
 
-    /// Captures the sign-in each kind has ready, without allocating a run or a new thread.
+    /// Captures the sign-in each kind has ready, without allocating a run or a new thread. With none
+    /// ready but a local server saved, the read goes on to say whose hold it is.
     pub(crate) fn prepare_hold(
         &self,
         key: HoldKey,
@@ -373,7 +374,7 @@ impl Coordinator {
         let arrived = self.arrived_now();
         let stale = cancel.load(Ordering::SeqCst)
             || thread.is_some_and(|thread| self.deleting_thread(thread));
-        if stale || arrived.is_empty() {
+        if stale || (arrived.is_empty() && arrived.local().is_none()) {
             cancel.store(true, Ordering::SeqCst);
             return Err(if stale {
                 HoldFailure::ChoiceChanged

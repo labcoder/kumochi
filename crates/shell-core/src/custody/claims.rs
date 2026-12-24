@@ -75,8 +75,7 @@ impl Custody {
                 thread,
                 end: End::Done,
             } => {
-                self.provisional
-                    .retain(|p| p.thread != thread || p.pair != pair);
+                self.made(pair, thread);
                 (pair, run, None)
             }
             Heard::Ended {
@@ -141,8 +140,15 @@ impl Custody {
     /// which this proves nothing of.
     pub(super) fn kept(&mut self, at: usize) {
         let Claim { target, pair, .. } = self.claims.remove(at);
+        if let Some(thread) = target {
+            self.made(pair, thread);
+        }
+    }
+
+    /// The brain stored a turn in `thread`, so the task a promotion moved a New draft to is real.
+    pub(super) fn made(&mut self, pair: u64, thread: ThreadId) {
         self.provisional
-            .retain(|p| p.pair != pair || Some(p.thread) != target);
+            .retain(|p| p.pair != pair || p.thread != thread);
     }
 
     fn claim(&self, pair: u64, run: RunId) -> Option<usize> {

@@ -647,21 +647,32 @@ impl Brain {
         Some((answer, before, effects))
     }
 
-    /// An installer write's result.
+    /// An installer write's result. A committed removal first stops the speech that needs the
+    /// part, whose audio the shell may hold seconds of. The installer hears the result even when
+    /// the shell can't be told.
     pub(super) fn voice_written(
         &mut self,
         write: VoiceWrite,
         result: Result<(), ErrorKey>,
-        link: Option<&mut Link<'_, '_>>,
+        mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
-        self.voice_op(
+        let mut stopped = Ok(());
+        if let VoiceWrite::RemoveIntent { part, .. } = write
+            && result.is_ok()
+            && let Some(run) = self.pump.as_ref().and_then(|pump| pump.needing(part))
+            && let Some(effects) = self.handle(Input::VoiceRemoved { run })
+        {
+            stopped = self.apply(effects, link.as_deref_mut()).map_err(|_| Full);
+        }
+        let written = self.voice_op(
             |installer| match write {
                 VoiceWrite::Activate { part, token } => installer.activated(part, token, result),
                 VoiceWrite::RemoveIntent { part, token } => installer.intended(part, token, result),
                 VoiceWrite::RemoveDone(part) => installer.cleared(part, result),
             },
             link,
-        )
+        );
+        stopped.and(written)
     }
 
     /// Quit's voice boundary, before settings drain: no install starts from here on, and the

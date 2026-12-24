@@ -1072,7 +1072,14 @@ fn serve_op(
                     tracing::warn!(%error, "a move to the local model wasn't stored");
                     false
                 });
-            answer(acks, Input::FellBack { run, stored });
+            answer(
+                acks,
+                Input::FellBack {
+                    thread,
+                    run,
+                    stored,
+                },
+            );
             purger.op_arrived(store);
             false
         }

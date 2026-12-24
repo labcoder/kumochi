@@ -182,6 +182,17 @@ fn local_turn(store: &Store, id: i64, tag: Option<u64>, state: &str, text: &str)
         .unwrap();
 }
 
+/// What the chat says of a turn moved to the model on this computer.
+fn outage() -> crate::store::FellBack {
+    use kumochi_protocol::message::{ConnectionKind, FallbackReason, ModelName};
+    crate::store::FellBack {
+        why: FallbackReason::Outage,
+        from: ConnectionKind::ChatGpt,
+        model: ModelName::new("Local model").unwrap(),
+        without_screen: false,
+    }
+}
+
 fn search(words: &str, task: Option<u64>) -> Query {
     Query::Search {
         query: words.to_owned(),
@@ -358,6 +369,167 @@ fn kumo_never_recalls_a_task_that_began_or_goes_on_locally() {
     }
 }
 
+/// Whether task 2 is in Kumo's list and in its search, then whether a read shows its later turn; none
+/// of them may hold a word of the turn that moved.
+fn told(store: &Store) -> ([bool; 2], Result<bool, Error>) {
+    let hits = [&Query::Tasks, &search("marker", None)].map(|query| {
+        let found = select(store, Origin::Kumo, query).unwrap();
+        let (text, sources) = render(store, Origin::Kumo, &found);
+        assert!(!text.to_string().contains("secret"), "{text}");
+        sources.contains(&ThreadId(2))
+    });
+    let read = Query::Read {
+        task: 2,
+        from: 1,
+        to: 99,
+    };
+    let known = select(store, Origin::Kumo, &read).map(|found| {
+        let (text, _) = render(store, Origin::Kumo, &found);
+        assert!(!text.to_string().contains("secret"), "{text}");
+        text.to_string().contains("marker later")
+    });
+    (hits, known)
+}
+
+/// A task whose first turn fell back was meant for a cloud model, so Kumo's told of it once its title
+/// isn't those first words any more, be that a cloud model's title or one the user typed. That turn
+/// stays out of all of it. One whose first turn was meant for this computer stays hidden, whatever its
+/// title and even if a later one fell back, as does either while its model is local. Mutations: show it
+/// before it has another title; keep it hidden after; show a task that began on this computer, or do so
+/// once any of its turns fell back.
+#[test]
+fn kumo_is_told_of_a_task_whose_first_turn_fell_back_once_it_has_another_title() {
+    use crate::store::{Claim, EventKind, LocalBind, LocalClaim, NewEvent, TitleSource};
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, LocalModelId, ModelChoice, ModelSlug, RunId, ThreadTitle,
+    };
+    let deck = ThreadId(2);
+    let model = LocalModelId::new("m").unwrap();
+    let slug = ModelSlug::new("local-m").unwrap();
+    let choice = |connection| ModelChoice {
+        model: slug.clone(),
+        effort: Effort::Low,
+        connection,
+    };
+    let answer = |text| {
+        [NewEvent {
+            kind: EventKind::AssistantText,
+            text: Some(text),
+            body: None,
+        }]
+    };
+    let hidden = ([false, false], Err(Error::NoTask));
+    for (fell_back, typed) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (_scratch, mut store) = world("recall-fell-back-title");
+        let server = (crate::context::ConnectionTag(7), "127.0.0.1:1", &model);
+        if fell_back {
+            store
+                .begin_turn(deck, Some("secret title"), RunId(1), "marker secret")
+                .unwrap();
+            assert!(store.fall_back(deck, RunId(1), server, &outage()).unwrap());
+        } else {
+            let claim = LocalClaim {
+                tag: crate::context::ConnectionTag(7),
+                endpoint: "127.0.0.1:1",
+                model: &model,
+                slug: &slug,
+                default: Some(&choice(ConnectionKind::LocalChat)),
+            };
+            let home = (deck, Some("secret title"));
+            let claim = Claim::Local(claim);
+            let bound = store.begin_routed_turn(home, RunId(1), "marker secret", None, None, claim);
+            assert_eq!(bound.unwrap(), LocalBind::Bound);
+            let cloud = choice(ConnectionKind::ChatGpt);
+            store.set_model(deck, Some(&cloud)).unwrap();
+        }
+        assert_eq!(told(&store), hidden, "just after {fell_back}");
+        store
+            .end_run(deck, RunId(1), &answer("marker secret reply"), RunEnd::Done)
+            .unwrap();
+        store
+            .begin_turn(deck, None, RunId(2), "marker later")
+            .unwrap();
+        store
+            .end_run(deck, RunId(2), &answer("fine"), RunEnd::Done)
+            .unwrap();
+        store
+            .begin_turn(deck, None, RunId(3), "marker secret again")
+            .unwrap();
+        assert!(store.fall_back(deck, RunId(3), server, &outage()).unwrap());
+        store.end_run(deck, RunId(3), &[], RunEnd::Done).unwrap();
+        assert_eq!(told(&store), hidden, "its title is still those words");
+
+        let snapshot = Snapshot::begin(store.conn_for_tests()).unwrap();
+        let ask = snapshot.first_ask(deck).unwrap().expect("no title yet");
+        assert_eq!(ask.text, "marker later", "a cloud title is asked for");
+        let summed = snapshot.uncovered(deck, None).unwrap();
+        let summed: Vec<_> = summed.iter().map(|run| run.run).collect();
+        assert_eq!(summed, [RunId(2)], "its summary");
+        drop(snapshot);
+        let source = if typed {
+            TitleSource::User
+        } else {
+            TitleSource::Model(ask.generation)
+        };
+        let title = ThreadTitle::new("Deck").unwrap();
+        assert!(store.set_title(deck, &title, source).unwrap());
+        let shown = if fell_back {
+            ([true, true], Ok(true))
+        } else {
+            hidden
+        };
+        assert_eq!(told(&store), shown, "{fell_back} {typed}");
+
+        store
+            .set_model(deck, Some(&choice(ConnectionKind::LocalChat)))
+            .unwrap();
+        assert_eq!(told(&store), hidden, "its model is local now");
+        store
+            .set_model(deck, Some(&choice(ConnectionKind::ChatGpt)))
+            .unwrap();
+        store.begin_delete(deck).unwrap();
+        let snapshot = Snapshot::begin(store.conn_for_tests()).unwrap();
+        let main = ThreadId(1);
+        let notes = snapshot.notes(main, None, 9).unwrap();
+        assert_eq!(notes.len(), usize::from(fell_back), "its deletion note");
+    }
+}
+
+/// A title the user typed right after the move is told, with no cloud turn to go with it, and nothing
+/// of the turn that moved. Mutation: tell that turn's words or its use.
+#[test]
+fn a_typed_title_shows_a_task_that_holds_only_a_turn_that_fell_back() {
+    use crate::store::TitleSource;
+    use kumochi_protocol::message::{LocalModelId, RunId, ThreadTitle};
+    let (_scratch, mut store) = world("recall-fell-back-only");
+    let deck = ThreadId(2);
+    store
+        .begin_turn(deck, Some("secret title"), RunId(1), "marker secret")
+        .unwrap();
+    let model = LocalModelId::new("m").unwrap();
+    let server = (crate::context::ConnectionTag(7), "127.0.0.1:1", &model);
+    assert!(store.fall_back(deck, RunId(1), server, &outage()).unwrap());
+    let title = ThreadTitle::new("Deck").unwrap();
+    assert!(store.set_title(deck, &title, TitleSource::User).unwrap());
+    let read = Query::Read {
+        task: 2,
+        from: 1,
+        to: 99,
+    };
+    for (query, listed) in [
+        (Query::Tasks, true),
+        (search("marker", None), false),
+        (search("marker", Some(2)), false),
+        (read, true),
+    ] {
+        let found = select(&store, Origin::Kumo, &query).unwrap();
+        let (text, sources) = render(&store, Origin::Kumo, &found);
+        assert_eq!(sources.contains(&deck), listed, "{text}");
+        assert!(!text.to_string().contains("secret"), "{text}");
+        assert!(!text.to_string().contains(r#""working":true"#), "{text}");
+    }
+}
+
 /// What was chosen before its run moved to the model on this computer shows none of that run's
 /// words when it's read again. Mutation: check the run only when choosing.
 #[test]
@@ -391,5 +563,94 @@ fn a_selection_whose_run_moved_to_the_local_model_shows_none_of_its_words() {
     for chosen in chosen {
         let (text, _) = render(&store, Origin::Kumo, &chosen);
         assert!(!text.to_string().contains("secret"), "{text}");
+    }
+}
+
+/// A turn the store moves to the model on this computer, in a task Kumo knows or as a new one's first,
+/// leaves the list, a read and a search saying what they said before. Mutations: leave the run marked
+/// as the cloud's; tell of a task whose first turn moved.
+#[test]
+fn a_turn_that_moved_changes_nothing_kumo_is_told() {
+    use kumochi_protocol::message::{LocalModelId, RunId};
+    let (_scratch, mut store) = world("recall-moved-turn");
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+    let answer = |text: &'static str| {
+        [crate::store::NewEvent {
+            kind: crate::store::EventKind::AssistantText,
+            text: Some(text),
+            body: None,
+        }]
+    };
+    let model = LocalModelId::new("m").unwrap();
+    let moved = outage();
+    let server = (crate::context::ConnectionTag(7), "127.0.0.1:1", &model);
+    let told = |store: &Store, query: &Query| {
+        let chosen = select(store, Origin::Kumo, query).unwrap();
+        render(store, Origin::Kumo, &chosen)
+    };
+    let read = Query::Read {
+        task: 2,
+        from: 1,
+        to: 9999,
+    };
+    let all = [Query::Tasks, read, search("marker", None)];
+    let deck = ThreadId(2);
+    store
+        .begin_turn(deck, Some("deck"), RunId(1), "marker first")
+        .unwrap();
+    pause();
+    store
+        .end_run(deck, RunId(1), &answer("fine"), RunEnd::Done)
+        .unwrap();
+    let before: Vec<_> = all.iter().map(|query| told(&store, query)).collect();
+    assert!(before[2].0.to_string().contains("marker first"), "found");
+    pause();
+    store
+        .begin_turn(deck, None, RunId(2), "marker secret")
+        .unwrap();
+    let during = told(&store, &all[2]);
+    assert!(
+        during.0.to_string().contains("secret"),
+        "the cloud's so far"
+    );
+    pause();
+    assert!(store.fall_back(deck, RunId(2), server, &moved).unwrap());
+    let now: Vec<_> = all.iter().map(|query| told(&store, query)).collect();
+    assert_eq!(now, before, "while it runs here");
+    pause();
+    store
+        .end_run(deck, RunId(2), &answer("secret answer"), RunEnd::Done)
+        .unwrap();
+    let now: Vec<_> = all.iter().map(|query| told(&store, query)).collect();
+    assert_eq!(now, before, "after it ended here");
+
+    let new = ThreadId(3);
+    store
+        .begin_turn(new, Some("secret title"), RunId(3), "secret opener")
+        .unwrap();
+    assert!(store.fall_back(new, RunId(3), server, &moved).unwrap());
+    store
+        .end_run(new, RunId(3), &answer("secret reply"), RunEnd::Done)
+        .unwrap();
+    pause();
+    store
+        .begin_turn(new, None, RunId(4), "marker later")
+        .unwrap();
+    store
+        .end_run(new, RunId(4), &answer("later answer"), RunEnd::Done)
+        .unwrap();
+    let now: Vec<_> = all.iter().map(|query| told(&store, query)).collect();
+    assert_eq!(now, before, "a new task whose first turn moved");
+    for task in [3, 99] {
+        let read = Query::Read {
+            task,
+            from: 1,
+            to: 9999,
+        };
+        assert_eq!(select(&store, Origin::Kumo, &read), Err(Error::NoTask));
+        assert_eq!(
+            select(&store, Origin::Kumo, &search("marker", Some(task))),
+            Err(Error::NoTask)
+        );
     }
 }

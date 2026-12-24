@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    ConnectionKind, ErrorKey, LocalModelId, ModelInfo, ModelName, ModelSlug,
+    ConnectionKind, ErrorKey, HoldStatus, LocalModelId, ModelInfo, ModelName, ModelSlug,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -14,7 +14,7 @@ use crate::connections::local::catalog::Listed;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::{Failure, Named, named};
 use crate::context::ConnectionTag;
-use crate::coordinator::{Availability, Ready};
+use crate::coordinator::{Availability, Input, Ready};
 use crate::runtime::account::Event;
 use crate::test_support::{self, Scratch};
 
@@ -413,6 +413,119 @@ async fn a_listed_size_arrives_with_readiness_and_follows_each_check() {
         assert_eq!(size(&brain), context);
     }
     brain.close().await;
+}
+
+/// Holds to talk to task 2, whose read the store answers: what the shell hears of the hold.
+async fn hold(
+    brain: &mut Brain,
+    gesture: u32,
+    link: &mut crate::runtime::Link<'_, '_>,
+    frames: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
+) -> Vec<HoldStatus> {
+    use kumochi_protocol::message::{ControlToBrain, ControlToShell, GestureId, ThreadId};
+
+    told(frames);
+    let recognized = ControlToBrain::VoiceHoldRecognized {
+        gesture: GestureId(gesture),
+        thread: Some(ThreadId(2)),
+        selection: 1,
+    };
+    brain.hold_control(&recognized, link).expect("recognized");
+    let (key, result) = timeout(BOUND, async {
+        loop {
+            if let Some(Input::HoldPrepared { key, result }) = brain.inputs.recv().await {
+                return (key, result);
+            }
+        }
+    })
+    .await
+    .expect("the hold is read");
+    brain.hold_prepared(key, result, link).expect("prepared");
+    let heard = told(frames).into_iter().filter_map(|frame| match frame {
+        ControlToShell::VoiceHoldStatus { status, .. } => Some(status),
+        _ => None,
+    });
+    heard.collect()
+}
+
+/// A hold for the model on this computer is refused at once while its server is down, and looks for
+/// the server unless a check is still out, so the next hold after the server starts goes on. One for a
+/// cloud model, or for a local one that isn't the saved server's, asks this server nothing. Mutations:
+/// look for no server; look for it for any hold, or any local one; look again while a check is out;
+/// call it a changed choice when nothing is ready.
+#[tokio::test]
+async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
+    use crate::runtime::tests::holds;
+    use kumochi_protocol::message::HoldFailure::{ChoiceChanged, NoConnection};
+
+    let local = ConnectionKind::LocalChat;
+    for (name, kind, model, others, failure) in [
+        ("alone", local, "local-model", false, NoConnection),
+        ("beside-cloud", local, "local-model", true, ChoiceChanged),
+        ("replaced", local, "older-model", false, NoConnection),
+        (
+            "cloud",
+            ConnectionKind::ChatGpt,
+            "cloud",
+            false,
+            NoConnection,
+        ),
+    ] {
+        let saved = model == "local-model";
+        let scratch = Scratch::new(&format!("local-hold-{name}"));
+        let (held, endpoint) = crate::connections::local::tests::unheard();
+        with_saved(&scratch, endpoint).close().await;
+        let (model, saved_as) = if kind == local {
+            (named(endpoint, &id(model)).slug, "local_chat")
+        } else {
+            (ModelSlug::new(model).expect("slug"), "chatgpt")
+        };
+        let store = crate::store::Store::open(&scratch.db()).expect("store");
+        store
+            .conn_for_tests()
+            .execute(
+                "INSERT INTO threads (id, title, created_ms, updated_ms, model, effort, connection)
+                 VALUES (2, 'held', 1, 1, ?1, 'low', ?2)",
+                [model.as_str(), saved_as],
+            )
+            .expect("a task on that model");
+        drop(store);
+        let (mut brain, _release, _decoded, _fetch) =
+            holds::input(&scratch, Vec::new(), "words").await;
+        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        brain.check_saved_server(None).expect("checking");
+        settle(&mut brain).await;
+        if !others {
+            brain.offline(Input::Engines(
+                ConnectionKind::ChatGpt,
+                Availability::Unavailable(ErrorKey::SignInNeeded.into()),
+            ));
+        }
+        let (out, mut frames) = tokio::sync::mpsc::channel(64);
+        let queue = std::cell::RefCell::new(crate::runtime::data::DataQueue::new(0));
+        let ready = tokio::sync::Notify::new();
+        let mut tap = crate::tap::Tap::from_env();
+        let mut link = crate::runtime::Link::new(&out, &queue, &ready, &mut tap);
+        link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+        let refused = [HoldStatus::Failed(failure)];
+        let checks = brain.local.checks();
+        let looked = checks + u64::from(saved);
+
+        let listener = held.listen(16).expect("started");
+        for gesture in [1, 2] {
+            let heard = hold(&mut brain, gesture, &mut link, &mut frames).await;
+            assert_eq!(heard, refused, "{name}");
+            assert_eq!(brain.local.checks(), looked, "{name}");
+        }
+        if saved {
+            serve(listener, 1);
+            checked(&mut brain, &mut link).await;
+            let heard = hold(&mut brain, 3, &mut link, &mut frames).await;
+            assert_eq!(heard, [HoldStatus::Admitted], "{name}");
+            assert_eq!(brain.local.checks(), looked, "{name}");
+        }
+        brain.close().await;
+    }
 }
 
 /// An answer counts once, and only for the check still out: a stale or repeated one, success or

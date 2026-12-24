@@ -440,13 +440,16 @@ pub(super) fn referenced(tx: &rusqlite::Connection, tag: &[u8]) -> Result<bool, 
 
 /// Whether thread `t` is kept from every other thread's cloud requests whole, its title included:
 /// its choice is local, or it's a task whose first turn isn't the cloud's, since its title may be
-/// those words, or one holding words no run wrote. Any other turn that isn't the cloud's is left out
-/// by itself ([`CLOUD_EVENT`]). A search asks this of every hit, so both lookups have an index, and
-/// the first is skipped while no turn at all is anyone else's.
+/// those words, or one holding words no run wrote. A first turn that fell back was meant for a cloud
+/// model, so it hides its task only while the title is those words. Any other turn that isn't the
+/// cloud's is left out by itself ([`CLOUD_EVENT`]). A search asks this of every hit, so each lookup
+/// has an index, and the first is skipped while no turn at all is anyone else's.
 pub(super) const LOCAL_THREAD: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
     AND (EXISTS(SELECT 1 FROM runs WHERE cloud = 0)
          AND EXISTS(SELECT 1 FROM runs l WHERE l.cloud = 0
-                    AND l.id = (SELECT min(id) FROM runs WHERE thread = t.id))
+                    AND l.id = (SELECT min(id) FROM runs WHERE thread = t.id)
+                    AND (t.title_source = 'words' OR NOT EXISTS(
+                        SELECT 1 FROM events f WHERE f.run = l.id AND f.kind = 'fell_back')))
          OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
                    AND w.kind IN ('user', 'assistant_text'))))";
 
@@ -558,8 +561,8 @@ impl Store {
         Ok(ended.map(|id| ThreadId(row_id(id))))
     }
 
-    /// Moves `run`, in Kumo's chat and still going, to the local server `tag` names, as if its turn
-    /// had been stored for it: no cloud request reads it from here on. The chat says so after the
+    /// Moves `run`, in live `thread` and still going, to the local server `tag` names, as if its
+    /// turn had been stored for it: no cloud request reads it from here on. The chat says so after the
     /// turn, and a `turns_left_out` line before the turn goes when this server reads the turns that
     /// line is about. False, with nothing written, when the run can't be that server's.
     ///
@@ -589,7 +592,7 @@ impl Store {
             "UPDATE runs SET cloud = 0, sent_on = NULL, local_tag = ?3
              WHERE id = ?2 AND thread = ?1 AND state = 'active' AND local_tag IS NULL
              AND EXISTS(SELECT 1 FROM threads
-                        WHERE id = ?1 AND kind = 'main' AND state = 'live')",
+                        WHERE id = ?1 AND state = 'live')",
             params![thread, run, tag],
         )?;
         if marked == 0 {

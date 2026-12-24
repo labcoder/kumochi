@@ -83,15 +83,18 @@ fn control() -> Control {
 fn build(control: Control, connection: ConnectionKind) -> BuildContext {
     let mut arrived = crate::coordinator::Arrived::of(connection, ConnectionTag(7));
     if connection == ConnectionKind::LocalChat {
-        arrived.set_local(Some(crate::coordinator::LocalArrival {
-            tag: 7,
-            endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
-                "127.0.0.1:1",
-            ),
-            model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
-            screen: false,
-            served: Some(crate::coordinator::Served::plain("local-model")),
-        }));
+        arrived.set_local(
+            Some(crate::coordinator::LocalArrival {
+                tag: 7,
+                endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
+                    "127.0.0.1:1",
+                ),
+                model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
+                screen: false,
+                served: Some(crate::coordinator::Served::plain("local-model")),
+            }),
+            Some(ConnectionTag(7)),
+        );
     }
     BuildContext {
         control,

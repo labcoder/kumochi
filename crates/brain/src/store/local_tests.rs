@@ -782,68 +782,131 @@ fn move_to(store: &mut Store, thread: ThreadId, run: u64, tag: u64, endpoint: &s
 }
 
 /// A turn that fell back is that server's alone from then on: no cloud request, title or summary
-/// reads its words or its answer, and no other server does. The chat says so between the two.
-/// Mutation: leave the run marked as the cloud's.
+/// reads its words or its answer, and no other server does. The chat says so between the two, and its
+/// chosen model stays. A task moves as Kumo's chat does. Mutations: leave the run marked as the cloud's;
+/// move only Kumo's chat; set the task to the local model.
 #[test]
 fn a_turn_that_fell_back_is_read_by_the_server_it_went_to_and_no_other_model() {
     use super::context::Snapshot;
     use super::{EventKind, NewEvent, Reader, RunEnd};
     use crate::context::Body;
-    use kumochi_protocol::message::{ConnectionKind, EventId, FallbackReason, PageEventKind};
-
-    let scratch = Scratch::new("local-fell-back");
-    let mut store = opened(&scratch);
-    let main = store.main_thread().expect("main");
-    store
-        .begin_turn(main, None, RunId(1), "secret ask")
-        .expect("turn");
-    assert!(move_to(&mut store, main, 1, 7, "127.0.0.1:1"));
-    let answer = NewEvent {
-        kind: EventKind::AssistantText,
-        text: Some("secret answer"),
-        body: None,
+    use kumochi_protocol::message::{
+        ChoiceRead, ConnectionKind, EventId, FallbackReason, PageEventKind, SavedChoice,
     };
-    store
-        .end_run(main, RunId(1), &[answer], RunEnd::Done)
-        .expect("ended");
 
-    let (rows, _) = store.pages().events_page(main, None, 10).expect("page");
-    let kinds: Vec<_> = rows.iter().rev().map(|row| row.kind.clone()).collect();
-    assert_eq!(
-        kinds,
-        [
-            PageEventKind::User,
-            PageEventKind::FellBack {
-                why: FallbackReason::PlanUsedUp,
-                from: ConnectionKind::ChatGpt,
-                model: moved(FallbackReason::PlanUsedUp).model,
-                without_screen: false,
-            },
-            PageEventKind::AssistantText,
-        ]
-    );
-
-    let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
-    let words = |reader| -> Vec<String> {
-        let items = snapshot
-            .conversation(main, reader, None, 1024)
-            .expect("read");
-        let text = |body: &Body| match body {
-            Body::User(text) | Body::Assistant(text) => Some(text.clone()),
-            _ => None,
+    for title in [None, Some("task")] {
+        let scratch = Scratch::new(&format!("local-fell-back-{}", title.is_some()));
+        let mut store = opened(&scratch);
+        let main = store.main_thread().expect("main");
+        let thread = title.map_or(main, |_| ThreadId(main.0 + 1));
+        store
+            .begin_turn(thread, title, RunId(1), "secret ask")
+            .expect("turn");
+        assert!(move_to(&mut store, thread, 1, 7, "127.0.0.1:1"));
+        let answer = NewEvent {
+            kind: EventKind::AssistantText,
+            text: Some("secret answer"),
+            body: None,
         };
-        items.iter().filter_map(|item| text(&item.body)).collect()
+        store
+            .end_run(thread, RunId(1), &[answer], RunEnd::Done)
+            .expect("ended");
+
+        let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+        let kinds: Vec<_> = rows.iter().rev().map(|row| row.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            [
+                PageEventKind::User,
+                PageEventKind::FellBack {
+                    why: FallbackReason::PlanUsedUp,
+                    from: ConnectionKind::ChatGpt,
+                    model: moved(FallbackReason::PlanUsedUp).model,
+                    without_screen: false,
+                },
+                PageEventKind::AssistantText,
+            ]
+        );
+
+        let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
+        let words = |reader| -> Vec<String> {
+            let items = snapshot
+                .conversation(thread, reader, None, 1024)
+                .expect("read");
+            let text = |body: &Body| match body {
+                Body::User(text) | Body::Assistant(text) => Some(text.clone()),
+                _ => None,
+            };
+            items.iter().filter_map(|item| text(&item.body)).collect()
+        };
+        assert_eq!(words(Reader::Cloud), Vec::<String>::new());
+        assert_eq!(words(Reader::Local(ConnectionTag(9))), Vec::<String>::new());
+        assert_eq!(
+            words(Reader::Local(ConnectionTag(7))),
+            ["secret ask", "secret answer"]
+        );
+        let source = snapshot.source(thread).expect("read").expect("there");
+        assert!(
+            title.is_none() || source.local,
+            "Kumo isn't told of the task"
+        );
+        let choice = snapshot.model_choice(thread).expect("read");
+        assert!(
+            matches!(
+                &choice,
+                ChoiceRead::Found {
+                    choice: SavedChoice::Inherit,
+                    ..
+                }
+            ),
+            "{choice:?}"
+        );
+        assert_eq!(snapshot.first_ask(thread).expect("read"), None);
+        assert_eq!(snapshot.uncovered(thread, None).expect("read"), []);
+        let (said, _) = snapshot
+            .span(thread, None, EventId(99), 1024)
+            .expect("read");
+        assert_eq!(said, []);
+    }
+}
+
+/// A task the user set to a cloud model of its own keeps it, at the same revision, when a message moves
+/// from it. Mutations: clear the task's model with the move; or set it to the local one.
+#[test]
+fn a_move_leaves_the_tasks_own_model_chosen() {
+    use super::{RunEnd, context::Snapshot};
+    use kumochi_protocol::message::{
+        ChoiceRead, ChoiceRev, ConnectionKind, Effort, ModelChoice, ModelSlug, SavedChoice,
     };
-    assert_eq!(words(Reader::Cloud), Vec::<String>::new());
-    assert_eq!(words(Reader::Local(ConnectionTag(9))), Vec::<String>::new());
-    assert_eq!(
-        words(Reader::Local(ConnectionTag(7))),
-        ["secret ask", "secret answer"]
-    );
-    assert_eq!(snapshot.first_ask(main).expect("read"), None);
-    assert_eq!(snapshot.uncovered(main, None).expect("read"), []);
-    let (said, _) = snapshot.span(main, None, EventId(99), 1024).expect("read");
-    assert_eq!(said, []);
+
+    let scratch = Scratch::new("local-fell-back-chosen");
+    let mut store = opened(&scratch);
+    let task = ThreadId(store.main_thread().expect("main").0 + 1);
+    let own = ModelChoice {
+        model: ModelSlug::new("own-model").expect("slug"),
+        effort: Effort::High,
+        connection: ConnectionKind::ChatGpt,
+    };
+    let kept = ChoiceRead::Found {
+        choice: SavedChoice::Chosen(own.clone()),
+        revision: ChoiceRev(1),
+    };
+    store
+        .begin_turn(task, Some("task"), RunId(1), "first")
+        .expect("turn");
+    store
+        .end_run(task, RunId(1), &[], RunEnd::Done)
+        .expect("ended");
+    assert_eq!(store.set_model(task, Some(&own)).expect("set"), kept);
+    store
+        .begin_turn(task, None, RunId(2), "second")
+        .expect("turn");
+    assert!(move_to(&mut store, task, 2, 7, "127.0.0.1:1"));
+    store
+        .end_run(task, RunId(2), &[], RunEnd::Done)
+        .expect("ended");
+    let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
+    assert_eq!(snapshot.model_choice(task).expect("read"), kept);
 }
 
 /// The line about the longest name a model can have reads back, one of 512 bytes does too, and one
@@ -894,9 +957,9 @@ fn a_fell_back_line_reads_back_up_to_its_limit() {
     }
 }
 
-/// A move that can't be made writes nothing: another thread's run, a task's, one that ended or is
-/// already a local server's, a zero tag, or a tag that names another server. Mutations: drop each
-/// condition in turn.
+/// A move that can't be made writes nothing: another thread's run, one that ended or is already a
+/// local server's, a zero tag, a tag that names another server, or one in a task being deleted.
+/// Mutations: drop each condition in turn.
 #[test]
 fn a_move_that_cant_be_made_writes_nothing() {
     let scratch = Scratch::new("local-fell-back-refused");
@@ -930,7 +993,6 @@ fn a_move_that_cant_be_made_writes_nothing() {
     let before = rows(&store);
     for (name, thread, run, tag) in [
         ("ended", main, 1, 7),
-        ("a task's", task, 2, 7),
         ("another thread's", task, 3, 7),
         ("no such run", main, 4, 7),
         ("no tag", main, 3, 0),
@@ -956,6 +1018,13 @@ fn a_move_that_cant_be_made_writes_nothing() {
     assert!(
         !move_to(&mut store, main, 5, 7, "127.0.0.1:2"),
         "another server under a known tag"
+    );
+    assert_eq!(rows(&store), after);
+    store.begin_delete(task).expect("deleting");
+    let after = rows(&store);
+    assert!(
+        !move_to(&mut store, task, 2, 7, "127.0.0.1:1"),
+        "a task being deleted"
     );
     assert_eq!(rows(&store), after);
 }
