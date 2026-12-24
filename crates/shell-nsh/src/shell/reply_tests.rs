@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::{ControlToBrain, DataToShell, Phase, RunId, ThreadId};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::presence::geometry::peek::Visibility;
-use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
 use kumochi_shell_core::voice::owner::Step;
 
 use super::super::hold::tests::{
@@ -277,7 +277,11 @@ fn a_reply_leaves_for_good_once_chat_opens() {
         if begun && !complete {
             end(&mut shell);
         }
-        shell.native(NativeEvent::Typing(TypingEvent::Hidden(id)), now);
+        let left = TypingEvent::Deactivated(id, Front::Other);
+        for event in [TypingEvent::Activated(id), left, TypingEvent::Hidden(id)] {
+            shell.native(NativeEvent::Typing(event), now);
+        }
+        assert!(shell.panel().is_none(), "Chat closed");
         let mut closed = at(&mut shell, now);
         if !begun {
             text(&mut shell, LONG);
