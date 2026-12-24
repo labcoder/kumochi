@@ -1994,7 +1994,8 @@ impl Shell {
         .answer(self.hold.answered.as_ref())
         .glance_line(self.peek_drawing_notice(), self.answer_line())
         .escape(self.escape_control(now), self.escape_held(now))
-        .stops(stops.as_deref());
+        .stops(stops.as_deref())
+        .on(self.peek.as_ref());
         let event = match (key.status_word(), view.facts.run) {
             (Text::KumoDone, Run::Done(_)) => self
                 .session

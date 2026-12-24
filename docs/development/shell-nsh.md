@@ -1664,6 +1664,9 @@ opens still mounts then. Mounted inside the motion, Kumo on its first frame and 
 before the first frame. That frame is drawn about 30 ms after the pointer instead of 11 and shows
 the card where the second frame used to, and the opening settles when it did.
 
+Words that change as the peek is asked to close reach the card before it moves, so they say so
+(`PeekCopy::closing`). The card keeps the ones it had until it is asked to open again.
+
 Mounting isn't showing. The first line mounts only for a peek, never for a panel asked for from
 the bar, and an ask withdrawn before its first frame takes the mount back. The line is drawn, and
 exposed to a screen reader, only once the words show and the card's clip has passed its centre,

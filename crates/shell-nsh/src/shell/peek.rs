@@ -337,6 +337,10 @@ impl Peek {
         (self.surfaces.hosted(), self.surfaces.peek_held())
     }
 
+    pub(super) fn asks_open(&self) -> bool {
+        self.surfaces.wanted().peek == Some(Visibility::Open)
+    }
+
     fn owns_input(&self, event: Event) -> bool {
         let pixels = self.mask.as_ref().and_then(|mask| mask.confirmed);
         match event {
