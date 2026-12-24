@@ -294,7 +294,8 @@ and are `Interrupted` after.
   `Job::spawn_contained` adds `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` for a worker in an
   AppContainer, with only the environment it's given; the GPU voice worker is the one
   ([voice.md](voice.md#the-gpu-voice-worker)). Ending a run terminates its run job and waits
-  until the job is empty, which ends that run's processes and nothing else. A terminated job
+  until the job is empty, which ends that run's processes and nothing else. An empty job doesn't mean
+  their files are closed: only a wait on the process itself shows that. A terminated job
   refuses every later start, so what comes next gets a new job: for some milliseconds Windows
   itself fails a start into a job it has just terminated, even one that reads empty, with access
   denied.

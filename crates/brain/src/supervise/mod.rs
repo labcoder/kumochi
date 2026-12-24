@@ -107,6 +107,22 @@ pub(crate) struct Exit {
     pub(crate) confirmed: bool,
 }
 
+/// The end of a supervisor, for whoever ends its workers' job.
+pub(crate) struct Ending {
+    retirement: Retirement,
+    fatal: Arc<AtomicBool>,
+}
+
+impl Ending {
+    /// Waits until the supervisor is over, which shutting its job down brings, and says whether
+    /// every worker was seen to exit. A job that reads empty isn't enough: Windows stops counting a
+    /// process before it closes the files the process holds.
+    pub(crate) async fn confirmed(self) -> bool {
+        self.retirement.closed().await;
+        !self.fatal.load(Ordering::Acquire)
+    }
+}
+
 /// Whether one command could have reached a worker, independent of its caller's deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dispatch {
@@ -283,6 +299,13 @@ impl<K: Kind> Handle<K> {
 
     pub(crate) fn retirement(&self) -> Retirement {
         self.retirement.clone()
+    }
+
+    pub(crate) fn ending(&self) -> Ending {
+        Ending {
+            retirement: self.retirement(),
+            fatal: Arc::clone(&self.notices.fatal),
+        }
     }
 
     /// Subscribes before issuing work. Each lost generation's exit is reported once, just before

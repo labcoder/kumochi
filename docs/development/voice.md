@@ -269,7 +269,8 @@ Supertonic 3. Its part is dormant: `SUPERTONIC_ENABLED` is off, so nothing can i
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
 speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
 same way: one task loads the voice, shows it while it can speak, and reports it gone only once its
-job has ended.
+job is empty and the worker was seen to exit. Windows stops counting a process in a job before it closes
+the files the process holds, so an empty job alone let a removal start too early and fail.
 
 - **A Speak** still goes through the `voice-tts` thread, whether or not Phonon is loaded. Its numbers
   are spelled out in the reply's language, then it's cut into pieces of at most 160 bytes [guess], at a

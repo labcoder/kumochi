@@ -461,6 +461,20 @@ async fn a_request_during_exit_confirmation_is_served_by_the_replacement_after_t
 }
 
 #[tokio::test]
+async fn a_supervisor_is_over_only_after_its_worker_was_or_wasnt_seen_to_exit() {
+    for confirmed in [true, false] {
+        let rig = super::fixture::start::<Test>();
+        let mut over = Box::pin(rig.handle.ending().confirmed());
+        drop(rig.handle);
+        let early = tokio::time::timeout(Duration::from_millis(50), &mut over).await;
+        assert!(early.is_err(), "over before the exit was settled");
+        rig.confirm.send(confirmed).expect("still waiting");
+        let seen = tokio::time::timeout(Duration::from_secs(5), over).await;
+        assert_eq!(seen, Ok(confirmed));
+    }
+}
+
+#[tokio::test]
 async fn an_unseen_exit_refuses_held_and_later_requests_by_type_without_a_respawn() {
     let rig = confirming().await;
     let (mut exits, mut losses) = (rig.handle.exits(), rig.handle.lost());

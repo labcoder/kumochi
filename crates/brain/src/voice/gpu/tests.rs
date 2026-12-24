@@ -58,6 +58,72 @@ impl Worker for Started {
     fn ended(&self) -> watch::Receiver<Option<Generation>> {
         watch::channel(None).1
     }
+
+    fn ending(&self) -> Ending {
+        let rig = fixture::start::<GpuVoice>();
+        rig.actor.abort();
+        rig.handle.ending()
+    }
+}
+
+/// A worker that loads, whose supervisor ends when the test says so.
+#[cfg(windows)]
+struct Lingers;
+
+#[cfg(windows)]
+static LINGERING: Mutex<Option<Ending>> = Mutex::new(None);
+
+#[cfg(windows)]
+impl Worker for Lingers {
+    const NAME: &'static str = "lingers";
+
+    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    fn load(
+        &self,
+        _: PathBuf,
+    ) -> impl Future<Output = Result<(u32, Generation), LoadEvent>> + Send {
+        std::future::ready(Ok((24_000, Generation(0))))
+    }
+
+    fn ended(&self) -> watch::Receiver<Option<Generation>> {
+        watch::channel(None).1
+    }
+
+    fn ending(&self) -> Ending {
+        let mut ending = LINGERING.lock().expect("unpoisoned");
+        ending.take().expect("one worker for each ending")
+    }
+}
+
+/// An empty job doesn't show that Windows has closed the worker's files. Reported gone too early, a
+/// removed voice can't be deleted.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_voice_is_gone_only_once_its_worker_was_seen_to_exit() {
+    for event in [LoadEvent::Unloaded, LoadEvent::Unavailable] {
+        let rig = fixture::start::<GpuVoice>();
+        if event == LoadEvent::Unavailable {
+            rig.handle.test_fatal();
+        }
+        *LINGERING.lock().expect("unpoisoned") = Some(rig.handle.ending());
+        let (reports, mut heard) = Reports::new();
+        let jobs = Arc::new(Job::new().expect("a job"));
+        let owner = Owner::<Lingers>::start(PathBuf::new(), jobs, reports, None);
+        owner.load(PathBuf::new(), 7);
+        let loaded = timeout(WAIT, heard.recv()).await.expect("an answer");
+        let event_of = |event| Some(LoadReport { ask: 7, event });
+        assert_eq!(loaded, event_of(LoadEvent::Loaded));
+
+        owner.unload(7);
+        let early = timeout(Duration::from_millis(200), heard.recv()).await;
+        assert!(early.is_err(), "reported before the exit: {early:?}");
+        rig.actor.abort();
+        let gone = timeout(WAIT, heard.recv()).await.expect("an answer");
+        assert_eq!(gone, event_of(event));
+    }
 }
 
 #[cfg(windows)]

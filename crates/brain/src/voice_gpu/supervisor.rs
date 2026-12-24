@@ -14,7 +14,7 @@ use crate::platform::voice_wire::{
     End, GpuVoiceError, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest, check_text,
 };
 use crate::platform::{Container, Job, ModelFiles};
-use crate::supervise::{self, Generation, Handle, Kind, ReplyStream, Zeroed};
+use crate::supervise::{self, Ending, Generation, Handle, Kind, ReplyStream, Zeroed};
 
 /// The GPU voice worker's kind for the shared supervisor.
 pub(crate) struct GpuVoice;
@@ -192,6 +192,10 @@ impl GpuVoiceHandle {
 
     pub(crate) fn ended(&self) -> tokio::sync::watch::Receiver<Option<Generation>> {
         self.inner.ended()
+    }
+
+    pub(crate) fn ending(&self) -> Ending {
+        self.inner.ending()
     }
 
     async fn load_held(&self, dir: PathBuf) -> Result<(Ready, Generation), GpuVoiceError> {

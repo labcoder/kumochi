@@ -11,7 +11,7 @@ use super::LoadEvent;
 pub(crate) use super::resident::Card;
 use super::resident::{Owner, Worker};
 use crate::platform::Job;
-use crate::supervise::Generation;
+use crate::supervise::{Ending, Generation};
 use crate::voice_gpu::{
     GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech, Spoken, memory,
 };
@@ -52,6 +52,10 @@ impl Worker for GpuVoiceHandle {
 
     fn ended(&self) -> watch::Receiver<Option<Generation>> {
         self.ended()
+    }
+
+    fn ending(&self) -> Ending {
+        self.ending()
     }
 }
 

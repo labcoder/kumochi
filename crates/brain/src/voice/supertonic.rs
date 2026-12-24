@@ -12,7 +12,7 @@ use super::LoadEvent;
 use super::resident::{Owner, Worker};
 use crate::platform::Job;
 use crate::speech::{NativeError, SpeechError, SpeechHandle, SpeechSupervisor};
-use crate::supervise::Generation;
+use crate::supervise::{Ending, Generation};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -56,6 +56,10 @@ impl Worker for SpeechWorker {
 
     fn ended(&self) -> watch::Receiver<Option<Generation>> {
         self.speech.ended()
+    }
+
+    fn ending(&self) -> Ending {
+        self.speech.ending()
     }
 }
 

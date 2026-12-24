@@ -1,6 +1,6 @@
 //! A voice that lives in a worker process of its own. One owner task starts the worker in its own
 //! job, loads the voice, shows it to replies while it can speak, and reports it gone only once
-//! that job has ended.
+//! that job is empty and the worker was seen to exit, so nothing holds the voice's files.
 
 use std::future::Future;
 use std::io;
@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::{LoadEvent, Reports};
 use crate::platform::Job;
-use crate::supervise::Generation;
+use crate::supervise::{Ending, Generation};
 use crate::voice_gpu::memory;
 
 /// How long a load or an unload waits for the card's memory to be read, before it counts as
@@ -73,6 +73,9 @@ pub(crate) trait Worker: Send + Sync + Sized + 'static {
 
     /// The latest generation that ended.
     fn ended(&self) -> watch::Receiver<Option<Generation>>;
+
+    /// The end of the worker's supervisor, which doesn't keep the worker.
+    fn ending(&self) -> Ending;
 }
 
 /// The owner's handle. Dropping it ends the voice.
@@ -227,15 +230,19 @@ pub(super) fn retire<W: Worker>(ready: &watch::Sender<Option<Arc<Resident<W>>>>,
 }
 
 async fn stop<W: Worker>(
-    job: Arc<Job>,
+    (job, ending): (Arc<Job>, Option<Ending>),
     ask: u64,
     ready: &watch::Sender<Option<Arc<Resident<W>>>>,
 ) -> bool {
     retire(ready, ask);
-    matches!(
-        tokio::task::spawn_blocking(move || job.shut_down()).await,
-        Ok(Ok(()))
-    )
+    let emptied = tokio::task::spawn_blocking(move || job.shut_down()).await;
+    if !matches!(emptied, Ok(Ok(()))) {
+        return false;
+    }
+    match ending {
+        Some(ending) => ending.confirmed().await,
+        None => true,
+    }
 }
 
 async fn run<W: Worker>(
@@ -252,8 +259,8 @@ async fn run<W: Worker>(
     while let Some(command) = receive.recv().await {
         match command {
             Command::Load(dir, ask) => {
-                if let Some((old, job)) = current.take() {
-                    unconfirmed = !stop(job, old, &ready).await;
+                if let Some((old, worker)) = current.take() {
+                    unconfirmed = !stop(worker, old, &ready).await;
                     reports.send(
                         old,
                         if unconfirmed {
@@ -281,6 +288,7 @@ async fn run<W: Worker>(
                 let opened = tokio::task::spawn_blocking(move || W::start(bin, root, worker))
                     .await
                     .unwrap_or_else(|_| Err(io::Error::other("worker start task failed")));
+                let worker = (limit, opened.as_ref().ok().map(W::ending));
                 let outcome = match opened {
                     Ok(voice) => voice
                         .load(dir)
@@ -305,11 +313,11 @@ async fn run<W: Worker>(
                         });
                         track_loss(&resident);
                         ready.send_replace(Some(resident));
-                        current = Some((ask, limit));
+                        current = Some((ask, worker));
                         reports.send(ask, LoadEvent::Loaded);
                     }
                     Err(refused) => {
-                        unconfirmed = !stop(limit, ask, &ready).await;
+                        unconfirmed = !stop(worker, ask, &ready).await;
                         reports.send(
                             ask,
                             if unconfirmed {
@@ -323,9 +331,9 @@ async fn run<W: Worker>(
             }
             Command::Stop(ask, event) => {
                 if current.as_ref().is_some_and(|(active, _)| *active == ask)
-                    && let Some((_, job)) = current.take()
+                    && let Some((_, worker)) = current.take()
                 {
-                    unconfirmed = !stop(job, ask, &ready).await;
+                    unconfirmed = !stop(worker, ask, &ready).await;
                 }
                 reports.send(
                     ask,
@@ -338,8 +346,8 @@ async fn run<W: Worker>(
             }
         }
     }
-    if let Some((ask, job)) = current
-        && !stop(job, ask, &ready).await
+    if let Some((ask, worker)) = current
+        && !stop(worker, ask, &ready).await
     {
         reports.send(ask, LoadEvent::Unavailable);
     }
