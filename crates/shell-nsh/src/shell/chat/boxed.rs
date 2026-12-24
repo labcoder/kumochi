@@ -753,19 +753,24 @@ impl Model {
     }
 
     /// The brain's answer to a turn: `reason` is its own for one it turned down, which stays with
-    /// the words that come home.
-    pub(super) fn box_heard(&mut self, heard: Option<Heard>, reason: Option<ErrorKey>) {
-        if let Some(heard) = heard {
-            let covers = self.unanswered();
-            let custody = &mut self.compose.boxes.custody;
-            let told = custody.heard_under(heard, reason, covers);
-            for home in &told {
-                if let custody::Told::Home { slot, .. } = home {
-                    custody.turned_down(*slot, reason);
-                }
+    /// the words that come home. The conversation typed words came home to, if any did.
+    pub(super) fn box_heard(
+        &mut self,
+        heard: Option<Heard>,
+        reason: Option<ErrorKey>,
+    ) -> Option<SlotKey> {
+        let covers = self.unanswered();
+        let custody = &mut self.compose.boxes.custody;
+        let told = custody.heard_under(heard?, reason, covers);
+        let mut came = None;
+        for home in &told {
+            if let custody::Told::Home { slot, .. } = home {
+                custody.turned_down(*slot, reason);
+                came = Some(*slot);
             }
-            self.box_told_for(told, reason);
         }
+        self.box_told_for(told, reason);
+        came
     }
 
     /// The link's remove button on `slot`'s box. A send that waits goes on, without it.
@@ -1018,9 +1023,9 @@ impl Model {
                 }
             }
             Pressed::Asked(offer) if route == Route::Box && self.compose.screen.is_some() => {
-                // A replacement carries no screen, so a ticked press that would ask is refused.
+                // A replacement carries no screen, so a ticked press that would ask is refused; its
+                // check stays for the next press.
                 self.compose.boxes.custody.decline(source, &offer);
-                self.compose.screen = None;
                 self.keep(route, editor, Text::TypedScreenWorking);
                 Decided::Nothing
             }

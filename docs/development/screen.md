@@ -199,8 +199,7 @@ covered, then stamped at the press with the input counter and the pointer. Its l
 the lease stays published for that turn until the brain answers it. Esc, a moved box, target or connection,
 a failed cover or a turn number that moved meanwhile writes nothing, gives the lease back and keeps
 the words in the box. Custody holds the words from press to frame, as for any box send
-([custody.md](custody.md)). A ticked send that would stop a working task is refused locally. Only tests
-tick the check until typed screen is switched on (OSC-1105).
+([custody.md](custody.md)). A ticked send that would stop a working task is refused locally.
 
 The user's `show_screen` switch is for holds. With it off, a ticked message still asks for its one
 picture, under a `ScreenHolds::TypedOnly` offer ([ipc.md](ipc.md#screen-holds)), and a message without
@@ -494,7 +493,7 @@ turn's number, ordered in that order within each kind only. The worker keeps one
 retirement fence per kind and refuses any request at or below its kind's fence, so a hold with no
 thread yet still has an identity, one Retire covers every earlier owner of its kind, and a retired
 typed turn never stales a hold, nor the reverse. A typed screen turn's capture owns its turn's
-number; only tests admit one until typed screen is switched on (OSC-1105).
+number.
 
 The current allocation is zeroized before growing, releasing or dropping a RawFrame. The tests
 observe synthetic bytes immediately after scrubbing and before freeing; a plain-fill replacement

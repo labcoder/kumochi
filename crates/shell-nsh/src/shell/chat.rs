@@ -1048,6 +1048,15 @@ impl Chat {
         self.0.borrow().compose.screen.is_some()
     }
 
+    /// Ticks the screen check as `check`, or unticks it, whatever is offered.
+    #[cfg(test)]
+    pub(crate) fn check_screen_for_tests(
+        &self,
+        check: Option<kumochi_shell_core::presence::typing::ScreenCheck>,
+    ) {
+        self.0.borrow_mut().compose.screen = check;
+    }
+
     #[cfg(test)]
     pub(crate) fn listed_for_tests(&self) -> Vec<ThreadId> {
         self.0

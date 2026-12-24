@@ -121,6 +121,12 @@ pub(crate) struct ContainedWorker<'a> {
 /// Whether this system can cap what a contained worker commits.
 pub(crate) const CAPS_WORKERS: bool = cfg!(windows);
 
+/// Whether this system can take a screenshot for a typed message, as the brain's
+/// `DISPLAY_CAPTURE` says of its worker. Known before the brain connects, so where it can't, the
+/// screen button never shows and then goes.
+// shortcut: macOS will capture with ScreenCaptureKit; true there once the brain's adapter lands.
+pub const CAPTURES_DISPLAYS: bool = cfg!(windows);
+
 /// A started contained worker: its stdin and stdout, and what ends and reaps it.
 #[derive(Debug)]
 pub(crate) struct ContainedChild {

@@ -3,14 +3,14 @@
 //! exclude and the screen watch's start. Its custody permit rides the cover, so the box's words
 //! are claimed once written and come home by custody's rules otherwise; an end before the write
 //! writes nothing and gives the permit back. The pump owns the check; the box ticks only the offer
-//! it drew and presses with the check it showed. Dormant while `TYPED_SCREEN` is off.
+//! it drew and presses with the check it showed.
 
 use std::time::Instant;
 
 use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin, ThreadId};
-use kumochi_shell_core::custody::Source;
+use kumochi_shell_core::custody::{EditorId, SlotKey, Source};
 use kumochi_shell_core::link::Outgoing;
 use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpictured};
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
@@ -19,6 +19,9 @@ use kumochi_shell_core::strings::Text;
 use super::super::{Admission, Scenes, Shell};
 use super::boxed::{BoxTold, Covering, OwedPermit, Route, refusal};
 use super::{Model, Visit};
+
+/// Whether this build's box ever offers the screen.
+const SHIPPED: bool = TYPED_SCREEN && kumochi_shell_core::platform::CAPTURES_DISPLAYS;
 
 /// What the box asks about including the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +88,14 @@ pub(super) struct ScreenSend {
     excluded_qpc: Option<u64>,
 }
 
+/// A pictured send written on `pair` as `turn` from `editor`'s box, under the check it used.
+pub(super) struct Pictured {
+    pub(super) pair: u64,
+    pub(super) turn: u32,
+    pub(super) editor: EditorId,
+    pub(super) check: ScreenCheck,
+}
+
 /// The box's check at a decided send: `Ok` asks for the screen, `Err` refuses the send, and none
 /// leaves it plain. With no offer now a ticked check is spent, and a send that would go refused.
 pub(super) fn taken(
@@ -119,9 +130,8 @@ impl Model {
         &self,
         offered: Option<Result<ScreenCheck, ScreenWhy>>,
     ) -> Option<ScreenShown> {
-        let attached = &self.compose.attached;
         let slot = self.compose.boxes.custody.box_slot();
-        let image = attached.picking() || slot.is_some_and(|slot| attached.shown(slot).is_some());
+        let image = self.compose.imaged(slot);
         offered.map(|offer| ScreenShown {
             offer: offer.and_then(|check| {
                 if image {
@@ -135,6 +145,33 @@ impl Model {
                 .is_some_and(|slot| self.compose.screen_gone.contains(&slot))
                 .then_some(Text::TypedScreenRemoved),
         })
+    }
+}
+
+impl Model {
+    /// The words of a pictured send the person stopped came home: once they are the untouched draft
+    /// again its check is back with them and nothing is said, as Esc before the write leaves both.
+    /// Words that wait behind Restore, or beside an image or a check ticked elsewhere, lose it and
+    /// say so.
+    fn stopped_settle(&mut self) {
+        let compose = &mut self.compose;
+        let custody = &mut compose.boxes.custody;
+        let settled = |stopped: &mut (SlotKey, ScreenCheck)| !custody.carrying(stopped.0);
+        let Some((slot, check)) = compose.stopped.take_if(settled) else {
+            return;
+        };
+        // shortcut: a hold's words coming home here in the same gap would get the check too, shown
+        // before anything is sent; have `box_heard` name the words that came if that's ever seen.
+        let back = custody.given_back(slot).is_some();
+        custody.end_given_back(slot);
+        let waits = custody.held(slot).is_some();
+        let image = compose.imaged(Some(slot));
+        if back && !image && compose.screen.is_none() {
+            compose.screen = Some(check);
+            compose.screen_at = Some(slot);
+        } else if (back || waits) && (compose.screen.is_none() || compose.screen_at != Some(slot)) {
+            compose.screen_gone.push(slot);
+        }
     }
 }
 
@@ -156,9 +193,9 @@ impl Shell {
         &self,
     ) -> Option<Result<ScreenCheck, ScreenWhy>> {
         #[cfg(test)]
-        let on = TYPED_SCREEN || self.chat.0.borrow().compose.typed_screen;
+        let on = (self.chat.0.borrow().compose.typed_screen).unwrap_or(SHIPPED);
         #[cfg(not(test))]
-        let on = TYPED_SCREEN;
+        let on = SHIPPED;
         if !on {
             return None;
         }
@@ -339,7 +376,12 @@ impl Shell {
         }
         self.capture.publish(lease, pair, CaptureFor::Turn(turn));
         let mut m = self.chat.0.borrow_mut();
-        m.compose.pictured = Some((pair, turn, source.editor));
+        m.compose.pictured = Some(Pictured {
+            pair,
+            turn,
+            editor: source.editor,
+            check,
+        });
         let clear = m.sent(owed.take(), turn, words.as_str().into()).clear;
         if let Some(write) = clear {
             m.tell(BoxTold::Clear { write, sent: words });
@@ -387,6 +429,7 @@ impl Shell {
     /// The check stands only under the very offer it was ticked under, and a covering
     /// send only while its visit and pair do and its image doesn't change.
     pub(super) fn screen_settle(&mut self) {
+        self.chat.0.borrow_mut().stopped_settle();
         let m = self.chat.0.borrow();
         if m.compose.screen.is_none() && m.compose.covering.is_none() {
             return;
@@ -445,10 +488,10 @@ use kumochi_shell_core::attach::NoPick;
 
 #[cfg(test)]
 impl Shell {
-    /// Offers typed messages the screen or not, as `TYPED_SCREEN` will.
+    /// Offers typed messages the screen or not, whatever [`SHIPPED`] says.
     #[expect(clippy::fn_params_excessive_bools, reason = "the switch it stands for")]
     pub(crate) fn offer_typed_screen_for_tests(&self, on: bool) {
-        self.chat.0.borrow_mut().compose.typed_screen = on;
+        self.chat.0.borrow_mut().compose.typed_screen = Some(on);
     }
 
     /// The check the box's button would tick now.

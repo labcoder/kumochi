@@ -1,6 +1,6 @@
 //! A typed turn that asks for the screen (OSC-1105): checked in the order a hold's release is,
 //! with its thread's recipient read first, then captured as a hold's screen is and handed to its
-//! run for the recipient it pinned. Dormant: nothing in production admits one yet.
+//! run for the recipient it pinned. With `TYPED_SCREEN` off, every one is refused in order.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,9 +29,9 @@ pub(super) struct Typed {
     pending: Option<(TypedKey, TypedTurn)>,
     /// The one turn whose screen is being captured; later turns wait behind it too.
     capture: Option<Capture>,
-    /// Tests admit typed screen turns; production reads `TYPED_SCREEN`.
+    /// A test's own switch, in place of `TYPED_SCREEN`.
     #[cfg(test)]
-    pub(super) on: bool,
+    pub(super) on: Option<bool>,
     /// The last turn's verdict: the recipient it pinned, or why it was refused.
     #[cfg(test)]
     pub(super) last: Option<Result<PictureRecipient, NoScreen>>,
@@ -111,14 +111,14 @@ impl Typed {
     }
 
     #[cfg(not(test))]
-    #[expect(clippy::unused_self, reason = "tests switch it on")]
+    #[expect(clippy::unused_self, reason = "a test has its own switch")]
     pub(super) fn on(&self) -> bool {
         TYPED_SCREEN
     }
 
     #[cfg(test)]
     pub(super) fn on(&self) -> bool {
-        TYPED_SCREEN || self.on
+        self.on.unwrap_or(TYPED_SCREEN)
     }
 
     /// Takes `lease` once: a lease named before, or one that lapsed, never captures.

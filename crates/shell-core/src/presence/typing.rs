@@ -196,7 +196,7 @@ impl ScreenCheck {
     /// it was ticked under, in the context it was ticked in. A send that would go now or later is
     /// refused otherwise, so a plain send never follows a ticked check: `Ask` because a
     /// replacement carries no screen, and any of the three in a moved context. In its own context
-    /// `Wait` and `Ignore` keep it; `Refused`, or `Ignore` in another context, clears it.
+    /// `Ask`, `Wait` and `Ignore` keep it; `Refused`, or `Ignore` in another context, clears it.
     pub fn take(
         check: &mut Option<Self>,
         now: Self,
@@ -209,7 +209,7 @@ impl ScreenCheck {
                 Some(Ok(Ticked(ticked.notice)))
             }
             Decision::Wait | Decision::Ignore if stands => return None,
-            Decision::Ask(_) if stands => Some(Err(Unpictured::Working)),
+            Decision::Ask(_) if stands => return Some(Err(Unpictured::Working)),
             Decision::Now | Decision::Wait | Decision::Ask(_) => Some(Err(Unpictured::Moved)),
             Decision::Refused(_) | Decision::Ignore => None,
         };

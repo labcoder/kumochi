@@ -2623,7 +2623,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
 `screen_view.rs` draws the pump's `ScreenShown` ("A typed send's screen" below) with the image's button and
 pill: the screen button right of the picture button, and in the same row above the words the chip while
 the next message includes the screen, or that it was removed. Nothing shows while the pump offers no
-screen, which is always so while `TYPED_SCREEN` is off.
+screen: where the system can't capture one, as on macOS today (`CAPTURES_DISPLAYS`, or the brain's
+answer), or with `TYPED_SCREEN` off.
 
 - **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
   included, even if nothing could be offered now. It takes no picture, and gives the field the focus.
@@ -3832,7 +3833,9 @@ offer. A message carries at most one picture, so no screen is offered beside an 
 being chosen; nor is it while Chat is open as a window, which no capture covers yet.
 
 A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
-same model included. One line says so, whatever the cause. It stays with its conversation until that
+same model included. One line says so, whatever the cause; its text stays mounted, so a screen reader
+hears it change, once a conversation (`said_once`). Windows says nothing for a box that mounts with the
+line already up. It stays with its conversation until that
 box ticks, unticks or sends, so a check dropped while Settings shows is still told on return. A committed clear of Kumo's chat drops it the same way while
 that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
 its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
@@ -3845,12 +3848,15 @@ pair, while it registers or Kumo's speech drains, comes back refused if a settle
 meanwhile. A covered send keeps its custody permit, so its slot takes no other press until it
 goes; then custody clears the field it was pressed at, and a refusal brings its words back with
 one notice. Esc takes it back with nothing written, gives the lease and the permit back and leaves
-the words and the check in the box. The lease is
+the words and the check in the box. Esc after the write, which the brain answers by refusing the turn,
+ends the same way: nothing is said, and the check comes back with the words once the field answers for
+them untouched (`Model::stopped_settle`). Words that wait behind Restore, in a conversation the box
+has left, or beside an image attached or being chosen since (`Compose::imaged`) come back without it,
+and its line says so there. A ticked press that would stop a working task is refused before any cover,
+so its check stays too. The lease is
 requested as `Admission::Typed`, whose watch starts with no held talk keys. That is safe: the
 Windows watch counts only key-downs in a foreign foreground, and `held` only suppresses repeats of
 talk keys, so an empty `held` can only end the watch sooner, and typing into the box never counts.
-Dormant: nothing is offered until typed screen is on (`TYPED_SCREEN`, OSC-1105), and no view draws
-the button yet.
 
 ## The dock's keys
 
@@ -4696,6 +4702,12 @@ main-thread target: `cargo test -p nsh-platform-macos --test scroll_range`.
 Upstream, a control that gets the focus is scrolled to within 16 points of its scroll view's edge,
 even where a bar floats over that edge. With the patches, both backends keep it clear of the view's
 `scrollbar_inset` too (`scroll::clear_of_bars`), so Chat's Latest never covers what Tab reaches.
+
+Upstream, that scroll also keeps the end it first worked out. Rows built on the way can change
+height, and the list then moves the running scroll with its rows, away from the control: Shift+Tab to
+an older answer's Copy code stopped with the button out of view (OSC-1967). With the patches, the
+scroll remembers what it shows and looks for it again on each frame (`scroll::reveal_again`), so it
+ends with the whole control in view. Any other scroll of that view ends this one and is left alone.
 
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these

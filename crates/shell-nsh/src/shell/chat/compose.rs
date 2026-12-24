@@ -331,13 +331,16 @@ pub(super) struct Compose {
     /// Conversations whose message lost its check, each until its own box ticks, unticks or sends:
     /// the check can go while no box shows, and the person hears it once back there.
     pub(super) screen_gone: Vec<SlotKey>,
-    /// Tests offer typed messages the screen; production reads `TYPED_SCREEN`.
+    /// A test's own switch, in place of the build's.
     #[cfg(test)]
-    pub(super) typed_screen: bool,
+    pub(super) typed_screen: Option<bool>,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
-    /// The pair, turn and pressing box of the newest pictured send written, whose refusal says so.
-    pub(super) pictured: Option<(u64, u32, custody::EditorId)>,
+    /// The newest pictured send written, until it is refused.
+    pub(super) pictured: Option<super::screen_send::Pictured>,
+    /// The conversation a pictured send the person stopped came home to, and the check it used,
+    /// until the field answers for its words.
+    pub(super) stopped: Option<(SlotKey, ScreenCheck)>,
     /// What the box was last told, while a visit shows it.
     pub(super) shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
@@ -353,6 +356,13 @@ impl Compose {
     /// The check a message includes the screen under: ticked, or its send's own while that covers.
     pub(super) fn included(&self) -> Option<ScreenCheck> {
         (self.screen).or_else(|| self.covering.as_ref().map(ScreenSend::check))
+    }
+
+    /// Whether `slot`'s message has an image, or a file window is choosing one: a message carries
+    /// one picture, so not the screen too.
+    pub(super) fn imaged(&self, slot: Option<SlotKey>) -> bool {
+        let shown = slot.is_some_and(|slot| self.attached.shown(slot).is_some());
+        self.attached.picking() || shown
     }
 }
 
@@ -645,6 +655,7 @@ impl Shell {
                 .is_some_and(|s| s.generation() == generation) =>
             {
                 let mut m = self.chat.0.borrow_mut();
+                let stopped = m.runs.cancelled(turn);
                 // Every turn sent here is claimed, so custody brings its words home; `Runs` only
                 // settles its ledger.
                 drop(m.runs.refused(turn, thread, reason.as_ref()));
@@ -654,11 +665,16 @@ impl Shell {
                     turn,
                     target: thread,
                 };
-                m.box_heard(Some(refused), reason.as_ref().map(UserError::key));
-                let pictured = (m.compose.pictured).take_if(|p| (p.0, p.1) == (generation, turn));
-                if let Some((_, _, editor)) = pictured.filter(|_| reason.is_none()) {
-                    let text = Text::TypedScreenFailed;
-                    m.tell(super::boxed::BoxTold::Kept { editor, text });
+                let home = m.box_heard(Some(refused), reason.as_ref().map(UserError::key));
+                let pictured =
+                    (m.compose.pictured).take_if(|p| (p.pair, p.turn) == (generation, turn));
+                if let Some(pictured) = pictured.filter(|_| reason.is_none()) {
+                    if stopped {
+                        m.compose.stopped = home.map(|slot| (slot, pictured.check));
+                    } else {
+                        let (editor, text) = (pictured.editor, Text::TypedScreenFailed);
+                        m.tell(super::boxed::BoxTold::Kept { editor, text });
+                    }
                 }
                 m.refresh();
             }
@@ -811,6 +827,24 @@ impl Shell {
         to: &kumochi_protocol::message::ScreenRecipient,
         result: Option<Result<attach::Attachment, attach::SealError>>,
     ) {
+        let (id, now) = self.pick_for_tests(slot, to);
+        let mut m = self.chat.0.borrow_mut();
+        let attached = &mut m.compose.attached;
+        let file = attach::Picked::File(std::path::Path::new("chart.png"));
+        assert!(attached.picked(id, file, &now).is_some());
+        if let Some(result) = result {
+            attached.sealed(id, result);
+        }
+        m.attach_changed(slot);
+    }
+
+    /// Opens the file window for `slot` as its button will while `slot` shows and its model is `to`,
+    /// and leaves it open.
+    pub(crate) fn pick_for_tests(
+        &self,
+        slot: SlotKey,
+        to: &kumochi_protocol::message::ScreenRecipient,
+    ) -> (attach::AttachId, attach::Context) {
         let mut m = self.chat.0.borrow_mut();
         let now = attach::Context {
             shown: Some(slot),
@@ -823,12 +857,8 @@ impl Shell {
         }
         let over = attached.shown(slot).map(|(id, _)| id);
         let id = attached.pick(slot, over, &now).expect("a file window");
-        let file = attach::Picked::File(std::path::Path::new("chart.png"));
-        assert!(attached.picked(id, file, &now).is_some());
-        if let Some(result) = result {
-            attached.sealed(id, result);
-        }
         m.attach_changed(slot);
+        (id, now)
     }
 
     /// What a press of the box on `slot` would be now.
