@@ -18,7 +18,6 @@ use tokio::task::JoinHandle;
 
 use super::account::Event;
 use super::{Brain, Full, Link};
-use crate::connections::chat::request::Thinking;
 use crate::connections::local::catalog::{self, CATALOG_DEADLINE, Listed};
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::{Failure, Named, named};
@@ -589,7 +588,7 @@ impl Brain {
             served: Some(Served {
                 name: server.model.clone(),
                 window: Window::of(server.context),
-                thinking: Thinking::Unsaid,
+                thinking: crate::connections::chat::request::Thinking::Unsaid,
             }),
             ..server.arrival()
         });
