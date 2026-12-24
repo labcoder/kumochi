@@ -567,11 +567,10 @@ impl Shell {
         let spoken = self.voice.observe(&key, event);
         let reason = self.chat.runs().hold_screen_reason();
         let spoken = (self.voice).with_reason(spoken, &key, reason, &mut self.hold.reasoned);
-        if let Some(lines) = key.changed(&mut self.copy) {
-            self.owed.push(Owed::Next(Next::PeekCopy(lines)));
-        }
+        let lines = key.changed(&mut self.copy).map(Next::PeekCopy);
         let spoken = spoken.map(Next::Announce);
-        self.owed.extend(spoken.map(Owed::Next));
+        self.owed
+            .extend(lines.into_iter().chain(spoken).map(Owed::Next));
     }
 
     /// The request for the UI thread, with its deadline; a placement, which can make the dock's
