@@ -13,15 +13,19 @@ use nsh_core::element::{
 
 use super::List;
 use super::row::caption;
-use crate::ui::button::{COMPACT_ICON, Kind, compact, wrap_label};
+use crate::ui::button::{COMPACT_ICON, FLOATING_HEIGHT, Kind, compact, wrap_label};
 use crate::ui::text::{body, muted};
+use crate::ui::theme::{self, length};
+
+const PAD: f32 = 16.0;
 
 fn action_height() -> Points {
     px(COMPACT_ICON.max(17.0 * font_scale()))
 }
 
+/// Latest's slot, the card's padding and its title line.
 pub(crate) fn recovery_viewport_min() -> Points {
-    action_height() + px(18.0)
+    px(FLOATING_HEIGHT + PAD + length(theme::Size::LeadingBody, 20.0) * font_scale())
 }
 
 fn action_style(style: StyleRefinement) -> StyleRefinement {
@@ -95,7 +99,7 @@ pub(super) fn card(
     view()
         .mx(px(16.0))
         .mb(px(12.0))
-        .p(px(16.0))
+        .p(px(PAD))
         .flex_col()
         .gap(px(8.0))
         .rounded(px(16.0))
