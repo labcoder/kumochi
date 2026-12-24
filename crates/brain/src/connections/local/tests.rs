@@ -37,6 +37,7 @@ fn body() -> ChatBody {
         }],
         &[],
         crate::connections::chat::request::MAX_OUTPUT_TOKENS,
+        crate::connections::chat::request::Thinking::Unsaid,
     )
     .expect("body")
 }
@@ -665,6 +666,7 @@ fn the_request_is_fixed_text_the_endpoint_authority_and_the_json() {
         ],
         &[],
         crate::connections::chat::request::MAX_OUTPUT_TOKENS,
+        crate::connections::chat::request::Thinking::Unsaid,
     )
     .expect("body");
     let json = br#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"max_tokens":4096,"stream":true}"#;
@@ -716,6 +718,7 @@ async fn a_pictured_body_under_a_lease_without_a_picture_connects_to_nothing() {
         }],
         &[],
         crate::connections::chat::request::MAX_OUTPUT_TOKENS,
+        crate::connections::chat::request::Thinking::Unsaid,
     )
     .expect("body");
     let (listener, endpoint) = listener().await;

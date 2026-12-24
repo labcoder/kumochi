@@ -3019,6 +3019,7 @@ fn every_engine_carries_the_help_instructions() {
                     &kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
                     &request,
                     4_096,
+                    crate::connections::chat::request::Thinking::Unsaid,
                 )
                 .expect("chat body")
                 .json()

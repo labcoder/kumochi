@@ -17,6 +17,7 @@ use super::chat::{Mapper, encode};
 use super::{Answer, Engine, EngineFailure, Finish, Round, RunRequest, SendGate, TurnEvent};
 use crate::config::tuning::ModelTuning;
 use crate::connections::chat::reader::Piece;
+use crate::connections::chat::request::Thinking;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::{self, Failure, Sink};
 use crate::connections::model::budget::Budget;
@@ -34,6 +35,8 @@ pub(crate) struct LocalEngine {
     model: LocalModelId,
     /// The most tokens an answer may take.
     answer: u32,
+    /// What each request says of thinking.
+    thinking: Thinking,
     budget: Budget,
     fence: Fence,
 }
@@ -44,6 +47,7 @@ impl LocalEngine {
         slug: ModelSlug,
         model: LocalModelId,
         answer: u32,
+        thinking: Thinking,
         budget: Budget,
         fence: Fence,
     ) -> Self {
@@ -52,6 +56,7 @@ impl LocalEngine {
             slug,
             model,
             answer,
+            thinking,
             budget,
             fence,
         }
@@ -99,7 +104,7 @@ async fn round(
     if !pinned {
         return failed(Failure::Request);
     }
-    let Ok(body) = encode(&engine.model, request, engine.answer) else {
+    let Ok(body) = encode(&engine.model, request, engine.answer, engine.thinking) else {
         return failed(Failure::Request);
     };
     let ask = async {

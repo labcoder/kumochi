@@ -364,6 +364,8 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
 
 /// The fields of the compact drawing tool, the only one a local model is offered.
 const COMPACT: [&str; 3] = ["alt", "links", "shapes"];
+/// What every request to Ollama says, so that no model thinks first.
+const UNTHINKING: &str = r#""reasoning_effort":"none""#;
 
 fn names(fields: &[&str]) -> BTreeSet<String> {
     fields.iter().map(|&field| field.to_owned()).collect()
@@ -428,6 +430,7 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
         );
         for turn in turns(&asked) {
             assert!(turn.contains(r#""model":"m:local""#), "{turn}");
+            assert!(turn.contains(UNTHINKING), "{turn}");
             assert_eq!(drawing(&turn), (Some(answer), names(&COMPACT), false));
         }
         brain.close().await;
@@ -710,7 +713,7 @@ async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
 }
 
 /// A model that only sends drawings that are refused gets three retries, then no tool, so it answers
-/// in words. Its next answer may draw again.
+/// in words. Its next answer may draw again. None of its rounds may think, whatever came before.
 #[tokio::test]
 async fn a_model_whose_drawings_are_refused_answers_in_words_after_three_retries() {
     let scratch = Scratch::new("local-turn-refused-draws");
@@ -730,6 +733,7 @@ async fn a_model_whose_drawings_are_refused_answers_in_words_after_three_retries
             })
             .collect();
         assert_eq!(offers.len(), sent);
+        assert!(turns.iter().all(|turn| turn.contains(UNTHINKING)));
         let [tries @ .., last] = &offers[sent - 5..] else {
             unreachable!()
         };

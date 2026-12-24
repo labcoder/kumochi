@@ -24,6 +24,7 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 use super::endpoint::LoopbackEndpoint;
 use super::{CONNECT_DEADLINE, FIRST_OUTPUT, Failure, refused};
 use crate::config::tuning::ModelTuning;
+use crate::connections::chat::request::Thinking;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelConn, Upload};
 use crate::connections::model::fence::{Fence, Fenced};
@@ -174,8 +175,11 @@ pub(crate) async fn offers(
     Ok(entries.collect())
 }
 
-/// The name a run asks the server at `endpoint` for `model` by, and the context size it runs it with,
-/// asked before the run sends it anything.
+/// The name a run asks the server at `endpoint` for `model` by, the context size it runs it with, and
+/// what the run says of thinking, asked before the run sends it anything.
+///
+/// Ollama lets a model think unless told not to, and a small one can spend its whole answer on that,
+/// so Ollama is told. No other server is, since one may refuse a field it doesn't know.
 ///
 /// Ollama can be told to pass a model on to its own servers at any time, so there the name is one it
 /// refuses to pass on, [`local_only`]; any other server gets the model's id. The size is the one its
@@ -198,7 +202,7 @@ pub(crate) async fn sized(
     budget: &Budget,
     model: &LocalModelId,
     listed: Option<u32>,
-) -> Result<(LocalModelId, Option<u32>), Failure> {
+) -> Result<(LocalModelId, Option<u32>, Thinking), Failure> {
     let by = Instant::now() + FIRST_OUTPUT;
     let tags = asked::<Tags>(endpoint, fence, budget, by, Ask::Get("/api/tags")).await;
     let remote = known(tags)?.map(|tags| tags.remote(model));
@@ -207,7 +211,7 @@ pub(crate) async fn sized(
     }
     let running = known(loaded(endpoint, fence, budget, by, model).await)?;
     match remote {
-        None if running.is_none() => return Ok((model.clone(), listed)),
+        None if running.is_none() => return Ok((model.clone(), listed, Thinking::Unsaid)),
         None => return Err(Failure::Protocol),
         Some(None) => return Err(Failure::Unlisted),
         Some(_) if cloud_named(model) => return Err(Failure::Remote),
@@ -224,7 +228,7 @@ pub(crate) async fn sized(
         }
         size = known(loaded(endpoint, fence, budget, by, model).await)?.flatten();
     }
-    Ok((name, size.filter(|&size| size > 0)))
+    Ok((name, size.filter(|&size| size > 0), Thinking::Off))
 }
 
 /// The name Ollama runs `model` by only on this computer: it looks the model up again for each request,

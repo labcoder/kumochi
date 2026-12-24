@@ -10,8 +10,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
 use super::{
-    CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, Offered, listed, lists, offers,
-    sized,
+    CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, Offered, Thinking, listed,
+    lists, offers, sized,
 };
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
@@ -326,20 +326,24 @@ async fn asked_for(
     answers: Vec<Vec<u8>>,
 ) -> (Result<Option<u32>, Failure>, Vec<String>) {
     let (found, asked) = named_for(model, listed, answers).await;
-    (found.map(|(_, size)| size), asked)
+    (found.map(|(_, size, _)| size), asked)
 }
 
-/// As [`asked_for`], with the name the server is to be asked for the model by.
+/// As [`asked_for`], with the name the server is to be asked for the model by and what it's told of
+/// thinking.
 async fn named_for(
     model: &str,
     listed: Option<u32>,
     answers: Vec<Vec<u8>>,
-) -> (Result<(String, Option<u32>), Failure>, Vec<String>) {
+) -> (
+    Result<(String, Option<u32>, Thinking), Failure>,
+    Vec<String>,
+) {
     let (endpoint, server) = answering(answers).await;
     let (fence, budget) = (Fence::default(), Budget::default());
     let found = sized(endpoint, &fence, &budget, &id(model), listed).await;
     let asked = timeout(BOUND, server).await.expect("served");
-    let found = found.map(|(name, size)| (name.as_str().to_owned(), size));
+    let found = found.map(|(name, size, thinking)| (name.as_str().to_owned(), size, thinking));
     (found, asked.expect("server"))
 }
 
@@ -422,10 +426,12 @@ async fn a_model_on_ollamas_servers_is_refused_with_nothing_posted() {
 }
 
 /// A server that answers either of Ollama's paths is asked for the model by a name Ollama runs only on
-/// this computer, sized or not; any other is asked by the model's own id. One that lists its models but
-/// doesn't answer `/api/ps` is still Ollama: what it doesn't list, or passes on by name, is refused.
+/// this computer, sized or not, and told that it isn't to think; any other is asked by the model's own
+/// id and told nothing. One that lists its models but doesn't answer `/api/ps` is still Ollama: what it doesn't list, or passes on by name, is refused.
 #[tokio::test]
 async fn ollama_is_asked_for_a_model_as_a_local_one() {
+    use Thinking::{Off, Unsaid};
+
     let ps = || ok(r#"{"models":[{"model":"m:8b","context_length":7}]}"#);
     let unread = || ok("{}");
     for (model, listed, answers, expected) in [
@@ -433,33 +439,38 @@ async fn ollama_is_asked_for_a_model_as_a_local_one() {
             "m:8b",
             None,
             [tags("m:8b", ""), ps()],
-            Ok(("m:8b:local", Some(7))),
+            Ok(("m:8b:local", Some(7), Off)),
         ),
         (
             "m:8b",
             Some(9),
             [tags("m:8b", ""), ps()],
-            Ok(("m:8b:local", Some(9))),
+            Ok(("m:8b:local", Some(9), Off)),
         ),
         (
             "m:8b",
             None,
             [tags("m:8b", ""), unread()],
-            Ok(("m:8b:local", None)),
+            Ok(("m:8b:local", None, Off)),
         ),
         (
             "m:8b",
             Some(9),
             [tags("m:8b", ""), status(404)],
-            Ok(("m:8b:local", Some(9))),
+            Ok(("m:8b:local", Some(9), Off)),
         ),
         (
             "m:8b",
             Some(9),
             [status(404), status(404)],
-            Ok(("m:8b", Some(9))),
+            Ok(("m:8b", Some(9), Unsaid)),
         ),
-        ("m:8b", None, [unread(), unread()], Ok(("m:8b", None))),
+        (
+            "m:8b",
+            None,
+            [unread(), unread()],
+            Ok(("m:8b", None, Unsaid)),
+        ),
         (
             "m:8b",
             Some(9),
@@ -474,7 +485,8 @@ async fn ollama_is_asked_for_a_model_as_a_local_one() {
         ),
     ] {
         let (found, _) = named_for(model, listed, answers.to_vec()).await;
-        let expected = expected.map(|(name, size): (&str, _)| (name.to_owned(), size));
+        let expected =
+            expected.map(|(name, size, thinking): (&str, _, _)| (name.to_owned(), size, thinking));
         assert_eq!(found, expected, "{model} {listed:?}");
     }
     let long = "m".repeat(MAX_LOCAL_MODEL_BYTES);
