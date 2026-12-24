@@ -4449,9 +4449,9 @@ that test red.
 
 ## Videos
 
-A message the person wrote that names a local MP4 can show a card that plays it. It is off:
-`CHAT_VIDEO` in `crates/protocol/src/constants.rs` stays false until the desk checks on Windows and
-the Mac pass, and until then no message is read for a path and no file is opened (OSC-961).
+A message the person wrote that names a local MP4 shows a card that plays it. `CHAT_VIDEO` in
+`crates/protocol/src/constants.rs` turns it on. With it false, no message is read for a path and no
+file is opened (OSC-961).
 
 The backends play one local MP4 inside this process, from a file the shell already opened:
 `video_file(VideoFile)`. A string source, path or URL, is still refused, because the root's
@@ -4468,6 +4468,9 @@ flowchart LR
 - **One file.** The player gets the open handle and no path, so there is no file or folder to grant.
   On the Mac that is `/dev/fd/N`: opening it gives another descriptor of the same open file. The
   asset keeps the number taken for as long as it lives, so the number can't become another file's.
+  The number means this file only inside Kumochi's own process, so it rests on AVFoundation opening
+  it there, as macOS 26.5.1 does. `cargo test -p nsh-platform-macos --test video_file` plays a clip
+  through the system's player, which has nothing to play if another process opens the number.
   `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it is the
   local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go of the
   file too, though its last frame may still show for a removal animation; on the Mac the asset holds
@@ -4544,6 +4547,13 @@ flowchart LR
   keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
   are ours on both systems: the backends' own bars can't be reached by keyboard on Windows and tell
   the shell of no pause.
+- **They stay in view.** A press on Play makes the card taller, and again if the picture's own shape is
+  taller than the 16:9 it opens with, or adds a line saying why nothing plays. The list scrolls just
+  far enough to show what is under the picture, as it does for a diagram's pressed button
+  (`List::pressed`, `List::keep_in_view`). The picture's shape comes later, so the same press stands
+  for it only while nothing has moved the list since (`List::pressed_still`). Where the end of the
+  video takes the seek bar away, the focus in it goes to Play, unless another control took it first
+  (`ui::focus::hand_on_focus`).
 
 ### The risk
 

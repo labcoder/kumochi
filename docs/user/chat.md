@@ -76,6 +76,20 @@ Pictures in an answer are never downloaded: you see their description and addres
 pressing one opens that address in your browser, like a link. Line breaks show as they were
 written.
 
+When your message names a video on this computer, a card under it offers **Play video**. Give the
+file's full path and an `.mp4` name, such as `C:\Clips\bug.mp4` on Windows or
+`/Users/you/Movies/bug.mp4` on a Mac. It plays in the chat, with pause and a bar to move through
+it. Kumochi doesn't look at the file until you press Play, and Kumo gets only your words, never the
+video. A video never starts by itself, and only one plays at a time. It stops when you scroll it out
+of sight, send a message, open another chat or close the panel, and pauses when you hold to talk.
+On Windows the file counts as in use while its video is open, even paused, so you can't replace or
+delete it until the video stops.
+Kumochi doesn't play files on network drives, through links or shortcuts to other folders, or kept
+only online. Those, and a file that is missing or can't be played, leave the card with a line saying
+why. Some videos play on one computer and not another: HEVC, for example, doesn't play on every
+Windows PC. If the end of a file is missing, Windows says it can't play the file when it gets there,
+and a Mac stays on the last picture. Messages from before this version show no card.
+
 When Kumo uses a tool to answer, such as drawing or searching your chats, that work appears as a
 small line inside the reply, at the point where it happened. While a tool runs, the line says
 what Kumo is doing; afterwards it counts what happened, such as "2 tool calls · 1 ended in an

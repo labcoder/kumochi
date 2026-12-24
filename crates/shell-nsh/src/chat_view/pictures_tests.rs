@@ -138,9 +138,11 @@ pub(in super::super) struct Mounted {
     pub(in super::super) seeks: Vec<f64>,
     fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
-    offsets: HashMap<NodeId, f32>,
+    pub(in super::super) offsets: HashMap<NodeId, f32>,
     /// Each time a view was told whether the focus can be on it.
     focusable: Vec<(NodeId, bool)>,
+    /// The views the shell moved the focus to.
+    pub(in super::super) focused: Vec<NodeId>,
 }
 
 impl Mounted {
@@ -239,6 +241,7 @@ impl Mounted {
             applied: HashMap::new(),
             offsets: HashMap::new(),
             focusable: Vec::new(),
+            focused: Vec::new(),
         };
         mounted.settle();
         mounted
@@ -296,6 +299,10 @@ impl Mounted {
                     command: Command::Seek(to),
                     ..
                 } => self.seeks.push(to),
+                MountItem::Command {
+                    id,
+                    command: Command::Focus,
+                } => self.focused.push(id),
                 MountItem::ScrollBy { id, dy, .. } => {
                     let applied = self.applied.entry(id).or_default();
                     *applied += 1;
@@ -425,6 +432,11 @@ impl Mounted {
         self.text.values().any(|text| text.contains(words))
     }
 
+    pub(in super::super) fn text_of(&self, words: &str) -> Option<NodeId> {
+        let mut text = self.text.iter();
+        text.find_map(|(&id, text)| text.contains(words).then_some(id))
+    }
+
     pub(in super::super) fn named(&self, role: AccessibilityRole, name: &str) -> Option<NodeId> {
         self.props.iter().find_map(|(&id, props)| {
             let seen = &props.accessibility;
@@ -451,7 +463,7 @@ impl Mounted {
         }
     }
 
-    fn key(&mut self, name: &'static str) {
+    pub(in super::super) fn key(&mut self, name: &'static str) {
         let mut key = KeyEvent::default();
         key.key = name.into();
         let key = EventPayload::Key(key);
@@ -461,7 +473,7 @@ impl Mounted {
     }
 
     /// One notch of the wheel over the list, down or up, which it hears before anything moves.
-    fn notch(&mut self, down: f32) {
+    pub(in super::super) fn notch(&mut self, down: f32) {
         let at = point(Points(10.0), Points(10.0));
         let by = WheelDelta::Lines(point(0.0, down));
         let notch = EventPayload::Wheel(WheelEvent::new(at, at, by, Modifiers::default()));
@@ -1215,7 +1227,7 @@ fn larger_draws_however_many_pictures_the_list_keeps_mounted() {
 }
 
 /// `lines` of text, a paragraph each, from "Line `from`" on.
-fn lines(from: usize, lines: usize) -> String {
+pub(in super::super) fn lines(from: usize, lines: usize) -> String {
     let lines = (from..from + lines).map(|n| format!("Line {n} of it."));
     lines.collect::<Vec<_>>().join("\n\n")
 }
@@ -1225,7 +1237,7 @@ const WIDE: [u32; 2] = [65_000, 100];
 
 /// Scrolls on from `at` until the text holding `words` is `down` points under the list's top, and
 /// returns where that is.
-fn bring(m: &mut Mounted, at: f32, words: &str, down: f32) -> f32 {
+pub(in super::super) fn bring(m: &mut Mounted, at: f32, words: &str, down: f32) -> f32 {
     let list = m.core.measure(m.list()).unwrap().page.y.0;
     let at = at + m.top(words) - list - down;
     m.scroll_to(at);
@@ -1298,7 +1310,7 @@ fn an_empty_plate_that_cannot_be_drawn_is_code_in_its_own_card() {
 }
 
 /// How far `button` reaches past the list's lower edge.
-fn past(m: &Mounted, button: NodeId) -> f32 {
+pub(in super::super) fn past(m: &Mounted, button: NodeId) -> f32 {
     let end = |id| {
         let at = m.core.measure(id).expect("it is laid out");
         at.page.y.0 + at.frame.size.height.0
@@ -1312,7 +1324,7 @@ fn below(m: &Mounted, label: &str) -> f32 {
 }
 
 /// Brings `label`'s button to 10 points above the list's lower edge.
-fn low(m: &mut Mounted, label: &str) {
+pub(in super::super) fn low(m: &mut Mounted, label: &str) {
     let list = m.list();
     let at = m.offsets.get(&list).copied().unwrap_or_default() + below(m, label) + 10.0;
     m.scroll_to(at);
@@ -1637,7 +1649,7 @@ fn page_of(from: u64, at: u64, diagram: &str) -> Vec<PageEvent> {
 }
 
 /// An answer starts in the model, and the list isn't told yet.
-fn a_row_comes(m: &mut Mounted) {
+pub(in super::super) fn a_row_comes(m: &mut Mounted) {
     m.shell.chat.fixture_update(|_, runs| {
         let run = RunId(7);
         runs.apply_state(run, MAIN, Phase::Answering, None);
