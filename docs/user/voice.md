@@ -12,7 +12,8 @@ Sizes are decimal megabytes. Files come from pinned revisions on Hugging Face an
 `hf.co` download servers, without an account or credentials. The graphics card voice's libraries
 come from llama.cpp's pinned release on GitHub. Installation and download
 verification check each file's expected size and SHA-256. Start-up and idle reload do not
-repeat SHA-256 verification. The other parts' native runtime ships with the app, not as a download.
+repeat SHA-256 verification for speech input or the Juniper voice. The graphics card voice's model
+files are checked again each time it loads, and its libraries each time its process starts. The other parts' native runtime ships with the app, not as a download.
 
 Downloads need space for the remaining bytes plus 10%. Cancelled or interrupted downloads
 keep their partial files for a later explicit attempt; they never resume just because the app
@@ -73,11 +74,12 @@ card. It speaks English and needs a card with at least 2.25 GiB of its own memor
 row if your card is big enough. **Install** downloads about 1.4 GB.
 
 While it's loaded, the voice uses about 1.9 GB of the card's memory. **Free memory when idle** doesn't
-change that. If other programs fill the card, Kumochi unloads the voice shortly after it stops
-speaking, and loads it again for a later answer once there's room.
+change that. Ten seconds after it stops speaking, Kumochi checks the card once. If other
+programs have filled it, the voice unloads, and loads again for a later answer once there's room.
 
-Each answer keeps one voice. Kumo uses the Juniper voice when the graphics card voice isn't loaded
-or can't start speaking quickly enough. The row says why:
+Each answer is heard in one voice. Kumo uses the Juniper voice when the graphics card voice isn't
+loaded, or fails or is too slow before it makes a sound. If it fails later in an answer, the speech
+stops there and the text stays. The row says how it's doing:
 
 | The row says | What it means |
 |---|---|
