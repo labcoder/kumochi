@@ -713,6 +713,11 @@ fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
                 let tall = if text > 1.0 { 57.0 } else { 32.0 };
                 assert!(near(down, tall * wide), "{at}");
                 assert!(across >= 130.0 * wide, "room to read it: {at}");
+                // Nothing cuts it in the middle of a display this wide for it.
+                if pointer == [2800.0, 700.0] && there < 2.0 {
+                    let whole = 320.0 * f64::from(text) * wide;
+                    assert!(near(across, whole), "{across} of {whole}: {at}");
+                }
                 assert!(x + left > low[0] - 0.51 && y + top > low[1] - 0.51, "{at}");
                 assert!(
                     x + left + across < high[0] + 0.51 && y + top + down < high[1] + 0.51,
