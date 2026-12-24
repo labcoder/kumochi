@@ -488,7 +488,11 @@ impl Shell {
                 } else {
                     Voice::On
                 },
-                run: (self.hold.failed(now)).map_or(Facts::READY.run, |(at, _)| Run::Failed(at)),
+                run: match self.hold.failed(now) {
+                    Some((at, _)) => Run::Failed(at),
+                    None if self.chat.runs().wordless() => Run::Thinking,
+                    None => Facts::READY.run,
+                },
                 listening: matches!(
                     self.hold.state.status,
                     Some(Text::HoldListening | Text::HoldNearLimit)

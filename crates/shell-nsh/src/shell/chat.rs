@@ -285,6 +285,8 @@ struct Model {
     retry_at: Option<Instant>,
     /// The pacing deadline the pump was last asked to wake for.
     pace_at: Option<Instant>,
+    /// The live answer showed nothing yet at the last settle, so Kumo was told Thinking.
+    wordless: bool,
     /// The model choice's deadline the pump was last asked to wake for.
     choice_at: Option<Instant>,
     /// The screen request epoch the pump last asked under.
@@ -570,6 +572,7 @@ impl Chat {
             requests: false,
             retry_at: None,
             pace_at: None,
+            wordless: false,
             choice_at: None,
             screen_asked: 0,
             published: None,
@@ -1194,6 +1197,13 @@ impl Shell {
             && let Some(at) = at
         {
             self.owed.push(Owed::Next(Next::Wake(at)));
+        }
+        let wordless = m.runs.wordless();
+        let ended = std::mem::replace(&mut m.wordless, wordless) && !wordless;
+        drop(m);
+        // Playback, the deadline or a stop can end it with no link event to tell Kumo.
+        if ended {
+            self.tell_kumo(now);
         }
     }
 
