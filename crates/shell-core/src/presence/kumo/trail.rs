@@ -65,7 +65,7 @@ struct Travel {
 #[derive(Debug, Default)]
 pub struct Trail {
     travel: Option<Travel>,
-    /// Oldest first once sampled.
+    /// A puff keeps its slot for life.
     stamps: [Option<Stamp>; 3],
     reduced: bool,
 }
@@ -129,16 +129,15 @@ impl Trail {
         if !(lo.x..=hi.x).contains(&at.x) || !(lo.y..=hi.y).contains(&at.y) {
             return;
         }
-        let slot = if let Some(empty) = self.stamps.iter_mut().find(|slot| slot.is_none()) {
-            empty
-        } else {
-            let young = |stamp: Stamp| now.saturating_duration_since(stamp.born) < REPLACE_AFTER;
-            if self.stamps[0].is_some_and(young) {
-                return;
-            }
-            self.stamps.rotate_left(1);
-            &mut self.stamps[2]
+        // An empty slot sorts first, then the oldest puff's.
+        let born = |slot: &&mut Option<Stamp>| slot.map(|stamp| stamp.born);
+        let young = |stamp: Stamp| now.saturating_duration_since(stamp.born) < REPLACE_AFTER;
+        let Some(slot) = self.stamps.iter_mut().min_by_key(born) else {
+            return;
         };
+        if slot.is_some_and(young) {
+            return;
+        }
         *slot = Some(Stamp {
             at,
             drift: v2(-x * 6.0 - y * 4.0 * side, -y * 5.0 + x * 4.0 * side - 2.0),
@@ -154,15 +153,15 @@ impl Trail {
         self.travel = None;
     }
 
-    /// The puffs to draw at `now` behind the body as it shows, oldest first. `look` is the one
-    /// that shows, Day or Dusk. A puff the body comes back over is gone for good.
+    /// The puffs to draw at `now` behind the body as it shows, each in the same slot for life.
+    /// `look` is the one that shows, Day or Dusk. A puff the body comes back over is gone for good.
     pub fn sample(&mut self, now: Instant, body: Cloud, look: Look) -> [Option<Puff>; 3] {
         // Day's puffs start bigger, show sooner and keep further off, to read on a pale ground.
         let (clearance, onset) = match look {
             Look::Dusk => (6.0, 0.043),
             Look::Day | Look::MatchSystem => (8.0, 0.021),
         };
-        let mut shown = self.stamps.iter_mut().filter_map(|slot| {
+        self.stamps.each_mut().map(|slot| {
             let stamp = (*slot)?;
             let age = now.saturating_duration_since(stamp.born);
             let retiring = stamp.retired.map(|at| now.saturating_duration_since(at));
@@ -198,11 +197,7 @@ impl Trail {
                 cloud: Cloud { centre, width },
                 alpha,
             })
-        });
-        let puffs = std::array::from_fn(|_| shown.next());
-        let mut left = self.stamps.into_iter().flatten();
-        self.stamps = std::array::from_fn(|_| left.next());
-        puffs
+        })
     }
 
     /// Whether another frame is owed: some puff is still to show or fade, as of the last sample.
@@ -361,6 +356,46 @@ mod tests {
         // The next pull starts its travel afresh, not from where the last one ended.
         assert_eq!(pull.to(500, 300.0), []);
         assert!(!pull.trail.has_puffs());
+    }
+
+    /// Whoever draws a slot moves it at once and shades it a frame or two later.
+    #[test]
+    fn a_puff_keeps_its_slot_while_others_end_and_start() {
+        for look in [Look::Day, Look::Dusk] {
+            let mut pull = Pull::new(look);
+            let mut was = [None::<Puff>; 3];
+            let (mut starts, mut ends) = (0, 0);
+            for frame in 1..=200_u16 {
+                let ms = u64::from(frame) * 7;
+                // Two points a frame, then at rest until the last is gone.
+                let x = 100.0 + 2.0 * f32::from(frame.min(120));
+                pull.trail.accept(pull.at(ms), v2(x, 100.0), BOUNDS);
+                let body = Cloud {
+                    centre: v2(x, 100.0),
+                    width: 48.0,
+                };
+                let shown = pull.trail.sample(pull.at(ms), body, look);
+                for (was, now) in was.into_iter().zip(shown) {
+                    match (was, now) {
+                        (Some(was), Some(now)) => {
+                            let moved = (now.cloud.centre - was.cloud.centre).len();
+                            assert!(moved < 0.5, "{ms} ms: {moved} points");
+                            let peaked = was.alpha > 0.8;
+                            assert!(!peaked || was.alpha - now.alpha < 0.1, "{ms} ms: dimmed");
+                        }
+                        (Some(was), None) => {
+                            assert!(was.alpha < 0.1, "{ms} ms: gone at {}", was.alpha);
+                            ends += 1;
+                        }
+                        (None, Some(_)) => starts += 1,
+                        (None, None) => {}
+                    }
+                }
+                was = shown;
+            }
+            assert!(starts > 3, "{starts} puffs, so slots are used again");
+            assert_eq!(ends, starts);
+        }
     }
 
     #[test]
