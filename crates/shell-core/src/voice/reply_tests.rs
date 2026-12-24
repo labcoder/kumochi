@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::Phase;
@@ -153,6 +154,49 @@ fn a_stretch_without_letters_is_read_past() {
         assert_eq!(writing.next(), None);
         assert!(last.0.ends_with("Late.") && last.1.whole, "{last:?}");
         assert_eq!(writing.letters(), 11);
+    }
+}
+
+/// A step reads one blank line of a run, however long, and no more of one repeated character than
+/// its windows. Only a run of spaces is read to its end, at twice its length. Mutations: read every
+/// blank line; read them all in a block let go of; read on in the repeated character.
+#[test]
+fn a_step_reads_little_of_a_long_run() {
+    let blank = |line: &str| format!("Early.\n{}Late.", line.repeat(32_000));
+    for (name, text, most) in [
+        ("blank lines", blank("\n"), 53),
+        ("lines of spaces", blank("  \n"), 85),
+        ("returns", blank("\r"), 52),
+        ("returns and line feeds", blank("\r\n"), 61),
+        (
+            "spaces",
+            format!("Early.{}Late.", " ".repeat(32_000)),
+            63_755,
+        ),
+        ("one letter", "a".repeat(32_000), 4096),
+        ("one mark", ">".repeat(32_000), 4096),
+    ] {
+        let read = Cell::new(0);
+        let count = |text: &str| {
+            read.set(read.get() + text.len());
+            text.to_owned()
+        };
+        let reply = Reply {
+            text: &text,
+            part: 0,
+            whole: true,
+        };
+        let (mut writing, mut now) = (Writing::default(), Instant::now());
+        let mut worst = 0;
+        loop {
+            read.set(0);
+            let _ = writing.write(reply, now, count);
+            worst = worst.max(read.get());
+            let Some(next) = writing.next() else { break };
+            now = next;
+        }
+        assert_eq!(writing.letters(), letters(&text), "{name}");
+        assert_eq!(worst, most, "{name}");
     }
 }
 
