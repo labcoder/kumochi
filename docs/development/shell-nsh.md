@@ -4902,7 +4902,11 @@ trackpad and its glide, thumb, keys, selection autoscroll, release snaps and opt
 clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
 row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
-`cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
+`cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. While a trackpad
+holds a list pulled past an edge, the backend keeps the fingers' travel, 20 times the pull. A page
+that lands there leaves the content within the list's limits, so the patch makes the next move go on
+from what shows; upstream went on from that travel, and Chat jumped by up to 19 times the pull
+(OSC-1978, `--lib a_page_landing`). The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
