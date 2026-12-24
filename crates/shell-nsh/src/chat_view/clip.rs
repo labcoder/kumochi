@@ -145,6 +145,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
     let (under, button) = (element_ref(), element_ref());
     let (at, height) = ((key, 0), stored(px(0.0)));
     let pressed = move || list.pressed(at, key, frame);
+    let reshaped = move || list.pressed_still(at);
     let state = move || {
         clips
             .player()
@@ -218,15 +219,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                         controls.set(None);
                     }
                 });
-                picture(
-                    clips,
-                    made,
-                    file,
-                    move || !runs.get(),
-                    move || {
-                        list.pressed_still(at);
-                    },
-                )
+                picture(clips, made, file, move || !runs.get(), reshaped)
             })
         }))
         .child(
