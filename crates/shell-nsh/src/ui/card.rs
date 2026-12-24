@@ -184,22 +184,35 @@ fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
 fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
     let hint = computed(move || copy.with(|c| c.hint.clone()));
     let reply = computed(move || copy.with(|c| c.reply.is_some()));
+    let alone = computed(move || copy.with(PeekCopy::failed_alone));
     dynamic(move || {
         if reply.get() {
             return written::lines(copy).into_element();
         }
         hint.with(|hint| hint.as_ref().map(|hint| hint_line(hint, copy)))
             .map_or_else(
-                || state_line(copy).into_element(),
+                || {
+                    let line = state_line(copy);
+                    if alone.get() { whole(line) } else { line }.into_element()
+                },
                 IntoElement::into_element,
             )
     })
 }
 
-/// The state, on one line. A failure with nothing under it takes as many lines as fit the card, and
-/// at larger text shrinks to fit them, to a caption's usual size at the least.
+/// A failure with nothing under it, on as many lines as fit the card. At larger text it shrinks to
+/// fit them, to a caption's usual size at the least.
+fn whole(line: nsh_core::element::Text) -> nsh_core::element::Text {
+    line.number_of_lines(0)
+        .shrink_to_fit(|| {
+            let body = length(Size::TextBody, 14.0) * font_scale();
+            (length(Size::TextCaption, 12.0) / body).min(1.0)
+        })
+        .h(px(written::ROOM))
+}
+
+/// The state, on one line.
 fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
-    let alone = computed(move || copy.with(PeekCopy::failed_alone));
     let detail = text(move || copy.with(|c| c.first_parts().1.to_owned()))
         .font_weight(FontWeight::NORMAL)
         .text_color(|| theme().muted_foreground);
@@ -210,22 +223,6 @@ fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
         .right(px(12.0))
         .text_center()
         .truncate()
-        .number_of_lines(move || u32::from(!alone.get()))
-        .shrink_to_fit(move || {
-            if alone.get() {
-                let body = length(Size::TextBody, 14.0) * font_scale();
-                (length(Size::TextCaption, 12.0) / body).min(1.0)
-            } else {
-                1.0
-            }
-        })
-        .style_with(move |s| {
-            if alone.get() {
-                s.h(px(written::ROOM))
-            } else {
-                s
-            }
-        })
         .accessible(true)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
