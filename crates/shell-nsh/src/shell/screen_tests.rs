@@ -4779,22 +4779,27 @@ fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
                 continue;
             }
         }
-        restored(&mut typed, now);
-        typed.shell.owed.clear();
-        typed.press(WORDS, now);
-        let second = typed.covered(now);
-        assert_ne!(second, first, "{state}: a fresh lease");
-        watch_started(&mut typed.shell, second, now);
-        let turns = typed.turns();
-        assert!(
-            matches!(
-                &turns[..],
-                [DataToBrain::TextSubmit { turn: 2, screen: ScreenChoice::Screen(release), text, .. }]
-                    if text == WORDS && release.lease == second
-            ),
-            "{state}: {turns:?}"
-        );
+        goes_again(&mut typed, first, &state, now);
     }
+}
+
+/// The words and check a stopped send gave back go as the next turn, under a lease that isn't `first`.
+fn goes_again(typed: &mut Typed, first: LeaseGeneration, state: &str, now: Instant) {
+    restored(typed, now);
+    typed.shell.owed.clear();
+    typed.press(WORDS, now);
+    let second = typed.covered(now);
+    assert_ne!(second, first, "{state}: a fresh lease");
+    watch_started(&mut typed.shell, second, now);
+    let turns = typed.turns();
+    assert!(
+        matches!(
+            &turns[..],
+            [DataToBrain::TextSubmit { turn: 2, screen: ScreenChoice::Screen(release), text, .. }]
+                if text == WORDS && release.lease == second
+        ),
+        "{state}: {turns:?}"
+    );
 }
 
 /// A ticked press that waits for the pair's registration resumes when the pair is ready; a settle
