@@ -2156,9 +2156,9 @@ but held Enter does not.
 The Latest slot still keeps its height while its control comes and goes, except where the footer
 is shared: there the slot lies over the list's end and takes no height, so Latest coming or going
 moves nothing. The list's end is blank under it: a settled message keeps Copy's height there, and
-under anything else, such as words still being written, the list adds as much itself. Further up,
-the rows end above Latest while it shows, and a strip under it takes the pointer, so nothing it hides
-can be pressed or hovered. The strip is Latest's height with its margins, which three lines are kept
+under anything else, such as words still being written or a slow turn's line, the list adds as much
+itself. Further up, the rows end above Latest while it shows, and a strip under it takes the pointer,
+so nothing it hides can be pressed or hovered. The strip is Latest's height with its margins, which three lines are kept
 beside. The list's top fade is off at that least height, so all three show at full strength. The
 strip isn't inside the list, so a wheel over it scrolls the page with the heading. It is also the
 list's `scrollbar_inset`, which the thumb and a control that Tab reaches keep clear of. A list too
@@ -2868,6 +2868,15 @@ screen, which is always so while `TYPED_SCREEN` is off.
   take it, then "I moved this one to Qwen3 8B on this computer.", which ends "on this computer, without
   your screenshot." when a spoken message lost its picture. shell-core's `fell_back_line` writes it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
+- **The line of a slow turn.** `LocalSlow` names a run that has waited ten seconds on the model on
+  this computer without a word ([engines.md](engines.md)). While that run is the conversation's newest and
+  has shown no words, `chat-local-slow` is under the last message; the shell never works out for
+  itself which model has a turn. The line goes at the first word and however the turn
+  ends. It isn't a row: its text stands empty in the list's footer, in a polite live region, and
+  only changes, so it is heard once, keeps a reader at the end there and moves no one above it. The
+  text stays, folded away, while older pages push the turn out, so coming back isn't heard again.
+  When the line goes, its room stays for a paused reader until they're back at the end. Chat opened
+  after the ten seconds shows the line without announcing it.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).

@@ -3770,6 +3770,74 @@ next"
         }
     }
 
+    type End<'a> = &'a dyn Fn(&mut Opened);
+    /// A turn the brain calls slow says so until its first word and however it ends, and a late message
+    /// about an older run changes nothing. Mutations: keep it past any of these; show it for any run.
+    #[test]
+    fn a_slow_local_turn_says_so_until_it_answers_or_ends() {
+        use kumochi_protocol::message::ClearChatOutcome;
+        use kumochi_shell_core::link::LinkState;
+
+        let run = RunId(5);
+        let word = || LinkEvent::Data {
+            generation: 1,
+            message: DataToShell::AssistantText {
+                run,
+                delta: "Hi".into(),
+            },
+            bytes: 2,
+        };
+        let state = |phase| stop::typed_state(5, 1, phase);
+        let clear = |opened: &mut Opened| {
+            let sent = (opened.shell.chat.runs_mut()).confirm_clear_main_chat(|_| true);
+            assert_eq!(sent, Ok(()));
+            let _ = opened.shell.apply(LinkEvent::MainChatCleared {
+                generation: 1,
+                request: 1,
+                thread: KUMO,
+                outcome: ClearChatOutcome::CleanupPending {
+                    last_run: Some(run),
+                },
+            });
+        };
+        let ends: [(&str, End<'_>); 8] = [
+            ("word", &|o| drop(o.shell.apply(word()))),
+            ("answering", &|o| {
+                drop(o.shell.apply(state(Phase::Answering)));
+            }),
+            ("done", &|o| drop(o.shell.apply(state(Phase::Done)))),
+            ("failed", &|o| drop(o.shell.apply(state(Phase::Failed)))),
+            ("interrupted", &|o| {
+                drop(o.shell.apply(state(Phase::Interrupted)));
+            }),
+            ("stop", &|o| {
+                let stop = o.stop_press();
+                o.ask(stop);
+            }),
+            ("lost", &|o| {
+                drop(o.shell.apply(LinkEvent::State(LinkState::Reconnecting)));
+            }),
+            ("clear", &clear),
+        ];
+        for (name, end) in ends {
+            let mut opened = chat_open();
+            opened.stored(PageEventKind::User);
+            let _ = opened.send("my words");
+            let _ = opened.shell.apply(state(Phase::Thinking));
+            for (of, slow) in [(4, false), (5, true)] {
+                let _ = opened.shell.apply(LinkEvent::LocalSlow {
+                    generation: 1,
+                    run: RunId(of),
+                });
+                opened.shell.chat_settle(Instant::now());
+                assert_eq!(opened.shell.chat.slow(), slow, "{name}: run {of}");
+            }
+            end(&mut opened);
+            opened.shell.chat_settle(Instant::now());
+            assert!(!opened.shell.chat.slow(), "{name}: over");
+        }
+    }
+
     /// A send let go for the local model waits for speech to end, and the default moves to a cloud
     /// one meanwhile: it isn't written, and the next press gets the line. Mutation: write the frame
     /// whoever would read it now.
