@@ -247,6 +247,18 @@ impl Loop {
 }
 
 impl super::Run {
+    /// Whether one of the round's calls failed or its drawing was stopped.
+    fn refused_a_call(&self) -> bool {
+        self.tools.open.iter().any(|open| {
+            let draws = open.name == ToolName::Draw;
+            matches!(open.output, Some(ToolOutput::Error(_)))
+                || (draws
+                    && self
+                        .ledger
+                        .stopped(&self.model_caller(open.call.clone()).key()))
+        })
+    }
+
     /// The admitted build's model call: on the key route its identity carries the logical round,
     /// so an id a later round reuses is a new call; every other route keeps one identity per run.
     pub(super) fn model_caller(&self, call: CallId) -> Caller {
@@ -391,14 +403,7 @@ impl Coordinator {
             .iter()
             .any(|open| open.name == ToolName::Draw && !open.clean_draw(&current.draw_calls));
         current.draw_failed |= failed;
-        let refused = |open: &Open| {
-            matches!(open.output, Some(ToolOutput::Error(_)))
-                || (open.name == ToolName::Draw
-                    && current
-                        .ledger
-                        .stopped(&current.model_caller(open.call.clone()).key()))
-        };
-        let after_error = current.tools.open.iter().any(refused);
+        let after_error = current.refused_a_call();
         // A call that had nothing new to draw isn't clean, but nothing refused it.
         current.refused_draws += u32::from(after_error && compact_build.is_some());
         current.finishing = !calling;
