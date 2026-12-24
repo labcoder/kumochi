@@ -866,9 +866,6 @@ impl Model {
             (Route::Box, Some(seen)) => seen.holds(is),
             _ => is.press,
         };
-        if route == Route::Box && !matches!(press, Press::Kept(_)) {
-            self.compose.screen_gone.retain(|gone| Some(*gone) != slot);
-        }
         let text = match (route, press) {
             (Route::Box, Press::Plain) if self.compose.screen.is_some() => {
                 return Some(Kind::Pictured);
@@ -1163,12 +1160,18 @@ impl Model {
         }
     }
 
+    /// Link accepted `permit`'s frame as `turn`. Its draft went, and with it the line that says its
+    /// screen came off. A canned press sends the button's own words, so the draft keeps its line.
     pub(super) fn sent(&mut self, permit: Permit, turn: u32, words: Content) -> custody::Sent {
-        let boxes = &mut self.compose.boxes;
+        let compose = &mut self.compose;
+        let slot = compose.boxes.custody.slot_of_permit(&permit);
+        if permit.kind() != Kind::Canned {
+            compose.screen_gone.retain(|gone| Some(*gone) != slot);
+        }
         if permit.target().is_none()
-            && let Some(slot) = boxes.custody.slot_of_permit(&permit)
+            && let Some(slot) = slot
         {
-            boxes.link_went(slot);
+            compose.boxes.link_went(slot);
         }
         self.follow_sent(permit.target());
         self.compose.boxes.custody.sent(permit, turn, words)
