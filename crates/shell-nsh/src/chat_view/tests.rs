@@ -3886,6 +3886,34 @@ fn a_steady_wheel_shows_every_message_as_older_pages_arrive() {
     }
 }
 
+/// A frame puts the reader back by the list's index, and a newer page landing in that frame evicts
+/// the rows above it.
+#[test]
+fn a_newer_page_in_the_frame_that_restores_the_reader_keeps_them_in_place() {
+    let mut m = Mounted::ending_at(4, 300);
+    evict_the_newest(&mut m);
+    m.scroll(m.end() - 120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(m.end());
+    apply_reader_inputs(&mut m);
+    let top = rows_in_view(&m)
+        .into_iter()
+        .min()
+        .expect("a message in view");
+    let words = format!("Row {top} with");
+    let before = seen_at(&m, &words);
+    m.changes.try_send(Change::Publish).expect("receiver");
+    list_frame(&mut m);
+    assert_kept(&m, &words, before);
+    m.chat.fixture_update(|threads, _| {
+        reply(threads, &newer_page(200), 201..=250, Some(250));
+    });
+    m.changes.try_send(Change::Publish).expect("receiver");
+    list_frame(&mut m);
+    assert_eq!(m.window(), (51, 250), "the newer page landed");
+    assert_kept(&m, &words, before);
+}
+
 const SWEEP_FIRST: u64 = 505;
 const SWEEP_LAST: u64 = 1004;
 

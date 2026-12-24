@@ -755,6 +755,8 @@ impl List {
                         && self.height.get_untracked() == height
                         && conversation.page.with_untracked(|p| p.mapping) == mapping
                         && self.serial.get().0 == stamp
+                        // Rows about to change would renumber the row a scroll here names.
+                        && self.current_mapping() == Some(mapping)
                     {
                         let reading = conversation.reading.get_untracked();
                         match self

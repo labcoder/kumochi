@@ -10814,7 +10814,7 @@ index 0000000..de0a975
 +    }
 +}
 diff --git a/src/element/element_ref.rs b/src/element/element_ref.rs
-index 6ffc433..cf4ff22 100644
+index 6ffc433..339c30c 100644
 --- a/src/element/element_ref.rs
 +++ b/src/element/element_ref.rs
 @@ -1,3 +1,4 @@
@@ -10822,13 +10822,14 @@ index 6ffc433..cf4ff22 100644
  //! Handles to the elements a component renders (TS: `ref`), to send
  //! them commands: focus an input, scroll a scroll view, drive a web view or
  //! a video, call a native component; and to the components it renders, to
-@@ -602,6 +603,13 @@ impl ElementRef {
+@@ -602,6 +603,14 @@ impl ElementRef {
          });
      }
  
 +    /// Keeps row `index` of a list `from_top` below the start of its
 +    /// viewport as rows change around it, moving a wheel's glide or a
 +    /// gesture along where [`Self::scroll_to_index`] would end it.
++    /// Only for a list that isn't inverted and owns its scroll.
 +    pub fn keep_index(&self, index: u32, from_top: Points) {
 +        self.send(Command::KeepIndex { index, from_top });
 +    }
