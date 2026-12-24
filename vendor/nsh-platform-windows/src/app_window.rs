@@ -2873,6 +2873,155 @@ mod tests {
         assert_eq!(parent, window, "the dialog is in the window's tree");
     }
 
+    /// The app removes a dialog in the main window's turn, whichever window
+    /// the dialog was in. The button or the field of that window it took the
+    /// focus from gets it back, without the window taking the keyboard from
+    /// the active one, and so does another window's field. A control the app focused meanwhile keeps the focus.
+    #[test]
+    fn a_dialog_the_app_closes_gives_the_focus_back_in_its_own_window() {
+        use nsh_core::{ModalAnimation, ModalConfig, MountItem, ViewProps};
+        const WINDOW: NodeId = 7;
+        const BUTTON: NodeId = 20;
+        const FIELD: NodeId = 21;
+        const OTHER: NodeId = 22;
+        const MAIN_FIELD: NodeId = 23;
+        const DIALOG: NodeId = 30;
+        let app = crate::app::AppView::new(None, Default::default()).unwrap();
+        let surface = app.surface();
+        let hwnd = open_test_window(surface, WINDOW, None);
+        let apply = |items: Vec<MountItem>| {
+            let mut m = surface.mounter.borrow_mut();
+            for item in &items {
+                m.apply(surface, item);
+            }
+            m.end_batch(surface);
+        };
+        apply(vec![MountItem::Frame {
+            id: WINDOW,
+            frame: crate::geom::rect(0.0, 0.0, 400.0, 300.0),
+        }]);
+        for (parent, id, kind, y) in [
+            (WINDOW, BUTTON, ViewKind::View, 0.0),
+            (WINDOW, FIELD, ViewKind::Input, 50.0),
+            (WINDOW, OTHER, ViewKind::View, 100.0),
+            (ROOT_ID, MAIN_FIELD, ViewKind::Input, 0.0),
+        ] {
+            let props = ViewProps {
+                focusable: Some(true),
+                ..Default::default()
+            };
+            apply(vec![
+                MountItem::Create { id, kind },
+                MountItem::ViewProps {
+                    id,
+                    props: Box::new(props),
+                },
+                MountItem::Insert {
+                    parent,
+                    child: id,
+                    before: None,
+                },
+                MountItem::Frame {
+                    id,
+                    frame: crate::geom::rect(0.0, y, 200.0, 40.0),
+                },
+            ]);
+        }
+        let view = |id| surface.view(id).unwrap();
+        let focused = || {
+            let field = crate::text_input::focused(surface).map(|v| v.id());
+            let control = crate::keyboard::focused_in(surface, WINDOW).map(|v| v.id());
+            (control, field)
+        };
+        let open = || {
+            apply(vec![
+                MountItem::Create {
+                    id: DIALOG,
+                    kind: ViewKind::Modal,
+                },
+                MountItem::ModalConfig {
+                    id: DIALOG,
+                    config: ModalConfig {
+                        window: WINDOW,
+                        animation: ModalAnimation::None,
+                        ..Default::default()
+                    },
+                },
+                MountItem::Insert {
+                    parent: WINDOW,
+                    child: DIALOG,
+                    before: None,
+                },
+            ]);
+        };
+        let close = || {
+            apply(vec![
+                MountItem::Remove { id: DIALOG },
+                MountItem::Delete { id: DIALOG },
+            ]);
+        };
+
+        let mut seen = Vec::new();
+        assert!(crate::keyboard::focus_control(surface, &view(BUTTON)));
+        seen.push(("the button", focused()));
+        open();
+        seen.push(("a dialog over the button", focused()));
+        // SAFETY: the test app's own windows, on their thread.
+        let keyboard = unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(app.hwnd()));
+            windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()
+        };
+        close();
+        seen.push(("closed over the button", focused()));
+        // SAFETY: a plain query of this thread's focus.
+        let kept = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+
+        crate::text_input::focus(&view(FIELD));
+        seen.push(("the field", focused()));
+        open();
+        seen.push(("a dialog over the field", focused()));
+        close();
+        seen.push(("closed over the field", focused()));
+
+        assert!(crate::keyboard::focus_control(surface, &view(BUTTON)));
+        open();
+        assert!(crate::keyboard::focus_control(surface, &view(OTHER)));
+        close();
+        seen.push(("another control focused meanwhile", focused()));
+
+        crate::text_input::focus(&view(MAIN_FIELD));
+        assert!(crate::keyboard::focus_control(surface, &view(BUTTON)));
+        seen.push(("a field of the main window too", focused()));
+        open();
+        seen.push(("a dialog over the button again", focused()));
+        close();
+        seen.push(("closed with both", focused()));
+
+        close_all(surface);
+        // SAFETY: the test app host window.
+        let _ = unsafe { DestroyWindow(app.hwnd()) };
+        assert_eq!(
+            seen,
+            [
+                ("the button", (Some(BUTTON), None)),
+                ("a dialog over the button", (None, None)),
+                ("closed over the button", (Some(BUTTON), None)),
+                ("the field", (None, Some(FIELD))),
+                ("a dialog over the field", (None, None)),
+                ("closed over the field", (None, Some(FIELD))),
+                ("another control focused meanwhile", (Some(OTHER), None)),
+                (
+                    "a field of the main window too",
+                    (Some(BUTTON), Some(MAIN_FIELD))
+                ),
+                ("a dialog over the button again", (None, None)),
+                ("closed with both", (Some(BUTTON), Some(MAIN_FIELD))),
+            ]
+        );
+        assert_eq!(kept, keyboard, "the keyboard stays where it was");
+        assert_ne!(kept, hwnd);
+    }
+
     /// The keys scroll the scroll view under the pointer in a window of the
     /// app's own, whose tree a pick from the surface's root does not reach.
     #[test]

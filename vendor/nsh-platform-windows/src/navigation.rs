@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; a closing dialog gives the focus back in the opener's window (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
@@ -1229,29 +1229,24 @@ impl Nav {
         view.unparent();
         set_shift(&view, (0.0, 0.0));
         set_fade(&view, 1.0);
-        let mut restored = false;
         // A field hidden meanwhile (`display: none` around it) is not given
         // the focus back, as a custom view that is no stop is not.
         if let Some(field) = restore
             && field.attached()
             && crate::keyboard::seen(&field)
             && crate::text_input::focused(surface).is_none()
-            && is_ancestor(&self.focus_scope(surface), &field)
+            && self.may_return(surface, &field)
         {
-            // Not while another modal still covers it.
             crate::text_input::focus(&field);
-            restored = true;
         }
         // A custom view that had the focus gets it back too, if it is
         // still a shown, enabled stop of a window no modal covers; a
         // removed, disabled, hidden or replaced view restores nothing.
-        if !restored
-            && let Some(focus) = restore_focus
+        if let Some(focus) = restore_focus
             && focus.attached()
-            && crate::text_input::focused(surface).is_none()
-            && is_ancestor(&self.focus_scope(surface), &focus)
+            && self.may_return(surface, &focus)
         {
-            restore_custom_focus(surface, &focus, restore_link);
+            crate::keyboard::give_back(surface, &focus, restore_link);
         }
         match image {
             Some(picture) => {
@@ -1365,7 +1360,25 @@ impl Nav {
     /// Where the keyboard focus may go: the newest modal of the window the
     /// input is in, else that whole window.
     fn focus_scope(&self, surface: &Surface) -> NshView {
-        let window = Self::input_window(surface);
+        self.scope_in(surface, Self::input_window(surface))
+    }
+
+    /// Whether a closing modal may give the focus back to `view`: no modal
+    /// covers it in its own window, and nothing there took the focus
+    /// meanwhile. The input being handled may be another window's: the app
+    /// removes a modal in the main window's turn.
+    fn may_return(&self, surface: &Surface, view: &NshView) -> bool {
+        let window = crate::app_window::window_of(surface, view);
+        let root = crate::app_window::root_view(surface, window);
+        is_ancestor(&self.scope_in(surface, root), view)
+            && crate::keyboard::focused_in(surface, window).is_none()
+            && crate::text_input::focused(surface)
+                .is_none_or(|field| crate::app_window::window_of(surface, &field) != window)
+    }
+
+    /// As [`Nav::focus_scope`], in the window whose root view is `window`
+    /// (`None`: the main window).
+    fn scope_in(&self, surface: &Surface, window: Option<NshView>) -> NshView {
         self.newest(window.as_ref().map(NshView::id))
             .and_then(|id| self.modals.get(&id))
             .and_then(|m| m.view.clone())
@@ -1761,21 +1774,7 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
         && focus.attached()
         && crate::text_input::focused(surface).is_none()
     {
-        restore_custom_focus(surface, &focus, restore_link);
-    }
-}
-
-/// A closing modal gives the keyboard focus back to custom view `focus`,
-/// or to its text's link `link`, while it is still a stop.
-fn restore_custom_focus(surface: &Rc<Surface>, focus: &NshView, link: Option<NodeId>) {
-    match link {
-        Some(node) => {
-            crate::keyboard::focus_link(surface, focus, node);
-        }
-        None if crate::keyboard::is_stop(focus) => {
-            crate::keyboard::focus_control(surface, focus);
-        }
-        None => {}
+        crate::keyboard::give_back(surface, &focus, restore_link);
     }
 }
 

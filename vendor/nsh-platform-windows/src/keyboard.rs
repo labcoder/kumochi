@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; a closing dialog gives the focus back in the opener's window (docs/development/shell-nsh.md).
 //! Keyboard focus for custom views, and the hardware key events they hear.
 //!
 //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -55,10 +55,10 @@ use rustc_hash::FxHashMap;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
 use windows::Win32::UI::{
     Input::KeyboardAndMouse::{
-        GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, MAPVK_VK_TO_CHAR,
-        MapVirtualKeyExW, SetFocus, ToUnicodeEx, VK_NUMLOCK,
+        GetActiveWindow, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL,
+        MAPVK_VK_TO_CHAR, MapVirtualKeyExW, SetFocus, ToUnicodeEx, VK_NUMLOCK,
     },
-    WindowsAndMessaging::{MSG, WM_KEYDOWN, WM_SYSKEYDOWN},
+    WindowsAndMessaging::{GA_ROOT, GetAncestor, MSG, WM_KEYDOWN, WM_SYSKEYDOWN},
 };
 
 use crate::{app_window::window_of, input::KeyEvent, surface::Surface, view::NshView};
@@ -367,7 +367,7 @@ pub(crate) fn focus_control(surface: &std::rc::Rc<Surface>, view: &NshView) -> b
     if view.kind() == ViewKind::Input || view.id() == nsh_core::ROOT_ID || !is_stop(view) {
         return false;
     }
-    focus_view(surface, view, true);
+    focus_view(surface, view, true, true);
     true
 }
 
@@ -392,13 +392,31 @@ pub(crate) fn focus_target(surface: &Surface, view: &NshView) -> Option<NshView>
 /// view (the pointer is on it).
 pub(crate) fn focus_pointer(surface: &std::rc::Rc<Surface>, view: &NshView) {
     if is_stop(view) {
-        focus_view(surface, view, false);
+        focus_view(surface, view, false, true);
+    }
+}
+
+/// A closing modal gives the keyboard focus back to custom view `view`, or
+/// to its text's link `link`, while it is still a stop. Its window takes the
+/// keyboard only while it is the active one: a modal the app closes behind
+/// another window brings nothing forward.
+pub(crate) fn give_back(surface: &std::rc::Rc<Surface>, view: &NshView, link: Option<NodeId>) {
+    let hwnd = crate::app_window::hwnd_showing(surface, view);
+    // SAFETY: plain queries of this thread's windows.
+    let active = unsafe { GetActiveWindow() == GetAncestor(hwnd, GA_ROOT) };
+    match link {
+        Some(node) => {
+            move_to_link(surface, view, node, active);
+        }
+        None if is_stop(view) => focus_view(surface, view, true, active),
+        None => {}
     }
 }
 
 /// Moves the keyboard focus to `view` in its window, reporting the blur of
-/// the view that had it and the focus of the new one.
-fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+/// the view that had it and the focus of the new one. With `take`, the
+/// window takes the keyboard.
+fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool, take: bool) {
     crate::text_input::clear_pending(surface);
     let window = window_of(surface, view);
     if surface
@@ -419,7 +437,9 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
         crate::text_input::blur(&field);
     }
     clear(surface, window);
-    take_keyboard(surface, view);
+    if take {
+        take_keyboard(surface, view);
+    }
     surface
         .keyboard
         .focus
@@ -449,6 +469,11 @@ pub(crate) fn focused_link(surface: &Surface, window: NodeId) -> Option<(NshView
 /// state, its `Focus` and assistive technologies told, as for a view. Its
 /// characters scroll into view. False when it is no link stop of the view.
 pub(crate) fn focus_link(surface: &std::rc::Rc<Surface>, view: &NshView, node: NodeId) -> bool {
+    move_to_link(surface, view, node, true)
+}
+
+/// [`focus_link`]; with `take`, the window takes the keyboard.
+fn move_to_link(surface: &std::rc::Rc<Surface>, view: &NshView, node: NodeId, take: bool) -> bool {
     let Some(link) = link_stop(view, node) else {
         return false;
     };
@@ -463,7 +488,9 @@ pub(crate) fn focus_link(surface: &std::rc::Rc<Surface>, view: &NshView, node: N
         crate::text_input::blur(&field);
     }
     clear(surface, window);
-    take_keyboard(surface, view);
+    if take {
+        take_keyboard(surface, view);
+    }
     surface
         .keyboard
         .focus
