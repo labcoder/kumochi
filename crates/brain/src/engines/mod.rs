@@ -228,8 +228,8 @@ pub enum Answer {
 
 /// A granted send. Dropping it, wherever it is, reports `SendUnsent` on the store-reply channel,
 /// which the brain always drains, so a lost grant settles too; `SendSettled` instead once the
-/// transport has said it attempted a write of its request.
-// shortcut: Claude Code's ungranted text sends do not mark writes; only its granted seed does.
+/// transport has said it attempted a write of its request. One that carries words sent on to its
+/// model reports that at once too, with `SendWrote`: Claude Code's end can come much later, or never.
 #[derive(Debug)]
 #[must_use = "dropping a SendLease settles its send"]
 pub struct SendLease {
@@ -237,6 +237,8 @@ pub struct SendLease {
     /// `None` once abandoned.
     inputs: Option<mpsc::UnboundedSender<Input>>,
     unsent: bool,
+    /// It carries words the user sent on to its model.
+    words: bool,
     /// The coordinator's revocable grant for the picture the request carries.
     picture: Option<PictureGrant>,
     picture_receipt: Option<oneshot::Sender<PictureReceipt>>,
@@ -255,6 +257,7 @@ impl SendLease {
             lease,
             inputs: Some(inputs),
             unsent: true,
+            words: false,
             picture: None,
             picture_receipt: None,
         }
@@ -263,6 +266,16 @@ impl SendLease {
     /// Lets the send write only while `picture`, the grant for the picture it carries, is open.
     pub(crate) fn with_picture(mut self, picture: Option<PictureGrant>) -> Self {
         self.picture = picture;
+        self
+    }
+
+    /// With `words`, the send carries words the user sent on to its model.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether it carries words sent on"
+    )]
+    pub(crate) fn with_words(mut self, words: bool) -> Self {
+        self.words = words;
         self
     }
 
@@ -304,6 +317,12 @@ impl crate::connections::model::Lease for SendLease {
 
     fn wrote(&mut self) {
         self.unsent = false;
+        if std::mem::take(&mut self.words)
+            && let Some(inputs) = &self.inputs
+            && inputs.send(Input::SendWrote { lease: self.lease }).is_err()
+        {
+            tracing::debug!("a send wrote after the brain ended");
+        }
     }
 
     fn carries_picture(&self) -> bool {
@@ -1028,6 +1047,28 @@ mod tests {
         grant.close();
         drop(held);
         assert!(lease.admit().is_none());
+    }
+
+    /// A send that carries words sent on says so at its first write, not at its end, and any other
+    /// says nothing until its end. Mutations: say it for every send; say it at each write.
+    #[test]
+    fn a_send_with_words_sent_on_says_when_it_first_writes() {
+        use crate::connections::model::Lease as _;
+        for words in [false, true] {
+            let (_, inputs, mut received) = gated();
+            let mut held = SendLease::new(lease(), inputs).with_words(words);
+            assert!(received.try_recv().is_err(), "a grant alone");
+            held.wrote();
+            held.wrote();
+            let wrote = Input::SendWrote { lease: lease() };
+            assert_eq!(received.try_recv().ok(), words.then_some(wrote));
+            assert!(received.try_recv().is_err(), "once");
+            drop(held);
+            assert_eq!(
+                received.try_recv(),
+                Ok(Input::SendSettled { lease: lease() })
+            );
+        }
     }
 
     #[tokio::test]

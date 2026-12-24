@@ -38,10 +38,10 @@ mod store_op;
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::mcp::draft::draft_launch;
-#[cfg(test)]
-pub(crate) use tests::routes::pictured_claude_run;
 #[cfg(all(test, windows))]
 pub(crate) use tests::routes::{built_for, pictured_run};
+#[cfg(test)]
+pub(crate) use tests::routes::{pictured_claude_run, sent_on_built};
 #[cfg(test)]
 pub(crate) use tests::speech::speaking;
 mod thread_op;
@@ -380,8 +380,9 @@ pub enum Input {
         /// What the store committed.
         result: kumochi_protocol::message::ChoiceRead,
     },
-    /// `thread` holds a new line: the default model's or a stopped task's in Kumo's conversation,
-    /// or that older turns were left out.
+    /// `thread`'s page changed: a new line, such as the default model's or a stopped task's in
+    /// Kumo's conversation or that older turns were left out, or an ended turn's words that a cloud
+    /// model turned out to have had.
     LineNoted {
         /// The conversation it landed in.
         thread: ThreadId,
@@ -423,6 +424,11 @@ pub enum Input {
     SignedOut {
         /// The account generation.
         generation: u64,
+    },
+    /// A granted send that carries words sent on to its model is about to write.
+    SendWrote {
+        /// Its lease.
+        lease: LeaseId,
     },
     /// A granted send stopped: it finished, failed, or was dropped.
     SendSettled {
@@ -1003,7 +1009,7 @@ struct Run {
     arrived: availability::Arrived,
     /// What the run answers on, from its first admitted build on.
     route: Option<crate::context::Route>,
-    /// The cloud model the user sent its words on to, until a request carrying them is granted.
+    /// The cloud model the user sent its words on to, until that model has them.
     sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
     /// The sources of the builds admitted since its first round's, which a key round carries on.
     sent: Vec<ThreadId>,
@@ -1679,6 +1685,7 @@ impl Coordinator {
             } => self.inline_written(key, &mut effects)?,
             Input::SignedIn { generation } => self.signed_in(generation, &mut effects)?,
             Input::SignedOut { generation } => self.signed_out(generation, &mut effects)?,
+            Input::SendWrote { lease } => self.send_wrote(lease, &mut effects)?,
             Input::SendSettled { lease } => self.send_settled(lease, false, &mut effects)?,
             Input::SendUnsent { lease } => self.send_settled(lease, true, &mut effects)?,
             Input::SendDeadline { lease } => self.send_deadline(lease, &mut effects)?,
