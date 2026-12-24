@@ -33,5 +33,8 @@ windows-sys = { version = "0.61", features = [
 # A helper handle that can wait on a process but not end it, for the brain's tests.
 test-support = []
 
+[[example]]
+name = "exit_probe"
+
 [lints]
 workspace = true
