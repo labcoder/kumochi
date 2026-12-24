@@ -1192,8 +1192,9 @@ database row or a pending shell turn.
   with `SavedChoice` `Inherit`, `Chosen`, `Unavailable` (an unknown effort or a malformed record,
   which runs refuse) or `Kept`, `Missing` for no live thread, or `Failed`. `Kept`, appended last, said a
   task's model could never change again. No build sends it now; the shell still reads it as a choice it
-  can't write. Kumo's main chat takes the same read and write as a task, and any chat's may change. A write answers what the store committed, never the request echoed,
-  only after the store finishes; a read runs on the page reader after every write accepted before it.
+  can't write. Kumo's main chat takes the same read and write as a task, and any chat's may change.
+  A write answers what the store committed, never the request echoed, only after the store finishes;
+  a read runs on the page reader after every write accepted before it.
   The brain stamps both with the pair's session and drops an answer for an earlier session, so a
   restarted shell reusing request numbers can't receive one. At most `MAX_PENDING_MODEL_READS`
   reads hold slots, cancelled ones included until the reader answers; one more answers `Failed` at
@@ -1221,9 +1222,9 @@ database row or a pending shell turn.
   New chat's promotion, Kumo's id arriving, a confirmed delete and a reconnect each forget the answer
   and make a read due on the next `Runs::model_read` call, whether or not a panel is open.
   `EventsChanged` for that chat makes one due too, after any read in flight; the last answer shows
-  until then. The brain sends one when a stored turn has just set a task to the local default it followed. It keeps
-  one read and one write outstanding, matches answers by request, kind and thread, and takes a found
-  choice only at a revision at least the newest it saw. It writes only over
+  until then. The brain sends one when a stored turn has just set a task to the local default it
+  followed. The shell keeps one read and one write outstanding, matches answers by request, kind and
+  thread, and takes a found choice only at a revision at least the newest it saw. It writes only over
   a current found answer; a write that fails, isn't sent or goes unanswered for `MODEL_WRITE_TIME` leaves
   the choice unknown until a read sent after it answers. A failed read is asked again after
   `MODEL_READ_RETRY`, and a read unanswered for `MODEL_READ_TIME` is asked again, its late answer
