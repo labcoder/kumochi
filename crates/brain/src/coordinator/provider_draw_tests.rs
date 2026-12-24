@@ -5556,7 +5556,7 @@ fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() 
     let scratch = Scratch::new("provider-local-draw");
     let mut store = store(&scratch);
     let tool = crate::context::window::Window::of(None)
-        .limits(true)
+        .limits()
         .draw
         .expect("a compact offer");
     let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
@@ -5628,7 +5628,7 @@ fn a_compact_call_on_the_last_round_fails_before_writing_a_drawing() {
     let scratch = Scratch::new("compact-draw-final-round");
     let mut store = store(&scratch);
     let tool = crate::context::window::Window::of(None)
-        .limits(true)
+        .limits()
         .draw
         .expect("compact offer");
     let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
@@ -5661,7 +5661,7 @@ fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
     let mut store = store(&scratch);
     let source = ThreadId(2);
     let tool = crate::context::window::Window::of(None)
-        .limits(true)
+        .limits()
         .draw
         .expect("a compact offer");
     let mut core = offered_with_sources(
@@ -5762,7 +5762,7 @@ fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
 #[test]
 fn a_pictured_compact_round_keeps_only_compact_draw_arguments_in_history() {
     let tool = crate::context::window::Window::of(None)
-        .limits(true)
+        .limits()
         .draw
         .expect("compact offer");
     let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
@@ -5806,7 +5806,7 @@ fn a_second_compact_call_of_the_round_draws_after_the_first() {
     let scratch = Scratch::new("provider-two-compact-draws");
     let mut store = store(&scratch);
     let tool = crate::context::window::Window::of(None)
-        .limits(true)
+        .limits()
         .draw
         .expect("compact offer");
     let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
@@ -5894,7 +5894,7 @@ fn only_a_refused_compact_call_counts_towards_losing_the_tool() {
         let scratch = Scratch::new(name);
         let mut store = store(&scratch);
         let offer = crate::context::window::Window::of(None)
-            .limits(true)
+            .limits()
             .draw
             .expect("compact offer");
         let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(offer));

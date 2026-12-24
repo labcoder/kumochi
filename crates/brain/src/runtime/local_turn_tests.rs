@@ -805,7 +805,7 @@ async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
 
 /// Only a model that passed the drawing test, by its exact name, is offered the tool. Any other is told
 /// it can't draw, and a call it makes up draws nothing. A drawing the chat already had stays either way.
-/// Mutations: offer it to every model; match the suggested names; draw what wasn't offered.
+/// Mutations: offer it to every model; match the suggested names.
 #[tokio::test]
 async fn only_a_model_that_passed_may_draw_and_an_earlier_drawing_stays() {
     const DRAWN: &str = r#"{\"alt\":\"Map\",\"links\":[{\"from\":\"Park\",\"to\":\"Zoo\"}]}"#;

@@ -28,13 +28,13 @@ impl Window {
         (self.0 / 4).clamp(1, MAX_OUTPUT_TOKENS)
     }
 
-    /// What a request may hold, the rest of the context, and offer a model that may draw or not.
-    pub(crate) fn limits(self, draws: bool) -> Limits {
+    /// What a request may hold: the rest of the context.
+    pub(crate) fn limits(self) -> Limits {
         let left = usize::try_from(self.0 - self.answer().min(self.0)).unwrap_or(usize::MAX);
         let bound = left.saturating_mul(BYTES_PER_TOKEN).min(BOUND);
         Limits {
             bound,
-            draw: draws.then(|| drawing(bound)).flatten(),
+            draw: drawing(bound),
             refused_draws: 0,
         }
     }
@@ -50,9 +50,9 @@ pub(crate) struct Limits {
     pub(crate) refused_draws: u32,
 }
 
-/// The one place that picks the drawing tool a local request of at most `bound` bytes is offered, when
-/// its model may draw: the compact one whatever the context, since a computer with no GPU can take
-/// minutes to read the full one, and none once its description would take over half of the request.
+/// The one place that picks the drawing tool a local request of at most `bound` bytes is offered: the
+/// compact one whatever the context, since a computer with no GPU can take minutes to read the full
+/// one, and none once its description would take over half of the request.
 fn drawing(bound: usize) -> Option<ToolSchema> {
     let small = ToolSchema {
         name: DRAW,
@@ -86,7 +86,7 @@ mod tests {
             (Some(u32::MAX), 4_096, BOUND, true),
         ] {
             let window = Window::of(reported);
-            let limits = window.limits(true);
+            let limits = window.limits();
             assert_eq!(
                 (window.answer(), limits.bound, limits.draw.is_some()),
                 (answer, bound, draws),
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn a_local_request_is_offered_compact_drawing_at_any_size_that_holds_it() {
-        let small = Window::of(None).limits(true).draw.expect("compact draw");
+        let small = Window::of(None).limits().draw.expect("compact draw");
         assert!(is_small_draw(&small));
         let arguments = small.parameters["properties"]
             .as_object()
@@ -110,9 +110,8 @@ mod tests {
         assert_eq!(drawing(least - 1), None);
         assert_eq!(drawing(least), Some(small.clone()));
         for size in [16_384, 32_768, 262_144, u32::MAX] {
-            assert_eq!(Window::of(Some(size)).limits(false).draw, None, "{size}");
             assert_eq!(
-                Window::of(Some(size)).limits(true).draw.as_ref(),
+                Window::of(Some(size)).limits().draw.as_ref(),
                 Some(&small),
                 "{size}"
             );

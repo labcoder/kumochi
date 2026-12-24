@@ -236,11 +236,14 @@ impl Arrived {
         })
     }
 
-    /// What a request to that server may hold and offer; none while its context size isn't known yet.
+    /// What a request to that server may hold, and the drawing tool only for a model that may draw. None
+    /// while its context size isn't known yet.
     pub(crate) fn limits(&self) -> Option<Limits> {
-        let local = self.2.as_ref();
-        let draws = local.is_some_and(|local| local_tier::draws(local.model.as_str()));
-        Some(self.window()?.limits(draws))
+        let mut limits = self.window()?.limits();
+        limits.draw = limits.draw.filter(|_| {
+            (self.2.as_ref()).is_some_and(|local| local_tier::draws(local.model.as_str()))
+        });
+        Some(limits)
     }
 
     /// Takes what the server it arrived under said of its model, which makes it ready for this turn.
