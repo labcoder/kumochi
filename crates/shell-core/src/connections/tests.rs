@@ -359,6 +359,55 @@ fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
     assert_row(&model, now, provider, Status::Empty, &[]);
 }
 
+/// Mutations: keep the reason back while disconnected; give one while only signed out.
+#[test]
+fn an_unusable_claude_code_says_why_and_a_missing_one_offers_another_look() {
+    let now = Instant::now();
+    let mut model = opened();
+    for (view, reason, looks) in [
+        (ClaudeCodeView::NotFound, true, true),
+        (ClaudeCodeView::TurnedOff, true, false),
+        (ClaudeCodeView::InUse, true, true),
+        (ClaudeCodeView::Unavailable, true, false),
+        (CLAUDE_OUT, false, true),
+        (ClaudeCodeView::Finding, false, false),
+    ] {
+        model.receive(&claude(CURRENT, view, KeyView::Missing), now, unexpected);
+        let [_, row, ..] = model.rows(now);
+        assert_eq!(row.provider, Provider::ClaudePlan);
+        let lines: Vec<_> = reason.then_some(Line::Claude(view)).into_iter().collect();
+        assert_eq!(row.lines, lines, "{view:?}");
+        let look = |action: &Action| action.label() == Text::ClaudeFind;
+        assert_eq!(row.actions.iter().any(look), looks, "{view:?}");
+    }
+}
+
+/// Mutation: keep giving the reason once a request couldn't be sent.
+#[test]
+fn a_claude_request_that_wasn_t_sent_gives_no_older_reason() {
+    let now = Instant::now();
+    let provider = Provider::ClaudePlan;
+    for (view, kind) in [
+        (CLAUDE_READY, ActionKind::Disconnect),
+        (ClaudeCodeView::NotFound, ActionKind::Check),
+    ] {
+        let mut model = opened();
+        model.receive(&claude(CURRENT, view, KeyView::Missing), now, unexpected);
+        let press = action(&model, now, provider, kind);
+        let sent = match kind {
+            ActionKind::Disconnect => model.disconnect_confirmed(&press, |_| false),
+            _ => model.check(&press, |_| false),
+        };
+        assert!(!sent);
+        let [_, row, ..] = model.rows(now);
+        assert_eq!(
+            (row.status, row.lines, row.notice),
+            (Status::Failed, Vec::new(), Some(Text::AccountSendFailed)),
+            "{view:?}"
+        );
+    }
+}
+
 #[test]
 fn claude_key_rechecks_only_its_saved_key() {
     let now = Instant::now();
@@ -2362,6 +2411,7 @@ fn shown(model: &Connections, now: Instant) -> String {
         text.push_str(&match line {
             Line::Text(line) => strings.get(*line),
             Line::Error(error) => strings.error(error),
+            Line::Claude(view) => strings.claude_status(Some(*view)),
         });
     }
     for action in &row.actions {

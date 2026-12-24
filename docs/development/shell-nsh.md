@@ -639,8 +639,9 @@ Settings is drawn as Paper lays it out, from five more:
   ref. A switch or dropdown the notes are about points `accessibility_described_by` at it, so
   screen readers read the notes after the control's name. `ui::setting::wrapping_row` is the
   same row for a wide control in a narrow host: when the label column would fall below 160
-  points, as General's 280-point help box does at the panel's width, the control takes its own
-  line under the label instead of fragmenting its title and notes. The Voice preview and idle
+  points, the control takes its own line under the label instead of fragmenting its title and
+  notes. General's help box is `Placement::Filling`: it wraps the same way from 280 points, and is
+  as wide as the room left for it on either line. The Voice preview and idle
   rows use that same rule only above 100% text. The microphone keeps a more compact label
   column at 100% so the system default still fits beside it at the narrowest width.
   A row that saves makes its notes with `ui::setting::saving_notes`, so no row moves whatever a
@@ -764,7 +765,10 @@ its own switch lives.
 
 Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
-notes. The name and help fields say Unsaved or Saved under their label at rest. A voice model's row is one line, what it does, its
+notes. The name and help fields say Unsaved or Saved under their label at rest. Once an edit made
+there is saved, a check and the text's own color mark that Saved, in the same line, until the next
+edit or until General is left (`general::saved_line`). It follows the brain's yes to that edit
+(`FieldState::saves`), so a refused save never gets it, whatever text comes back. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -1971,12 +1975,12 @@ section list's scroll is as wide as its longest name, so a name never breaks ins
 row's control goes under its label once the label would get less than 160 points
 (`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
 than its place (`ui::button::growing`); the pictured choices take another line; and the model
-picker's rows grow, its two lists each scrolling. At 100% none of this changes a layout: there a
-pictured choice is never narrower than its label, so the choices take another line only in the
-narrowest panel, and the picker keeps inside the window at every size.
-`panel/large_text_tests.rs` mounts every section, the open picker and
-both of Privacy's questions at each size, 100% included, and fails on text or a control that is shortened,
-overlaps, or is cut by anything around it.
+picker's rows grow, its two lists each scrolling. At 100% only two of these rules can show: a
+pictured choice is never narrower than its label, so the choices take another line in the
+narrowest panel, and the picker keeps inside the window, as it does at every size.
+`panel/large_text_tests.rs` mounts every section and the open picker at each size, 100% included,
+and both of Privacy's questions at 125, 175 and 225%, and fails on text or a control that is
+shortened, overlaps, or is cut by anything around it.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
 its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
@@ -3333,7 +3337,10 @@ but unlisted GitHub account gets one repository listing request while a Settings
 GitHub row: Welcome starts none, and the last Settings host leaving drops an unsent intent even
 while Welcome stays visible. Loading a different Settings section doesn't list repositories.
 Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
-except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control.
+except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control. While Claude
+Code can't be used, the row says why under its status (`Line::Claude`, in
+`Strings::claude_status`'s words); being only signed out is no reason of its own, and a request
+that couldn't be sent has its notice instead.
 
 A Connections visit is also a revocable identity. Leaving the section, replacing its visit or
 retiring its host invalidates native work for that visit, even while another host keeps the model

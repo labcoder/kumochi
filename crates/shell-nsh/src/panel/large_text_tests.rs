@@ -9,9 +9,9 @@ use kumochi_protocol::local_tier::{LocalTier, Memory};
 use kumochi_protocol::message::{
     AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
     DataToShell, DeliveryProof, DockEdge, DockPosition, Effort, ErrorKey, EventId, GitHubView,
-    HistoryFailure, HistoryFailureCause, KeyView, LocalModelId, LocalServer, LoopbackAddress,
-    MicrophoneId, ModelName, PageEvent, PageEventKind, PageOf, Permille, SettingsView, SttUnload,
-    ThreadId, UserError,
+    HelpInstructions, HistoryFailure, HistoryFailureCause, KeyView, LocalModelId, LocalServer,
+    LoopbackAddress, MicrophoneId, ModelName, PageEvent, PageEventKind, PageOf, Permille,
+    SettingsView, SttUnload, ThreadId, UserError, UserName,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
@@ -2391,4 +2391,63 @@ fn a_local_server_s_status_moves_nothing() {
         found.len(),
         found.join("\n")
     );
+}
+
+/// The brain can keep a text and still refuse to save it. No field is checked then, not even under
+/// the refusal that shows in its place. Mutation: count a refused save.
+#[test]
+fn a_refused_save_is_never_checked() {
+    let mut page = Saving::open(Section::General, 520.0, 1.0);
+    page.prefs.change(Field::User, "Marlow");
+    page.prefs.change_help("Be brief.");
+    page.show_prefs();
+    assert!(page.prefs.save(Field::User, |_| true));
+    assert!(page.prefs.save_help(|_| true));
+    page.kept.user_name = Some(UserName::new("Marlow").expect("valid"));
+    page.prefs.error(ErrorKey::SettingsRefused.into());
+    page.prefs.set_view(page.kept.clone(), Update::Answer);
+    page.show_prefs();
+    page.kept.help_instructions = Some(HelpInstructions::new("Be brief.").expect("valid"));
+    page.prefs.error(ErrorKey::SettingsRefused.into());
+    page.prefs.set_view(page.kept.clone(), Update::Answer);
+    page.show_prefs();
+    assert!(!page.prefs.editing(Field::User) && !page.prefs.help_editing());
+    let mut read = BTreeSet::new();
+    let checked = page.page.items.iter().rev().any(|item| match item {
+        MountItem::Text { id, text, .. } => {
+            read.insert(*id) && text.text == "✓" && page.page.bounds(*id).is_some()
+        }
+        _ => false,
+    });
+    assert!(!checked);
+}
+
+/// A saved name or help text is confirmed in the line it had, so no row moves, and a field nobody
+/// edited stays quiet. Mutation: confirm in a line of its own.
+#[test]
+fn a_saved_field_is_checked_without_moving_a_row() {
+    for (width, scale) in [(426.0, 2.25), (520.0, 1.0), (920.0, 1.0)] {
+        let mut page = Saving::open(Section::General, width, scale);
+        let checks = |page: &Saving| page.words().iter().filter(|text| *text == "✓").count();
+        assert_eq!(checks(&page), 0);
+
+        page.prefs.change(Field::User, "Marlow");
+        page.show_prefs();
+        assert!(page.prefs.save(Field::User, |_| true));
+        page.kept.user_name = Some(UserName::new("Marlow").expect("valid"));
+        page.prefs.set_view(page.kept.clone(), Update::Answer);
+        page.show_prefs();
+        assert_eq!(checks(&page), 1);
+        page.check("a saved name");
+
+        page.prefs.change_help("Be brief.");
+        page.show_prefs();
+        assert!(page.prefs.save_help(|_| true));
+        page.kept.help_instructions = Some(HelpInstructions::new("Be brief.").expect("valid"));
+        page.prefs.set_view(page.kept.clone(), Update::Answer);
+        page.show_prefs();
+        assert_eq!(checks(&page), 2);
+        page.check("saved help text");
+        assert_eq!(page.faults, [""; 0]);
+    }
 }

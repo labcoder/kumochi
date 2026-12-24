@@ -112,6 +112,9 @@ impl Error {
 pub struct FieldState {
     pub saving: bool,
     pub error: Option<Error>,
+    /// How many edits of this field were saved. One refused never counts, even where the settings
+    /// that come back hold its text.
+    pub saves: u32,
     value: String,
     authoritative: String,
 }
@@ -347,6 +350,9 @@ impl Settings {
         }
         let state = &mut self.help;
         state.saving = false;
+        if !pending.failed {
+            state.saves = state.saves.wrapping_add(1);
+        }
         if pending.reset_draft && !pending.failed {
             state.value.clone_from(&state.authoritative);
         }
@@ -467,6 +473,10 @@ impl Settings {
         let field = pending.slot.field()?;
         let state = self.field_mut(field);
         state.saving = false;
+        // An inline rename answers here too, with this field's own text still the old name.
+        if !pending.failed && state.value.trim() == state.authoritative {
+            state.saves = state.saves.wrapping_add(1);
+        }
         if pending.reset_draft {
             state.value.clone_from(&state.authoritative);
         }
@@ -735,6 +745,11 @@ impl Settings {
     /// Whether the help box holds text the saved instructions don't.
     pub fn help_editing(&self) -> bool {
         self.help.value != self.help.authoritative
+    }
+
+    /// How many help edits were saved, as [`FieldState::saves`].
+    pub fn help_saves(&self) -> u32 {
+        self.help.saves
     }
 
     /// Whether a help save is out and unanswered.
