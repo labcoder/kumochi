@@ -167,6 +167,8 @@ struct Store {
     /// The diagrams the person turned back to code.
     read: HashSet<Place>,
     opened: Option<Opened>,
+    /// How many were opened so far, which numbers the one that is.
+    openings: u64,
     /// The opened picture couldn't be drawn for its view, which goes on showing the message's.
     stuck: bool,
     hasher: RandomState,
@@ -272,6 +274,7 @@ impl Pictures {
             refused: HashSet::new(),
             read: HashSet::new(),
             opened: None,
+            openings: 0,
             stuck: false,
             hasher: RandomState::new(),
             stretch: Stretch::default(),
@@ -342,6 +345,7 @@ impl Pictures {
     /// Shows a picture over the chat, or none.
     pub(super) fn open(self, opened: Option<Opened>) {
         self.0.with(|store| {
+            store.openings += u64::from(opened.is_some());
             store.opened = opened;
             store.stuck = false;
         });
@@ -439,12 +443,12 @@ impl Pictures {
             let draw = store.draw.clone()?;
             let cancel = Cancel::new();
             store.running = Some(cancel.clone());
-            Some((draw, store.owner, cancel))
+            Some((draw, store.owner, cancel, store.openings))
         });
         if shows {
             self.change();
         }
-        let Some((draw, owner, cancel)) = started else {
+        let Some((draw, owner, cancel, opening)) = started else {
             return;
         };
         let (tell, told) = async_channel::bounded(1);
@@ -459,12 +463,12 @@ impl Pictures {
         owner.run(|| {
             drop(spawn(async move {
                 let drawn = told.recv().await.unwrap_or(Drawn::Refused);
-                self.landed(turn, source, form, drawn);
+                self.landed(turn, opening, source, form, drawn);
             }));
         });
     }
 
-    fn landed(self, turn: u64, source: Written, form: Form, drawn: Drawn) {
+    fn landed(self, turn: u64, opening: u64, source: Written, form: Form, drawn: Drawn) {
         self.0.with(|store| {
             store.running = None;
             if store.turns != turn {
@@ -472,8 +476,8 @@ impl Pictures {
             }
             match drawn {
                 Drawn::Refused | Drawn::Unknown if form.expanded => {
-                    let opened = store.opened.as_ref();
-                    store.stuck |= opened.is_some_and(|opened| opened.source == source);
+                    // One closed since then says nothing about the next, which asks for itself.
+                    store.stuck |= store.openings == opening;
                 }
                 Drawn::Picture(shown) => {
                     store.busy = 0;

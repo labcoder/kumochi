@@ -147,7 +147,7 @@ impl Shell {
     fn escape_taker(&self, panel: Panel) -> EscapeTaker {
         if self.hold.state.escape_owner().is_some() {
             EscapeTaker::Hold
-        } else if self.chat.expanded().is_some() {
+        } else if self.chat.expanded_takes_escape() {
             EscapeTaker::Expanded
         } else if self.issue_consent_open() {
             EscapeTaker::Consent

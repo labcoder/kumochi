@@ -2422,6 +2422,10 @@ flowchart LR
 - **It closes** on Close, Esc or a press beside the picture, and with the visit it was opened in, which
   ends as the panel hides or a message is sent. `Chat::expanded` tells the pump one is open:
   Esc's press closes it before it stops Kumo or clears a drawing, though after a pending hold.
+  Once its visit has ended or a message was sent, Esc passes it by, though the view may still show it.
+- **The focus goes back** to what had it: Expand, or the message box after a press on the picture. The
+  system then scrolls Expand 16 points clear of the list's edge, so the chat can move that far when
+  the mouse pressed it nearer.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title

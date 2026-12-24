@@ -1934,6 +1934,26 @@ fn a_picture_that_cannot_be_drawn_for_the_view_shows_there_as_in_its_message() {
     }
 }
 
+/// Mutations: let a failure mark whatever is open; count no openings.
+#[test]
+fn a_drawing_that_fails_for_a_closed_view_leaves_the_next_to_draw_its_own() {
+    for failed in [|| Drawn::Refused, || Drawn::Unknown] {
+        let mut m = Mounted::new(&[&fenced(SVG)]);
+        let asked = m.next();
+        m.answer(asked, picture([440, 100], None));
+        m.press("Expand");
+        let first = m.next();
+        let form = first.form;
+        m.press("Close");
+        m.press("Expand");
+        m.answer(first, failed());
+        let asked = m.next();
+        assert_eq!(asked.form, form);
+        m.answer(asked, picture([880, 200], None));
+        assert!(m.images.values().any(|size| *size == [880, 200]));
+    }
+}
+
 #[test]
 fn a_picture_expands_as_it_is_once_the_worker_is_given_up_on() {
     let other = SVG.replace("40", "50");
