@@ -693,9 +693,9 @@ off. The language saves `SetSpokenLanguage`. While the chosen language's voice i
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
 language.
 
-**Graphics card voice** shows only where `VoiceView.gpu` is present, so nowhere while
-[the GPU voice](voice.md#the-gpu-voice-worker) is switched off. It speaks only beside the voice of the
-saved language, so Install and Retry need that one installed and a card that can run it. Without both
+**Graphics card voice** shows only where `VoiceView.gpu` is present: on Windows x64 with a big
+enough card, or with files of [the GPU voice](voice.md#the-gpu-voice-worker) left to remove. It speaks
+only beside the voice of the saved language, so Install and Retry need that one installed and a card that can run it. Without both
 the row stays only while there's a setup to cancel or files to remove, and says "Can't run on this
 graphics card" if the card is the reason. A reply in a language without its own voice stays text. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
 and a failure "Installed · not in use", since answers go on in the other voice. While it's ready,

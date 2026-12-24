@@ -1,16 +1,19 @@
 # Voice
 
-Voice runs locally after its optional models are installed. The two parts download separately:
+Voice runs locally after its optional models are installed. Each part downloads separately:
 
 | Part | Downloads | Installed size |
 |---|---|---|
 | Speech input | Parakeet TDT 0.6B v3, int8 | 670 MB |
 | Spoken replies | Phonon 31M (Q8), its tokenizer and configuration, and the Juniper voice | 65 MB |
+| [Graphics card voice](#graphics-card-voice), optional | LFM3-Audio 2B (Q4_K_M), its audio projector and the llama.cpp libraries that run it | 1,479 MB |
 
 Sizes are decimal megabytes. Files come from pinned revisions on Hugging Face and its
-`hf.co` download servers, without an account or credentials. Installation and download
+`hf.co` download servers, without an account or credentials. The graphics card voice's libraries
+come from llama.cpp's pinned release on GitHub. Installation and download
 verification check each file's expected size and SHA-256. Start-up and idle reload do not
-repeat SHA-256 verification. The native runtime ships with the app, not as a download.
+repeat SHA-256 verification for speech input or the Juniper voice. The graphics card voice's model
+files are checked again each time it loads, and its libraries each time its process starts. The other parts' native runtime ships with the app, not as a download.
 
 Downloads need space for the remaining bytes plus 10%. Cancelled or interrupted downloads
 keep their partial files for a later explicit attempt; they never resume just because the app
@@ -59,9 +62,38 @@ Only that status establishes whether a model is ready or unloaded.
 
 Tab and Shift+Tab reach the labeled controls; Enter or Space activates a focused model button.
 These are explicit Settings actions; opening the tab or reconnecting does not start setup.
-The tab does not remove models or open the microphone.
+**Remove** deletes only the model on its own row. The tab does not open the microphone.
 
 A newly saved drawing step's narration goes to Chat if it isn't queued for speech.
+
+## Graphics card voice
+
+In NativeShell on Windows (x64), Kumo can answer in a more natural voice that runs on your graphics
+card. It speaks English and needs a card with at least 2.25 GiB of its own memory. It works beside
+**Talking back**, so install that first: **Settings → Voice** then shows a **Graphics card voice**
+row if your card is big enough. **Install** downloads about 1.4 GB.
+
+While it's loaded, the voice uses about 1.9 GB of the card's memory. **Free memory when idle** doesn't
+change that. Ten seconds after it stops speaking, Kumochi checks the card once. If other
+programs have filled it, the voice unloads, and loads again for a later answer once there's room.
+
+Each answer is heard in one voice. Kumo uses the Juniper voice when the graphics card voice isn't
+loaded, or fails or is too slow before it makes a sound. If it fails later in an answer, the speech
+stops there and the text stays. The row says how it's doing:
+
+| The row says | What it means |
+|---|---|
+| **Installed** | It speaks your answers when the card can keep up |
+| **Installed · waiting for graphics memory** | The card is too full, so Juniper speaks for now |
+| **Installed · not in use** | It failed or was too slow, so Juniper speaks. **Retry setup** or a restart tries it again |
+| **Can't run on this graphics card** | Its files are still here, but this card can't run it. **Remove** deletes them |
+
+**Remove** stops the voice, even in the middle of an answer, and deletes its files. A cancelled first
+download also leaves files that **Remove** deletes. Juniper stays installed. Removing **Talking back**
+also stops this voice, because Kumo speaks English only while Talking back is installed.
+
+LFM3-Audio's license limits commercial use by larger companies. Read it under **Settings → About →
+Licenses and notices**.
 
 ## Hold to speak
 
