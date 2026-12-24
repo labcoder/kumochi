@@ -149,6 +149,10 @@ pub enum HoldFailure {
     DecodeFailed,
     /// No account or connection is ready to answer, so no microphone opened.
     NoConnection,
+    /// The model server on this computer isn't answering, or hasn't answered yet.
+    LocalNotAnswering,
+    /// The model on this computer can't answer for another reason.
+    LocalUnavailable,
 }
 
 /// A committed step: its scene and its lifetime index there.

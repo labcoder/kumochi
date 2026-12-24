@@ -1296,10 +1296,12 @@ sequenceDiagram
   turn asks again. It arrives under the saved server's identity, Ready or not, and is stored like any
   other. Its question about the context size then waits for a check: the one still out, or a new one.
   A server that answers becomes Ready and gets the turn. Otherwise the run ends with the check's
-  reason, saved with the message as never sent, and **Try again** asks once more. A turn to another
-  model asks this server nothing. Removing the server, or saving another, ends the wait as
-  `LocalMoved`. With the switch off or no server saved, the store write refuses the turn as
-  `LocalOff` with nothing kept, and the shell gives the words back ([runs](runs.md)).
+  reason, saved with the message as never sent, and **Try again** asks once more. With nothing listening
+  on the address, that reason took 2.5 s to show on the reference machine, cause not measured. More than
+  5 s would be a fault. A turn to another model asks this server nothing. Removing the server, or
+  saving another, ends the wait as `LocalMoved`. With the switch off or no server saved, the store
+  write refuses the turn as `LocalOff` with nothing kept, and the shell gives the words back
+  ([runs](runs.md)).
 
 The fixtures `llama-server-b12774-models.http` and `ollama-0.40.19-models.http` are each server's
 recorded answer, head and body. A check, failure or removal never rewrites whose a stored turn is.

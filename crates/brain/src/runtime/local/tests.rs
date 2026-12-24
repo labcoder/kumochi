@@ -450,19 +450,29 @@ async fn hold(
 
 /// A hold for the model on this computer is refused at once while its server is down, and looks for
 /// the server unless a check is still out, so the next hold after the server starts goes on. One for a
-/// cloud model, or for a local one that isn't the saved server's, asks this server nothing. Mutations:
-/// look for no server; look for it for any hold, or any local one; look again while a check is out;
-/// call it a changed choice when nothing is ready.
+/// cloud model, or for a local one that isn't the saved server's, asks this server nothing. Each refusal
+/// says which it was. Mutations: look for no server; look for it for any hold, or any local one; look
+/// again while a check is out; call it a missing account or a changed choice; say the server isn't
+/// answering when it doesn't list the model, or for another server's model.
 #[tokio::test]
 async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
     use crate::runtime::tests::holds;
-    use kumochi_protocol::message::HoldFailure::{ChoiceChanged, NoConnection};
+    use kumochi_protocol::message::HoldFailure::{
+        LocalNotAnswering, LocalUnavailable, NoConnection,
+    };
 
     let local = ConnectionKind::LocalChat;
     for (name, kind, model, others, failure) in [
-        ("alone", local, "local-model", false, NoConnection),
-        ("beside-cloud", local, "local-model", true, ChoiceChanged),
-        ("replaced", local, "older-model", false, NoConnection),
+        ("alone", local, "local-model", false, LocalNotAnswering),
+        (
+            "beside-cloud",
+            local,
+            "local-model",
+            true,
+            LocalNotAnswering,
+        ),
+        ("replaced", local, "older-model", false, LocalUnavailable),
+        ("removed", local, "local-model", false, LocalUnavailable),
         (
             "cloud",
             ConnectionKind::ChatGpt,
@@ -471,7 +481,7 @@ async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
             NoConnection,
         ),
     ] {
-        let saved = model == "local-model";
+        let saved = matches!(name, "alone" | "beside-cloud");
         let scratch = Scratch::new(&format!("local-hold-{name}"));
         let (held, endpoint) = crate::connections::local::tests::unheard();
         with_saved(&scratch, endpoint).close().await;
@@ -495,6 +505,9 @@ async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
         brain.local.endpoint = LoopbackEndpoint::switched_on;
         brain.check_saved_server(None).expect("checking");
         settle(&mut brain).await;
+        if name == "removed" {
+            brain.check_local_server(None, None).expect("removed");
+        }
         if !others {
             brain.offline(Input::Engines(
                 ConnectionKind::ChatGpt,
@@ -518,9 +531,12 @@ async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
             assert_eq!(brain.local.checks(), looked, "{name}");
         }
         if saved {
+            brain.offline(Input::Engines(local, unlisted()));
+            let heard = hold(&mut brain, 3, &mut link, &mut frames).await;
+            assert_eq!(heard, [HoldStatus::Failed(LocalUnavailable)], "{name}");
             serve(listener, 1);
             checked(&mut brain, &mut link).await;
-            let heard = hold(&mut brain, 3, &mut link, &mut frames).await;
+            let heard = hold(&mut brain, 4, &mut link, &mut frames).await;
             assert_eq!(heard, [HoldStatus::Admitted], "{name}");
             assert_eq!(brain.local.checks(), looked, "{name}");
         }
