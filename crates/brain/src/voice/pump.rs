@@ -312,6 +312,10 @@ impl Pump {
         }
     }
 
+    pub(crate) fn serves(&self, run: RunId) -> bool {
+        self.run == Some(run)
+    }
+
     fn serve(
         &mut self,
         run: RunId,

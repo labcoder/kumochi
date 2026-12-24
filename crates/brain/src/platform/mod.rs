@@ -313,6 +313,14 @@ pub(crate) use macos::memory::installed_memory;
 #[cfg(windows)]
 pub(crate) use windows::installed_memory;
 
+/// The bytes free on the graphics card, whichever program uses the rest. Only Windows can say.
+#[cfg(not(windows))]
+pub(crate) fn free_card_memory() -> Option<u64> {
+    None
+}
+#[cfg(windows)]
+pub(crate) use windows::free_card_memory;
+
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
 mod counter;

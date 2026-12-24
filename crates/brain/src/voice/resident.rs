@@ -6,12 +6,55 @@ use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
 use super::{LoadEvent, Reports};
 use crate::platform::Job;
 use crate::supervise::Generation;
+use crate::voice_gpu::memory;
+
+/// How long a load or an unload waits for the card's memory to be read, before it counts as
+/// unreadable [guess].
+const READ_LIMIT: Duration = Duration::from_secs(5);
+
+/// The graphics card's free memory, whichever program uses the rest.
+#[derive(Clone)]
+pub(crate) struct Card {
+    /// Reads the free bytes, or `None` if they can't be read. It blocks.
+    read: fn() -> Option<u64>,
+    /// Held by a read until it returns, so one that hangs costs one thread at most.
+    reading: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Card {
+    pub(crate) fn new(read: fn() -> Option<u64>) -> Self {
+        Self {
+            read,
+            reading: Arc::default(),
+        }
+    }
+
+    /// The bytes free, or `None` if they can't be read in time or an earlier read hasn't returned.
+    pub(super) async fn free(&self) -> Option<u64> {
+        let free = self.answer().await;
+        if free.is_none() {
+            tracing::warn!("the graphics card's free memory couldn't be read");
+        }
+        free
+    }
+
+    async fn answer(&self) -> Option<u64> {
+        let (read, reading) = (self.read, Arc::clone(&self.reading).try_lock_owned().ok()?);
+        let answer = tokio::task::spawn_blocking(move || {
+            let _reading = reading;
+            read()
+        });
+        let answer = tokio::time::timeout(READ_LIMIT, answer).await;
+        answer.ok()?.ok()?
+    }
+}
 
 /// The worker behind a voice.
 pub(crate) trait Worker: Send + Sync + Sized + 'static {
@@ -51,6 +94,7 @@ pub(crate) struct Resident<W> {
     pub(super) loaded: Generation,
     pub(super) ended: watch::Receiver<Option<Generation>>,
     pub(super) admission: Mutex<Admission>,
+    pub(super) card: Option<Card>,
     pub(super) commands: mpsc::WeakUnboundedSender<Command>,
 }
 
@@ -118,7 +162,14 @@ impl<W: Worker> Owner<W> {
         Self { commands, ready }
     }
 
-    pub(crate) fn start(exe: PathBuf, jobs: Arc<Job>, reports: Reports) -> Self {
+    /// Starts the owner with nothing loaded. With a `card`, a load that has no room there is
+    /// refused before a worker starts.
+    pub(crate) fn start(
+        exe: PathBuf,
+        jobs: Arc<Job>,
+        reports: Reports,
+        card: Option<Card>,
+    ) -> Self {
         let (commands, receive) = mpsc::unbounded_channel();
         let (ready, _) = watch::channel(None);
         drop(tokio::spawn(run(
@@ -128,6 +179,7 @@ impl<W: Worker> Owner<W> {
             receive,
             commands.downgrade(),
             ready.clone(),
+            card,
         )));
         Self { commands, ready }
     }
@@ -193,6 +245,7 @@ async fn run<W: Worker>(
     mut receive: mpsc::UnboundedReceiver<Command>,
     commands: mpsc::WeakUnboundedSender<Command>,
     ready: watch::Sender<Option<Arc<Resident<W>>>>,
+    card: Option<Card>,
 ) {
     let mut current = None;
     let mut unconfirmed = false;
@@ -212,6 +265,12 @@ async fn run<W: Worker>(
                 }
                 if unconfirmed {
                     reports.send(ask, LoadEvent::Unavailable);
+                    continue;
+                }
+                if let Some(card) = &card
+                    && card.free().await.is_some_and(|free| !memory::admits(free))
+                {
+                    reports.send(ask, LoadEvent::NoRoom);
                     continue;
                 }
                 let Ok(limit) = Job::limited(1).map(Arc::new) else {
@@ -241,6 +300,7 @@ async fn run<W: Worker>(
                             voice,
                             loaded,
                             admission: Mutex::default(),
+                            card: card.clone(),
                             commands: commands.clone(),
                         });
                         track_loss(&resident);
