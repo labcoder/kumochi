@@ -746,6 +746,9 @@ stateDiagram-v2
   Ollama's servers.
 - **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
   that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
+- **Finding keeps the focus.** Enter leaves it in the address, and Find models isn't disabled while a
+  list is read, since the system takes the focus from a disabled control. A second press asks nothing, and
+  neither does one while a server is being saved, whose list it would replace.
 - **One read of an address at a time.** A list read has its own place in the queue of settings
   answers, so a refused read ends the wait and never marks a setting as not saved.
 - **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
@@ -888,6 +891,8 @@ In NativeShell, provider actions wrap within the available width in both Setting
 Wrapping keeps the original tab order. Welcome still omits Disconnect and the GitHub row.
 A button stays mounted, and so keeps the keyboard focus, while its row offers the same action under
 the same words. Its press sends the action of the row as it shows then, never the one it was made with.
+A row takes its Check away as it starts checking, so a Check with the focus stays until the focus
+leaves: while the row doesn't offer it, it looks and reads as unavailable, and a press does nothing.
 
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as
