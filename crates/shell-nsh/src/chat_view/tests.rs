@@ -287,6 +287,16 @@ fn receive_history(
     ids: RangeInclusive<u64>,
     next: Option<u64>,
 ) {
+    receive_kind(threads, request, ids, next, &PageEventKind::User);
+}
+
+fn receive_kind(
+    threads: &mut Threads,
+    request: u32,
+    ids: RangeInclusive<u64>,
+    next: Option<u64>,
+    kind: &PageEventKind,
+) {
     threads.receive(
         DataToShell::Page {
             request,
@@ -297,7 +307,7 @@ fn receive_history(
                     id: EventId(id),
                     created_ms: 0,
                     run: None,
-                    kind: PageEventKind::User,
+                    kind: kind.clone(),
                     text: if id == 1000 {
                         "A tall message, read passage by passage. ".repeat(90)
                     } else {
@@ -1027,12 +1037,13 @@ fn paging_from_either_mounted_edge_evicts_the_opposite_edge_without_moving_the_r
     m.scroll(0.0);
     let at = m.reading(START);
     assert_eq!(at.event, EventId(51));
+    let before = seen_at(&m, "Row 51 with");
     m.chat.fixture_update(|threads, _| {
         reply(threads, &older(Some(51)), 1..=50, None);
     });
     m.change(Change::Publish);
     assert_eq!(m.window(), (1, 200));
-    m.assert_at(at);
+    assert_kept(&m, "Row 51 with", before);
 
     m.scroll(m.end());
     let at = m.reading(END);
@@ -2366,6 +2377,7 @@ pub(crate) fn assert_send_follows(chat: Chat, send: impl FnOnce()) {
 }
 
 struct ThumbHost {
+    clock: Cell<f64>,
     state: RefCell<ScrollState>,
     viewport: Size<Points>,
     reader: Cell<Option<Points>>,
@@ -2381,7 +2393,7 @@ impl ScrollHost for ThumbHost {
     }
 
     fn now(&self) -> f64 {
-        0.0
+        self.clock.get()
     }
 
     fn listens(&self, _: EventKind) -> bool {
@@ -2411,6 +2423,7 @@ fn scroll_host(sample: &ReaderScrollEvent) -> ThumbHost {
     state.y = sample.offset.y;
     state.indicator = true;
     ThumbHost {
+        clock: Cell::default(),
         state: RefCell::new(state),
         viewport: sample.size,
         reader: Cell::new(None),
@@ -3550,18 +3563,22 @@ fn half_a_point_short_of_the_end_is_the_end() {
     });
 }
 
+fn route_wheel(m: &mut Mounted, toward: f32) {
+    let event = nsh_core::WheelEvent::new(
+        point(px(10.0), px(10.0)),
+        point(px(10.0), px(10.0)),
+        nsh_core::WheelDelta::Lines(point(0.0, toward * 110.0 / 16.0)),
+        nsh_core::keymap::Modifiers::default(),
+    );
+    m.core
+        .component_event(m.list(), EventKind::Wheel, &EventPayload::Wheel(event));
+}
+
 /// One notch of a wheel toward an edge. The scroll host moves the list and reports the reader's
 /// sample; `ROUTED` also sends the list its wheel event, as a notch over it would.
 fn history_wheel<const ROUTED: bool>(m: &mut Mounted, toward: f32) {
     if ROUTED {
-        let event = nsh_core::WheelEvent::new(
-            point(px(10.0), px(10.0)),
-            point(px(10.0), px(10.0)),
-            nsh_core::WheelDelta::Lines(point(0.0, toward * 110.0 / 16.0)),
-            nsh_core::keymap::Modifiers::default(),
-        );
-        m.core
-            .component_event(m.list(), EventKind::Wheel, &EventPayload::Wheel(event));
+        route_wheel(m, toward);
     }
     let wheel = scroll_host(&m.physical_sample());
     scroll::wheel(&wheel, point(px(0.0), px(toward * 110.0)));
@@ -3570,6 +3587,303 @@ fn history_wheel<const ROUTED: bool>(m: &mut Mounted, toward: f32) {
         m.native_reader(sample);
     }
     apply_reader_inputs(m);
+}
+
+/// The newest fifty of the messages up to `newest`, in a list `height` tall, with a routed notch
+/// just made to its top and the older page it asks for not yet read.
+fn notched_to_the_top(height: f32, newest: u64) -> Mounted {
+    let mut m = Mounted::ending_at(1, newest);
+    m.core
+        .set_viewport(Size::new(px(520.0), px(height + super::LATEST_SLOT)));
+    apply_reader_inputs(&mut m);
+    m.scroll(0.75);
+    apply_reader_inputs(&mut m);
+    let ready = m.physical_sample();
+    assert_eq!(ready.size.height, px(height), "the list's own height");
+    assert_eq!(ready.offset.y, px(0.75), "just short of the top");
+    no_page_is_asked_for(&m, "the notch has not reached the top yet");
+    history_wheel::<true>(&mut m, -1.0);
+    assert_eq!(m.physical_sample().offset.y, px(0.0), "at the top");
+    m
+}
+
+/// Answers the one older page asked for with fifty messages of `kind`, and `next` before them.
+fn older_page_arrives(m: &mut Mounted, kind: &PageEventKind, next: Option<u64>) {
+    let (first, newest) = m.window();
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(Some(first)));
+        receive_kind(threads, request, first - 50..=first - 1, next, kind);
+    });
+    m.change(Change::Publish);
+    apply_reader_inputs(m);
+    no_page_is_asked_for(m, "the settled page cannot ask on its own");
+    assert_eq!(m.window(), (first - 50, newest), "one page more");
+}
+
+/// Where the words of the message starting `words` begin in the list's view, while any show.
+fn seen_at(m: &Mounted, words: &str) -> f32 {
+    let row = m.core.measure(m.word(words)).expect("message");
+    let list = m.core.measure(m.list()).expect("list");
+    let top = row.page.y.0 - list.page.y.0;
+    assert!(
+        top < list.frame.size.height.0 && top + row.frame.size.height.0 > 0.0,
+        "{words} is out of view at {top}"
+    );
+    top
+}
+
+fn assert_kept(m: &Mounted, words: &str, before: f32) {
+    let after = seen_at(m, words);
+    assert!(
+        (before - after).abs() <= 1.0,
+        "{words} moved from {before} to {after}"
+    );
+}
+
+const FIRST_ROW: &str = "Row 201 with";
+
+fn one_older_notch_preserves_the_reader(height: f32) {
+    let mut m = notched_to_the_top(height, 250);
+    let before = seen_at(&m, FIRST_ROW);
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+    assert_kept(&m, FIRST_ROW, before);
+}
+
+#[test]
+fn one_older_notch_preserves_the_reader_at_102_points() {
+    one_older_notch_preserves_the_reader(102.0);
+}
+
+#[test]
+fn one_older_notch_preserves_the_reader_at_480_points() {
+    one_older_notch_preserves_the_reader(480.0);
+}
+
+#[test]
+fn an_older_page_keeps_the_reader_while_the_wheel_still_moves() {
+    let mut m = notched_to_the_top(102.0, 250);
+    let before = seen_at(&m, FIRST_ROW);
+    m.change(Change::Publish);
+    for _ in 0..3 {
+        history_wheel::<true>(&mut m, -1.0);
+    }
+    older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+    assert_kept(&m, FIRST_ROW, before);
+
+    // Turned back, to where the day's line and then the message itself is cut. An answer above
+    // the message stands further off it than the day's line did.
+    for y in [40.0, 75.0] {
+        let mut m = notched_to_the_top(102.0, 250);
+        m.change(Change::Publish);
+        m.scroll(y);
+        apply_reader_inputs(&mut m);
+        let before = seen_at(&m, FIRST_ROW);
+        older_page_arrives(&mut m, &PageEventKind::AssistantText, Some(151));
+        assert_kept(&m, FIRST_ROW, before);
+    }
+}
+
+#[test]
+fn the_last_older_page_keeps_the_reader_as_the_older_button_goes() {
+    let mut m = notched_to_the_top(102.0, 250);
+    let before = seen_at(&m, FIRST_ROW);
+    m.change(Change::Publish);
+    older_page_arrives(&mut m, &PageEventKind::User, None);
+    assert_eq!(m.button("Older messages"), None);
+    assert_kept(&m, FIRST_ROW, before);
+}
+
+#[test]
+fn an_older_page_keeps_a_message_taller_than_the_view_in_place() {
+    let tall = "A tall message";
+    for into in [0.0, 300.0] {
+        let mut m = notched_to_the_top(102.0, 1049);
+        let mut before = seen_at(&m, tall);
+        m.change(Change::Publish);
+        if into > 0.0 {
+            m.scroll(into);
+            before = seen_at(&m, tall);
+        }
+        apply_reader_inputs(&mut m);
+        older_page_arrives(&mut m, &PageEventKind::AssistantText, Some(950));
+        assert_kept(&m, tall, before);
+    }
+}
+
+#[test]
+fn a_page_the_older_button_asks_for_keeps_the_reader() {
+    let mut m = Mounted::new(1);
+    m.scroll(0.75);
+    apply_reader_inputs(&mut m);
+    let before = seen_at(&m, FIRST_ROW);
+    m.press("Older messages");
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+    assert_kept(&m, FIRST_ROW, before);
+}
+
+/// Runs a frame and returns what it mounts on the list, for the wheel's host to apply.
+fn list_frame(m: &mut Mounted) -> Vec<MountItem> {
+    let list = m.list();
+    let mut mounts = Vec::new();
+    let mut keep = |item: &MountItem| match item {
+        MountItem::ScrollBy { id, .. }
+        | MountItem::Command { id, .. }
+        | MountItem::ScrollContent { id, .. }
+            if *id == list =>
+        {
+            mounts.push(item.clone());
+        }
+        _ => {}
+    };
+    m.flush_with_mounts(Frames::Hold, &mut keep);
+    m.core.run_frame(nsh_core::time::now());
+    m.flush_with_mounts(Frames::Hold, &mut keep);
+    while let Ok(input) = m.sent() {
+        m.chat.fixture_input(&input);
+    }
+    mounts
+}
+
+fn mount_on(host: &ThumbHost, mounts: Vec<MountItem>) {
+    for item in mounts {
+        match item {
+            MountItem::ScrollBy { dx, dy, .. } => scroll::scroll_by(host, point(dx, dy)),
+            MountItem::Command { command, .. } => scroll::command(host, &command),
+            MountItem::ScrollContent { size, .. } => scroll::content(host, size),
+            _ => unreachable!("only the list's scrolls are kept"),
+        }
+    }
+}
+
+/// Runs the wheel's frame at `ms` and reports where it took the list.
+fn glide(m: &mut Mounted, host: &ThumbHost, ms: f64) {
+    host.clock.set(ms);
+    scroll::frame(host, ms);
+    if let Some(y) = host.reader.take() {
+        let (list, applied) = (m.list(), host.state.borrow().applied);
+        let from = m.physical_sample().offset.y;
+        m.core.set_scroll_offset(list, point(px(0.0), y), applied);
+        if m.applied.get(&list).copied().unwrap_or_default() == applied {
+            let mut sample = m.physical_sample();
+            sample.delta.y = y - from;
+            m.native_reader(sample);
+        }
+    }
+}
+
+/// `late`: when the wheel has a frame between the page's commit and the host applying it.
+fn an_older_page_keeps_a_turned_wheels_way(late: Option<f64>) {
+    let mut m = notched_to_the_top(480.0, 250);
+    let before = seen_at(&m, FIRST_ROW);
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    let host = scroll_host(&m.physical_sample());
+    host.state.borrow_mut().applied = m.applied[&m.list()];
+    route_wheel(&mut m, 1.0);
+    scroll::wheel_step(&host, point(px(0.0), px(55.0)));
+    m.chat.fixture_update(|threads, _| {
+        reply(threads, &older(Some(201)), 151..=200, Some(151));
+    });
+    m.changes.try_send(Change::Publish).expect("receiver");
+    let mut mounts = list_frame(&mut m);
+    assert_eq!(m.window(), (151, 250), "one page more");
+    assert_kept(&m, FIRST_ROW, before);
+    if let Some(ms) = late {
+        glide(&mut m, &host, ms);
+        assert!(host.state.borrow().y > px(20.0), "the wheel has moved");
+        mounts.extend(list_frame(&mut m));
+    }
+    mount_on(&host, mounts);
+    for frame in 10..40 {
+        glide(&mut m, &host, f64::from(frame) * 8.0);
+        let mounts = list_frame(&mut m);
+        mount_on(&host, mounts);
+    }
+    assert_kept(&m, FIRST_ROW, before - 55.0);
+}
+
+#[test]
+fn an_older_page_lets_a_turned_wheel_glide_on() {
+    for late in [None, Some(75.0)] {
+        an_older_page_keeps_a_turned_wheels_way(late);
+    }
+}
+
+/// The numbers of the "Row N" messages in the list's view.
+fn rows_in_view(m: &Mounted) -> Vec<u64> {
+    let list = m.core.measure(m.list()).expect("list");
+    let row = |(&id, text): (&NodeId, &Arc<AttributedText>)| {
+        let number = text.text.strip_prefix("Row ")?.split(' ').next()?;
+        let row = m.core.measure(id)?;
+        let top = row.page.y.0 - list.page.y.0;
+        (top < list.frame.size.height.0 && top + row.frame.size.height.0 > 0.0)
+            .then(|| number.parse().expect("a row's number"))
+    };
+    m.text.iter().filter_map(row).collect()
+}
+
+/// Wheels toward older messages on every frame, `notches` at a time, with each page read by the
+/// frame after it is asked for. Frames run one at a time: nothing settles between notches.
+fn a_steady_wheel_shows_every_message(notches: usize) {
+    const NEWEST: u64 = 600;
+    const OLDEST: u64 = 401;
+    let mut m = Mounted::ending_at(1, NEWEST);
+    m.core
+        .set_viewport(Size::new(px(700.0), px(290.0 + super::LATEST_SLOT)));
+    apply_reader_inputs(&mut m);
+    let mut seen: std::collections::BTreeSet<_> = rows_in_view(&m).into_iter().collect();
+    let mut asked = None;
+    for _ in 0..400 {
+        for _ in 0..notches {
+            let at = m.physical_sample().offset.y;
+            let wheel = scroll_host(&m.physical_sample());
+            route_wheel(&mut m, -1.0);
+            scroll::wheel(&wheel, point(px(0.0), px(-110.0)));
+            if let Some(y) = wheel.reader.take() {
+                m.move_to(y.0);
+                let mut sample = m.physical_sample();
+                sample.delta.y = y - at;
+                m.native_reader(sample);
+            }
+            m.flush(Frames::Hold);
+            while let Ok(input) = m.sent() {
+                m.chat.fixture_input(&input);
+            }
+        }
+        let first = m.window().0;
+        m.chat.fixture_update(|threads, _| {
+            if let Some(request) = asked.take() {
+                receive_history(threads, request, first - 50..=first - 1, Some(first - 50));
+            }
+            if threads.reading() && first > OLDEST {
+                asked = Some(request(threads, &older(Some(first))));
+            }
+        });
+        m.changes.try_send(Change::Publish).expect("receiver");
+        m.flush(Frames::Hold);
+        m.core.run_frame(nsh_core::time::now());
+        m.flush(Frames::Hold);
+        seen.extend(rows_in_view(&m));
+        if seen.contains(&OLDEST) {
+            break;
+        }
+    }
+    let missed: Vec<_> = (OLDEST..=NEWEST).filter(|id| !seen.contains(id)).collect();
+    assert!(
+        missed.is_empty(),
+        "{notches} notches a frame never showed {missed:?}"
+    );
+}
+
+#[test]
+fn a_steady_wheel_shows_every_message_as_older_pages_arrive() {
+    for notches in [1, 2] {
+        a_steady_wheel_shows_every_message(notches);
+    }
 }
 
 const SWEEP_FIRST: u64 = 505;
