@@ -142,7 +142,7 @@ pub(in super::super) struct Mounted {
     asked: mpsc::Receiver<Asked>,
     tell: async_channel::Sender<Told>,
     pub(in super::super) sent: Sent,
-    props: HashMap<NodeId, Box<ViewProps>>,
+    pub(in super::super) props: HashMap<NodeId, Box<ViewProps>>,
     text: HashMap<NodeId, String>,
     pub(in super::super) parents: HashMap<NodeId, NodeId>,
     images: HashMap<NodeId, [u32; 2]>,

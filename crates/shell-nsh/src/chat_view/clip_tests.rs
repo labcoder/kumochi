@@ -649,6 +649,10 @@ const WAYS: [Way; 4] = [
         assert_eq!(m.named(AccessibilityRole::Dialog, "one.mp4"), Some(over));
         let window = Size::new(Points(480.0), Points(600.0));
         assert_eq!(m.core.measure(behind).unwrap().frame.size, window);
+        assert!(
+            m.props[&behind].accessibility.hidden,
+            "Close is a screen reader's"
+        );
         let press = EventPayload::Press(nsh_core::PressEvent::default());
         assert!(m.core.component_event(behind, EventKind::Press, &press));
         m.settle();
