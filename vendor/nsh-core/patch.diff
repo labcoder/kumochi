@@ -6489,7 +6489,7 @@ index 3548b43..a67fbe1 100644
 +    dispose(Test, reader);
 +}
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 63aed7a..e87c84e 100644
+index 63aed7a..ed2142b 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -7207,7 +7207,7 @@ index 63aed7a..e87c84e 100644
  /// How far a scroll view must move along an axis so that the span
  /// `[start, end)` (viewport coordinates) shows in `[0, viewport)`, with
  /// a margin; the start wins when the span does not fit.
-@@ -2548,34 +2899,84 @@ fn reveal_focus_by(start: f32, end: f32, viewport: f32) -> f32 {
+@@ -2548,34 +2899,94 @@ fn reveal_focus_by(start: f32, end: f32, viewport: f32) -> f32 {
  
  /// Scrolls the view (animated) so that the span of `len` points at
  /// `start` along its main axis (viewport coordinates, as measured now)
@@ -7284,6 +7284,16 @@ index 63aed7a..e87c84e 100644
      let to = (base + delta).clamp(min, max.max(min));
      if (to - base).abs() < 0.5 {
 -        return Points(0.0);
++        // It ends well for this one too: a focus scroll follows it from here on.
++        host.scroll_mut(|s, _| {
++            if let Phase::Animate {
++                target: running @ Some(_),
++                ..
++            } = &mut s.live.phase
++            {
++                *running = target;
++            }
++        });
 +        return Points(base - pos);
      }
      interrupt(host);
@@ -7302,7 +7312,7 @@ index 63aed7a..e87c84e 100644
  }
  
  #[cfg(test)]
-@@ -2854,8 +3255,10 @@ mod tests {
+@@ -2854,8 +3265,10 @@ mod tests {
              to: y(100.0),
              start: 1.0,
              duration: 300.0,
@@ -7313,38 +7323,49 @@ index 63aed7a..e87c84e 100644
          };
          let Phase::Animate { from, to, .. } = shifted(anim, y(-20.0)) else {
              panic!()
-@@ -3279,6 +3682,9 @@ mod tests {
+@@ -3279,6 +3692,10 @@ mod tests {
          /// The key moves it was told of, in order.
          key_moves: std::cell::RefCell<Vec<KeyMove>>,
          events: std::cell::RefCell<Vec<EventKind>>,
 +        reader: std::cell::RefCell<Vec<(Point<Points>, Point<Points>)>>,
-+        /// Where in the content a revealed target is.
++        /// Where in the content [`TARGET`] and [`NEXT`] are.
 +        target: std::cell::Cell<Points>,
++        next: std::cell::Cell<Points>,
      }
  
      impl TestHost {
-@@ -3294,9 +3700,15 @@ mod tests {
+@@ -3294,9 +3711,25 @@ mod tests {
                  reports: Default::default(),
                  key_moves: Default::default(),
                  events: Default::default(),
 +                reader: Default::default(),
 +                target: Default::default(),
++                next: Default::default(),
              }
          }
  
-+        fn target_start(&self) -> Points {
-+            self.target.get() - self.state.borrow().y
++        fn start(&self, target: Target) -> Points {
++            let at = if target == NEXT {
++                &self.next
++            } else {
++                &self.target
++            };
++            at.get() - self.state.borrow().y
++        }
++
++        fn focus(&self, target: Target) {
++            reveal_target(self, target, self.start(target), TARGET_LEN);
 +        }
 +
          fn tick(&self, now: f64) -> bool {
              self.clock.set(now);
              frame(self, now)
-@@ -3329,7 +3741,13 @@ mod tests {
+@@ -3329,7 +3762,13 @@ mod tests {
          fn key_scrolled(&self, key_move: KeyMove) {
              self.key_moves.borrow_mut().push(key_move);
          }
 +        fn reveal_again(&self, target: Target) {
-+            reveal_again(self, target, self.target_start(), TARGET_LEN);
++            reveal_again(self, target, self.start(target), TARGET_LEN);
 +        }
          fn moved(&self, _: Point<Points>) {}
 +        fn reader_moved(&self, offset: Point<Points>, delta: Point<Points>) {
@@ -7353,12 +7374,16 @@ index 63aed7a..e87c84e 100644
          fn pulled(&self, _: Points) {}
          fn relayout(&self) {}
          fn redraw(&self) {
-@@ -3456,6 +3874,58 @@ mod tests {
+@@ -3456,6 +3895,96 @@ mod tests {
          assert_eq!(host.ticks_started.get(), starts);
      }
  
 +    const TARGET: Target = Target {
 +        view: 7,
++        area: None,
++    };
++    const NEXT: Target = Target {
++        view: 8,
 +        area: None,
 +    };
 +    const TARGET_LEN: Points = Points(24.0);
@@ -7369,7 +7394,7 @@ index 63aed7a..e87c84e 100644
 +        s.y = Points(2000.0);
 +        let host = TestHost::new(s);
 +        host.target.set(Points(1000.0));
-+        reveal_target(&host, TARGET, host.target_start(), TARGET_LEN);
++        host.focus(TARGET);
 +        host
 +    }
 +
@@ -7385,13 +7410,47 @@ index 63aed7a..e87c84e 100644
 +                    scroll_by(&host, pt(0.0, by));
 +                }
 +            }
-+            let start = host.target_start().0;
++            let start = host.start(TARGET).0;
 +            assert!((0.0..=476.0).contains(&start), "{moves} of {by}: {start}");
 +            assert_eq!(host.state.borrow().live.phase, Phase::Idle);
 +            let ends = host.events.borrow();
 +            let ends = ends.iter().filter(|&&e| e == EventKind::ScrollEnd);
 +            assert_eq!(ends.count(), 1, "{moves} of {by}");
 +        }
++    }
++
++    #[test]
++    fn a_focus_scroll_follows_the_control_that_has_the_focus_now() {
++        let host = revealing();
++        host.tick(48.0);
++        // It shows where the running scroll ends, until rows above it grow.
++        host.next.set(Points(1100.0));
++        host.focus(NEXT);
++        host.tick(96.0);
++        host.next.set(Points(1700.0));
++        host.tick(112.0);
++        host.tick(600.0);
++        let start = host.start(NEXT).0;
++        assert!((0.0..=476.0).contains(&start), "ends at {start}");
++    }
++
++    #[test]
++    fn a_focus_that_already_shows_leaves_an_apps_scroll_alone() {
++        let mut s = scroll_state((300.0, 10_000.0), false);
++        s.y = Points(2000.0);
++        let host = TestHost::new(s);
++        let to = Command::ScrollTo {
++            x: Points(0.0),
++            y: Points(1000.0),
++            animated: true,
++        };
++        command(&host, &to);
++        host.next.set(Points(1100.0));
++        host.focus(NEXT);
++        host.next.set(Points(1700.0));
++        host.tick(112.0);
++        host.tick(600.0);
++        assert_eq!(host.state.borrow().y, Points(1000.0));
 +    }
 +
 +    #[test]
@@ -7412,7 +7471,7 @@ index 63aed7a..e87c84e 100644
      #[test]
      fn a_reveal_leaves_a_grabbed_indicator_alone() {
          // nsh#3976: pointing at a menu row beside the thumb focuses it;
-@@ -3477,6 +3947,17 @@ mod tests {
+@@ -3477,6 +4006,17 @@ mod tests {
          assert!(host.state.borrow().goal() > y);
      }
  
@@ -7430,7 +7489,7 @@ index 63aed7a..e87c84e 100644
      #[test]
      fn the_thumb_stays_under_the_pointer_when_the_content_grows_mid_drag() {
          // A list measures the rows a thumb drag reaches taller than it
-@@ -3504,6 +3985,22 @@ mod tests {
+@@ -3504,6 +4044,22 @@ mod tests {
          thumb_end(&host);
      }
  
@@ -7453,7 +7512,7 @@ index 63aed7a..e87c84e 100644
      #[test]
      fn a_key_scroll_tells_the_host_every_key_move() {
          let host = TestHost::new(scroll_state((300.0, 100_000.0), false));
-@@ -3668,8 +4165,10 @@ mod tests {
+@@ -3668,8 +4224,10 @@ mod tests {
                  to: Offset::new(0.0, 400.0),
                  start: 0.0,
                  duration: ANIMATION,

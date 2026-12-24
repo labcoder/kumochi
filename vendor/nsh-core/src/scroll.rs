@@ -2964,6 +2964,16 @@ fn reveal_span(
     let delta = reveal_focus_by(start, start + len, dim.0);
     let to = (base + delta).clamp(min, max.max(min));
     if (to - base).abs() < 0.5 {
+        // It ends well for this one too: a focus scroll follows it from here on.
+        host.scroll_mut(|s, _| {
+            if let Phase::Animate {
+                target: running @ Some(_),
+                ..
+            } = &mut s.live.phase
+            {
+                *running = target;
+            }
+        });
         return Points(base - pos);
     }
     interrupt(host);
@@ -3683,8 +3693,9 @@ mod tests {
         key_moves: std::cell::RefCell<Vec<KeyMove>>,
         events: std::cell::RefCell<Vec<EventKind>>,
         reader: std::cell::RefCell<Vec<(Point<Points>, Point<Points>)>>,
-        /// Where in the content a revealed target is.
+        /// Where in the content [`TARGET`] and [`NEXT`] are.
         target: std::cell::Cell<Points>,
+        next: std::cell::Cell<Points>,
     }
 
     impl TestHost {
@@ -3702,11 +3713,21 @@ mod tests {
                 events: Default::default(),
                 reader: Default::default(),
                 target: Default::default(),
+                next: Default::default(),
             }
         }
 
-        fn target_start(&self) -> Points {
-            self.target.get() - self.state.borrow().y
+        fn start(&self, target: Target) -> Points {
+            let at = if target == NEXT {
+                &self.next
+            } else {
+                &self.target
+            };
+            at.get() - self.state.borrow().y
+        }
+
+        fn focus(&self, target: Target) {
+            reveal_target(self, target, self.start(target), TARGET_LEN);
         }
 
         fn tick(&self, now: f64) -> bool {
@@ -3742,7 +3763,7 @@ mod tests {
             self.key_moves.borrow_mut().push(key_move);
         }
         fn reveal_again(&self, target: Target) {
-            reveal_again(self, target, self.target_start(), TARGET_LEN);
+            reveal_again(self, target, self.start(target), TARGET_LEN);
         }
         fn moved(&self, _: Point<Points>) {}
         fn reader_moved(&self, offset: Point<Points>, delta: Point<Points>) {
@@ -3878,6 +3899,10 @@ mod tests {
         view: 7,
         area: None,
     };
+    const NEXT: Target = Target {
+        view: 8,
+        area: None,
+    };
     const TARGET_LEN: Points = Points(24.0);
 
     /// A view at 2000 that starts to show a target at 1000, above it.
@@ -3886,7 +3911,7 @@ mod tests {
         s.y = Points(2000.0);
         let host = TestHost::new(s);
         host.target.set(Points(1000.0));
-        reveal_target(&host, TARGET, host.target_start(), TARGET_LEN);
+        host.focus(TARGET);
         host
     }
 
@@ -3902,13 +3927,47 @@ mod tests {
                     scroll_by(&host, pt(0.0, by));
                 }
             }
-            let start = host.target_start().0;
+            let start = host.start(TARGET).0;
             assert!((0.0..=476.0).contains(&start), "{moves} of {by}: {start}");
             assert_eq!(host.state.borrow().live.phase, Phase::Idle);
             let ends = host.events.borrow();
             let ends = ends.iter().filter(|&&e| e == EventKind::ScrollEnd);
             assert_eq!(ends.count(), 1, "{moves} of {by}");
         }
+    }
+
+    #[test]
+    fn a_focus_scroll_follows_the_control_that_has_the_focus_now() {
+        let host = revealing();
+        host.tick(48.0);
+        // It shows where the running scroll ends, until rows above it grow.
+        host.next.set(Points(1100.0));
+        host.focus(NEXT);
+        host.tick(96.0);
+        host.next.set(Points(1700.0));
+        host.tick(112.0);
+        host.tick(600.0);
+        let start = host.start(NEXT).0;
+        assert!((0.0..=476.0).contains(&start), "ends at {start}");
+    }
+
+    #[test]
+    fn a_focus_that_already_shows_leaves_an_apps_scroll_alone() {
+        let mut s = scroll_state((300.0, 10_000.0), false);
+        s.y = Points(2000.0);
+        let host = TestHost::new(s);
+        let to = Command::ScrollTo {
+            x: Points(0.0),
+            y: Points(1000.0),
+            animated: true,
+        };
+        command(&host, &to);
+        host.next.set(Points(1100.0));
+        host.focus(NEXT);
+        host.next.set(Points(1700.0));
+        host.tick(112.0);
+        host.tick(600.0);
+        assert_eq!(host.state.borrow().y, Points(1000.0));
     }
 
     #[test]

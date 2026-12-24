@@ -3999,6 +3999,17 @@ fn reveal_with(
         moved_x += end.x - p.x;
         moved_y += end.y - p.y;
         if still {
+            // It ends well for this one too: a focus scroll follows it from here
+            // on.
+            if !again
+                && let Some(s) = view.state_mut().scroll.as_mut()
+                && let Phase::Animate {
+                    target: running @ Some(_),
+                    ..
+                } = &mut s.live.phase
+            {
+                *running = aim;
+            }
             continue;
         }
         interrupt(surface, &view);

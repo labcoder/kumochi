@@ -1087,7 +1087,7 @@ index eb65bca..f05f137 100644
                  _ => {}
              },
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 166fdb2..5d18163 100644
+index 166fdb2..dd71228 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -1896,7 +1896,7 @@ index 166fdb2..5d18163 100644
              base.along(horizontal) + reveal_focus_delta(Points(start), end, dim).0
          };
          let (o, size) = (bounds.origin, bounds.size);
-@@ -3693,13 +3993,21 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
+@@ -3693,13 +3993,32 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
              ),
              lims,
          );
@@ -1907,6 +1907,17 @@ index 166fdb2..5d18163 100644
 +        moved_x += end.x - p.x;
 +        moved_y += end.y - p.y;
 +        if still {
++            // It ends well for this one too: a focus scroll follows it from here
++            // on.
++            if !again
++                && let Some(s) = view.state_mut().scroll.as_mut()
++                && let Phase::Animate {
++                    target: running @ Some(_),
++                    ..
++                } = &mut s.live.phase
++            {
++                *running = aim;
++            }
              continue;
          }
 -        moved_x += to.x - base.x;
@@ -1922,7 +1933,7 @@ index 166fdb2..5d18163 100644
      }
  }
  
-@@ -3900,8 +4208,10 @@ mod tests {
+@@ -3900,8 +4219,10 @@ mod tests {
              to: Offset::new(0.0, 40.0),
              start: 0.0,
              duration: KEY_ANIMATION,
@@ -1933,7 +1944,7 @@ index 166fdb2..5d18163 100644
          };
          assert_eq!(
              what_is_left(&gliding, false, Indicator::Fading, false),
-@@ -4394,4 +4704,180 @@ mod tests {
+@@ -4394,4 +4715,180 @@ mod tests {
          );
          assert_eq!(let_go(200.0, 200.0, 3.0), Motion::Still(200.0));
      }
