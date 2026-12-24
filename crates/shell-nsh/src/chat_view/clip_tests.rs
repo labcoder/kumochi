@@ -717,6 +717,21 @@ fn nothing_shows_through_an_expanded_videos_card_in_either_look() {
     }
 }
 
+/// As a spoken message is. Mutation: let the focus go with the card.
+#[test]
+fn a_message_sent_under_an_expanded_video_stops_it_and_leaves_the_message_box_the_focus() {
+    let (mut m, _asked) = between();
+    m.press("Expand");
+    m.focused.clear();
+    m.tell(|conversation, _| {
+        conversation.chat.with(|chat| chat.fixture_sent(MAIN));
+        conversation.changed();
+    });
+    assert!(m.videos.is_empty() && !covered(&mut m));
+    let message_box = m.named(AccessibilityRole::Group, "Message box");
+    assert_eq!(m.focused, [message_box.unwrap()]);
+}
+
 /// Mutations: leave the focus where the move drops it; leave the rest of the host within reach;
 /// have the pump's Esc close nothing.
 #[test]

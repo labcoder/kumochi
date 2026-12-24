@@ -16,7 +16,9 @@ use kumochi_shell_core::svg_draw::{
     Cancel, DrawError, Fit, MAX_PIXELS, Picture, SvgWorker, TIME, draw_in_worker, worker_exe,
 };
 use kumochi_shell_core::threads::chat::RowKey;
-use nsh_core::element::{ImageSrc, Memo, Owner, Signal, Stored, signal, spawn, stored};
+use nsh_core::element::{
+    ElementRef, ImageSrc, Memo, Owner, Signal, Stored, cleanup, signal, spawn, stored,
+};
 use nsh_core::geometry::Points;
 
 use super::answer::diagram::Kind;
@@ -150,6 +152,8 @@ pub(super) struct Opened {
     pub(super) source: Written,
     /// The width of its card.
     pub(super) width: Points,
+    /// Expand, if that opened it, which has the focus back.
+    pub(super) opener: Option<ElementRef>,
 }
 
 struct Store {
@@ -169,6 +173,8 @@ struct Store {
     opened: Option<Opened>,
     /// How many were opened so far, which numbers the one that is.
     openings: u64,
+    /// This picture, or an expanded video, covers the host the conversation shows in.
+    covered: Signal<bool>,
     /// The opened picture couldn't be drawn for its view, which goes on showing the message's.
     stuck: bool,
     hasher: RandomState,
@@ -275,6 +281,7 @@ impl Pictures {
             read: HashSet::new(),
             opened: None,
             openings: 0,
+            covered: signal(false),
             stuck: false,
             hasher: RandomState::new(),
             stretch: Stretch::default(),
@@ -334,6 +341,22 @@ impl Pictures {
     pub(super) fn opened(self) -> Option<Opened> {
         self.changed().get();
         self.0.with(|store| store.opened.clone())
+    }
+
+    pub(super) fn covered(self) -> bool {
+        self.0.with(|store| store.covered).get()
+    }
+
+    /// Covers the host while the caller's owner lives.
+    pub(super) fn cover(self) {
+        let covered = self.0.with(|store| store.covered);
+        covered.set(true);
+        cleanup(move || {
+            // The conversation can be gone by the time what covers it is.
+            if covered.try_get().is_some() {
+                covered.set(false);
+            }
+        });
     }
 
     /// Whether the opened picture stays at the size it has in its message.
