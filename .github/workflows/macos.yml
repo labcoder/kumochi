@@ -266,6 +266,10 @@ jobs:
       # Also a main-thread target with small windows.
       - name: NativeShell macOS backend live region test
         run: cargo test --locked --offline -p nsh-platform-macos --test live_regions
+      # The system's player plays one open file by its number (OSC-961). A main-thread target too, with
+      # no window.
+      - name: NativeShell macOS backend open video file playback test
+        run: cargo test --locked --offline -p nsh-platform-macos --test video_file
       - name: Mac bundle task tests (offline, ad-hoc signing only)
         run: |
           set -o pipefail

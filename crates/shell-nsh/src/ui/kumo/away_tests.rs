@@ -604,6 +604,78 @@ fn the_label_shows_with_him_while_a_window_would_take_him() {
     assert_eq!(named(&desktop), None, "over nothing");
 }
 
+/// Mutations: centre it in its room, whichever side of a display cuts that; keep it under him where it
+/// doesn't fit; leave it short of the edge there; cut a name that fits; take the first side for the
+/// left whichever way the person reads.
+#[test]
+fn the_label_is_centred_under_him_unless_the_display_ends_too_soon() {
+    thread_local! {
+        /// Where the work area ends, left and right of him.
+        static ENDS: Cell<[i32; 2]> = const { Cell::new([0; 2]) };
+    }
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted(clock);
+    desktop.run(5);
+    let sheet = Sheet::new(pull_body(g).expect("open"), 1.0, 1.0, 1.0);
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(sheet.size[0] as f32);
+    desktop.draws = true;
+    desktop.run(90);
+    // The name takes 208 points here, and its ground 13 more on each side.
+    let half = 117.0;
+    for rtl in [false, true] {
+        desktop.core.set_environment(Environment {
+            os: System::MacOs,
+            rtl,
+            ..Environment::default()
+        });
+        for (left, right, across) in [
+            (900, 900, [-half, half]),
+            (900, 140, [-half, half]),
+            (140, 900, [-half, half]),
+            (900, 80, [80.0 - 2.0 * half, 80.0]),
+            (80, 900, [-80.0, 2.0 * half - 80.0]),
+            (80, 100, [-80.0, 100.0]),
+        ] {
+            ENDS.set([left, right]);
+            tell.try_send(|pulls, _| {
+                let ([left, right], (body, ..)) = (ENDS.get(), POSED.get().expect("moved"));
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::as_conversions,
+                    reason = "a place on the desktop"
+                )]
+                let foot = body.floor[0].round() as i32;
+                let mut there = offer();
+                (there.area.left, there.area.right) = (foot - left, foot + right);
+                pulls.offered(7, Some(there));
+            })
+            .expect("pumped");
+            desktop.run(3);
+            let named = |(_, text, _): &&(NodeId, String, f32)| text.starts_with("Drop on");
+            let (node, ..) = desktop.texts.iter().find(named).expect("named");
+            let name = desktop.core.measure(*node).expect("laid out");
+            let start = f64::from(name.page.x.0) - 13.0 - sheet.foot[0];
+            let end = start + f64::from(name.frame.size.width.0) + 26.0;
+            assert!(
+                (start - across[0]).abs() < 1.1 && (end - across[1]).abs() < 1.1,
+                "{left} and {right}, rtl {rtl}: {start} to {end}, not {across:?}"
+            );
+        }
+    }
+}
+
 /// Mutations: hang the label by the points his own window is in; leave no room for him or his label at
 /// the size of the largest display.
 #[test]
@@ -637,7 +709,8 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
                 width: 48.0 * there,
                 ..body
             };
-            let [left, top, width, height] = hung(sheet, body, area, [there, 1.0]).map(f64::from);
+            let [left, top, width, height, _] =
+                hung(sheet, body, area, [there, 1.0]).map(f64::from);
             assert!(
                 (width - 320.0 * there).abs() < 0.01,
                 "{opened} to {largest}"
@@ -645,8 +718,9 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
             assert!(left > -0.01 && left + width < wide + 0.01 && top + height <= high);
         }
         for here in [1.0_f32, 1.5, 2.0] {
-            let [left, top, width, height] = hung(sheet, body, area, [opened, here].map(f64::from))
-                .map(|part| f64::from(part * here));
+            let [left, top, width, height, _] =
+                hung(sheet, body, area, [opened, here].map(f64::from))
+                    .map(|part| f64::from(part * here));
             let near = |a: f64, b: f64| (a - b).abs() < 0.01;
             assert!(near(width, 320.0 * f64::from(opened)), "{opened} on {here}");
             assert!(
@@ -707,7 +781,8 @@ fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
                 let floor = [0, 1].map(|i| pointer[i] + grip[i] * width);
                 let body = Body { floor, width };
                 let [x, y, ..] = sheet.frame(body).map(f64::from);
-                let [left, top, across, down] = hung(sheet, body, area, [wide, 1.0]).map(f64::from);
+                let [left, top, across, down, _] =
+                    hung(sheet, body, area, [wide, 1.0]).map(f64::from);
                 let near = |a: f64, b: f64| (a - b).abs() < 0.51;
                 let at = format!("{opened} {largest} {there} {swing} {text} {pointer:?} {grip:?}");
                 let tall = if text > 1.0 { 57.0 } else { 32.0 };

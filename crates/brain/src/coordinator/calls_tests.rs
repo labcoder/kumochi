@@ -137,6 +137,7 @@ fn rebuilt(attempt: u64) -> Effect {
         drawings: crate::drawing::Digest::default(),
         picture_models: Vec::new(),
         key_results: Vec::new(),
+        refused_draws: 0,
     }))
 }
 

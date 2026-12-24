@@ -991,6 +991,12 @@ impl Chat {
         m.refresh();
     }
 
+    /// What a typed or spoken message that went does to the open conversation.
+    #[cfg(test)]
+    pub(crate) fn fixture_sent(&self, thread: ThreadId) {
+        self.0.borrow_mut().follow_sent(Some(thread));
+    }
+
     /// Replaces Browse's rows as a reply would, without marking the overview changed.
     #[cfg(test)]
     pub(crate) fn fixture_list(&self, rows: Vec<kumochi_protocol::message::ThreadRow>) {

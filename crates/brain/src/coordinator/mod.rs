@@ -1038,6 +1038,8 @@ struct Run {
     draw_calls: Vec<provider_draw::DrawCall>,
     /// A stored round held a draw that wasn't clean, so later rounds keep their closing round.
     draw_failed: bool,
+    /// Its stored rounds that held a refused compact drawing.
+    refused_draws: u32,
     provider_calls: Vec<crate::dispatch::LedgerKey>,
     /// Why the run failed, for the shell.
     error: Option<UserError>,
@@ -2375,6 +2377,7 @@ impl Coordinator {
             draw: None,
             draw_calls: Vec::new(),
             draw_failed: false,
+            refused_draws: 0,
             provider_calls: Vec::new(),
             error: None,
             finish: None,

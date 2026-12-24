@@ -122,6 +122,7 @@ fn build(control: Control, connection: ConnectionKind) -> BuildContext {
             vec![ModelSlug::new("local-model").expect("slug")],
         )],
         key_results: Vec::new(),
+        refused_draws: 0,
     }
 }
 

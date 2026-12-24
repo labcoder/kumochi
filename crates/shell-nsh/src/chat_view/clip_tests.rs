@@ -4,14 +4,16 @@ use std::sync::mpsc;
 
 use async_channel::Sender;
 use kumochi_protocol::message::{
-    ClearChatOutcome, EraseState, EventId, PageEvent, PageEventKind, ThreadId,
+    ClearChatOutcome, EraseState, EventId, PageEvent, PageEventKind, RunId, ThreadId,
 };
 use kumochi_shell_core::link::LinkEvent;
+use kumochi_shell_core::threads::chat::Answer;
 use nsh_core::desktop::WindowState;
 use nsh_core::element::Environment;
+use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::{AccessibilityRole, EventKind, EventPayload, PayloadValue, Points, Size};
 
-use super::super::pictures::tests::{MAIN, Mounted, hear};
+use super::super::pictures::tests::{MAIN, Mounted, a_row_comes, bring, hear, lines, low, past};
 use super::*;
 
 /// What the bug report says, and its file's full path on this system.
@@ -87,6 +89,12 @@ fn paused(m: &Mounted) -> Vec<bool> {
 }
 
 fn happens(m: &mut Mounted, kind: EventKind, numbers: &[(&'static str, f64)]) {
+    tell(m, kind, numbers);
+    m.settle();
+}
+
+/// The same, with what follows left to the next turns.
+fn tell(m: &mut Mounted, kind: EventKind, numbers: &[(&'static str, f64)]) {
     let id = *m.videos.keys().next().expect("a video");
     let numbers = numbers.iter();
     let payload = EventPayload::Map(
@@ -95,7 +103,6 @@ fn happens(m: &mut Mounted, kind: EventKind, numbers: &[(&'static str, f64)]) {
             .collect(),
     );
     assert!(m.core.component_event(id, kind, &payload));
-    m.settle();
 }
 
 fn loaded(m: &mut Mounted) {
@@ -230,6 +237,157 @@ fn a_second_video_ends_the_first() {
     assert_ne!(m.videos.keys().copied().next(), first);
 }
 
+/// A video's card with `Play video` near the lower edge of a list that goes on.
+fn card_low() -> (Mounted, Asked) {
+    let (mut m, asked) = chat(&[
+        (PageEventKind::AssistantText, &lines(0, 10)),
+        (PageEventKind::User, ONE),
+        (PageEventKind::AssistantText, &lines(10, 30)),
+    ]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    low(&mut m, "Play video");
+    (m, asked)
+}
+
+/// Mutations: note no press; none for the picture's own shape.
+#[test]
+fn a_pressed_video_keeps_its_controls_in_view() {
+    let (mut m, asked) = card_low();
+    play(&mut m, &asked);
+    let controls = |m: &Mounted| {
+        let pause = m.button("Pause").expect("it plays");
+        past(m, pause)
+    };
+    assert!(controls(&m) < 0.0, "{}", controls(&m));
+    happens(&mut m, EventKind::Load, &SQUARE);
+    assert!(controls(&m) < 0.0, "{}", controls(&m));
+}
+
+/// The line for a slow model stands under the newest message, whose video keeps its controls in view
+/// as that line comes and goes, for a reader at the end and one just above it. Mutation: take the
+/// line for a move by the reader.
+#[test]
+fn a_slow_models_line_leaves_the_newest_videos_controls_in_view() {
+    let slow = |m: &mut Mounted, slow: bool| {
+        m.tell(move |conversation, _| {
+            conversation.chat.with(|chat| {
+                if slow {
+                    chat.fixture_slow(MAIN, RunId(7));
+                } else {
+                    chat.fixture_ended(Answer::Stopped);
+                }
+            });
+            conversation.changed();
+        });
+        assert_eq!(m.says("hasn't started answering yet"), slow);
+    };
+    let seen = |m: &Mounted, when: &str| {
+        let pause = m.button("Pause").expect("it plays");
+        let past = past(m, pause);
+        assert!((-250.0..0.0).contains(&past), "{when}: {past}");
+    };
+    for above in [false, true] {
+        for comes in 0..3 {
+            let state = format!("above: {above}, comes: {comes}");
+            let said = [
+                (PageEventKind::AssistantText, &*lines(0, 30)),
+                (PageEventKind::User, ONE),
+            ];
+            let (mut m, asked) = chat(&said);
+            if above {
+                bring(&mut m, 0.0, "Line 29 ", 0.0);
+                low(&mut m, "Play video");
+            }
+            if comes == 0 {
+                slow(&mut m, true);
+            }
+            play(&mut m, &asked);
+            seen(&m, &format!("{state}, opened"));
+            if comes == 1 {
+                slow(&mut m, true);
+                seen(&m, &format!("{state}, the line came"));
+            }
+            happens(&mut m, EventKind::Load, &SQUARE);
+            seen(&m, &format!("{state}, its shape came"));
+            if comes == 2 {
+                slow(&mut m, true);
+                seen(&m, &format!("{state}, the line came"));
+            }
+            slow(&mut m, false);
+            seen(&m, &format!("{state}, the line went"));
+        }
+    }
+}
+
+const SQUARE: [(&str, f64); 3] = [("duration", 65.0), ("width", 640.0), ("height", 640.0)];
+
+/// The picture's shape comes after its player, and the reader can have moved on by then. Mutation:
+/// take the shape for a new press.
+#[test]
+fn a_reader_who_moves_on_is_left_there_when_the_videos_shape_comes() {
+    let moves: [fn(&mut Mounted); 3] = [|m| m.notch(1.0), |m| m.key("ArrowUp"), a_row_comes];
+    for (n, moves) in moves.into_iter().enumerate() {
+        let (mut m, asked) = card_low();
+        play(&mut m, &asked);
+        moves(&mut m);
+        m.settle();
+        let left = m.offsets.clone();
+        happens(&mut m, EventKind::Load, &SQUARE);
+        assert_eq!(m.offsets, left, "move {n}");
+        assert_eq!(m.videos.len(), 1, "it still plays");
+    }
+}
+
+/// Mutation: keep only the button in view.
+#[test]
+fn a_pressed_video_that_cannot_play_says_so_in_view() {
+    let (mut m, asked) = card_low();
+    m.press("Play video");
+    let (_, answer) = asked.try_recv().expect("a file is asked for");
+    answer
+        .try_send(Err(NoPlay::Unplayable))
+        .expect("the card waits");
+    m.settle();
+    let says = m.text_of("can't play that file").expect("it says why");
+    assert!(past(&m, says) < 0.0, "{}", past(&m, says));
+}
+
+/// Mutations: leave the focus where the seek bar was; wait a frame to hand it on.
+#[test]
+fn a_video_that_ends_under_the_seek_bar_hands_the_focus_to_play() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    play(&mut m, &asked);
+    loaded(&mut m);
+    let bar = m.named(AccessibilityRole::Adjustable, "Position in the video");
+    m.core.set_states(bar.expect("the seek bar"), FOCUSED);
+    m.settle();
+    m.focused.clear();
+    happens(&mut m, EventKind::End, &[]);
+    assert_eq!(m.focused, [m.button("Play video").expect("its button")]);
+
+    play(&mut m, &asked);
+    m.focused.clear();
+    happens(&mut m, EventKind::End, &[]);
+    assert!(m.focused.is_empty(), "it takes no focus from elsewhere");
+
+    play(&mut m, &asked);
+    loaded(&mut m);
+    let bar = m.named(AccessibilityRole::Adjustable, "Position in the video");
+    let (bar, other) = (
+        bar.expect("the seek bar"),
+        m.button("Pause").expect("Pause"),
+    );
+    m.core.set_states(bar, FOCUSED);
+    m.settle();
+    m.focused.clear();
+    tell(&mut m, EventKind::End, &[]);
+    m.core.set_states(bar, 0);
+    m.core.set_states(other, FOCUSED);
+    m.settle();
+    assert!(m.focused.is_empty(), "it takes no focus from what took it");
+}
+
 /// A video at the top of a list long enough to scroll it away.
 fn tall() -> (Mounted, Asked) {
     let words = "A line of prose.\n\n".repeat(60);
@@ -313,6 +471,20 @@ fn leaving_the_thread_ends_the_video_for_good() {
     assert!(m.videos.is_empty());
     m.look();
     assert!(m.videos.is_empty());
+}
+
+/// Mutation: keep the visit a message was sent in.
+#[test]
+fn sending_a_message_stops_the_video() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    play(&mut m, &asked);
+    m.tell(|conversation, _| {
+        conversation.chat.with(|chat| chat.fixture_sent(MAIN));
+        conversation.changed();
+    });
+    assert!(m.videos.is_empty() && m.button("Play video").is_some());
+    m.look();
+    assert!(m.videos.is_empty() && asked.try_recv().is_err());
 }
 
 #[test]
