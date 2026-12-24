@@ -120,15 +120,10 @@ impl<F> Player<F> {
         }
     }
 
-    /// Ends `row`'s play, if the one play is its. Why it didn't play stays said.
-    pub fn stop(&mut self, row: RowKey) {
-        if self
-            .now
-            .as_ref()
-            .is_some_and(|now| now.row == row && !matches!(now.clip, Clip::Refused(_)))
-        {
-            self.now = None;
-        }
+    /// Ends `turn`'s play, if it is still the one play. Why it didn't play stays said.
+    pub fn stop(&mut self, turn: Turn) {
+        self.now
+            .take_if(|now| now.turn == turn && !matches!(now.clip, Clip::Refused(_)));
     }
 
     /// Ends everything, as when the conversation is left, cleared or deleted.
@@ -194,19 +189,19 @@ mod tests {
     #[test]
     fn a_file_that_opens_after_its_play_ended_is_dropped() {
         let mut player = Player::default();
-        for end in [|p: &mut Player<u8>| p.stop(ONE), Player::leave] {
+        for end in [Player::stop, |p: &mut Player<u8>, _| p.leave()] {
             let turn = player.play(ONE);
-            end(&mut player);
+            end(&mut player, turn);
             player.opened(turn, Ok(1));
             assert_eq!(at(&player, ONE), None);
         }
-        let turn = player.play(ONE);
-        player.stop(TWO);
+        let (before, turn) = (player.play(ONE), player.play(ONE));
+        player.stop(before);
         player.opened(turn, Ok(1));
         assert_eq!(
             at(&player, ONE),
             Some(Ok((false, Some(1)))),
-            "another row's end"
+            "the end of the same row's play before it"
         );
     }
 
@@ -237,7 +232,7 @@ mod tests {
             let turn = player.play(ONE);
             player.opened(turn, Err(why));
             player.opened(turn, Ok(1));
-            player.stop(ONE);
+            player.stop(turn);
             assert_eq!(at(&player, ONE), Some(Err(says)));
         }
         player.leave();
