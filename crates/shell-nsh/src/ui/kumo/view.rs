@@ -293,7 +293,13 @@ fn mounted(
     let perch = computed(move || {
         let place = place.get()?;
         Some(match (lifted.get(), geometry.get()) {
-            (Some(off), Some(geometry)) => place.lifted(off.body, geometry),
+            (Some(off), Some(geometry)) => {
+                let mut place = place.lifted(off.body, geometry);
+                for [.., alpha] in &mut place.puffs {
+                    *alpha *= off.trail;
+                }
+                place
+            }
             _ => place,
         })
     });
