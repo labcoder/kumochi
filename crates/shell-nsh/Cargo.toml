@@ -34,6 +34,7 @@ time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"]
 tracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
 nsh-platform-macos.workspace = true
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSDraggingItem", "NSDraggingSession"] }
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CATransaction"] }

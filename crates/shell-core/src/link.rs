@@ -335,6 +335,11 @@ pub enum LinkEvent {
         run: RunId,
         model: ModelName,
     },
+    /// `run` still waits for its first word from the model on this computer.
+    LocalSlow {
+        generation: u64,
+        run: RunId,
+    },
     /// A run asked to move the typed input, from connection `generation`'s control pipe.
     Focus {
         generation: u64,
@@ -3982,6 +3987,14 @@ fn watch<const SCOPED: bool>(
                         run,
                         model,
                     })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::LocalSlow { run })) => {
+                if events
+                    .send_blocking(LinkEvent::LocalSlow { generation, run })
                     .is_err()
                 {
                     return;

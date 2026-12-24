@@ -534,6 +534,8 @@ pub enum Input {
     Retry,
     /// The drawing readiness wait expired while a call waited for the shell.
     ReadyWait,
+    /// [`Coordinator::local_slow_at`] came.
+    LocalSlow,
     /// The user confirmed deleting `thread`.
     Delete {
         /// The thread.
@@ -1025,6 +1027,8 @@ struct Run {
     /// Whether the local server may still be loading its model: until the run's first output, its
     /// deadline holds [`FIRST_OUTPUT`](crate::connections::local::FIRST_OUTPUT) more.
     loading: bool,
+    /// Its wait for a word from the model on this computer.
+    local_wait: availability::LocalWait,
     /// Its one move from a cloud model to the model on this computer, once it starts.
     fallback: Option<fallback::Move>,
     /// The round that compacted inline since the run's last admitted build.
@@ -1818,6 +1822,7 @@ impl Coordinator {
                 self.ready_armed = false;
                 self.drawing_input(crate::drawing::Input::ReadyWait, &mut effects)?;
             }
+            Input::LocalSlow => self.local_slow(&mut effects),
             input @ (Input::Delete { .. } | Input::Deleted { .. }) => {
                 self.deletion(&input, &mut effects)?;
                 self.drawing_sources_changed(&mut effects);
@@ -2364,6 +2369,7 @@ impl Coordinator {
             key_digest: None,
             finding,
             loading: false,
+            local_wait: availability::LocalWait::default(),
             fallback: None,
             compacted: None,
             draw: None,

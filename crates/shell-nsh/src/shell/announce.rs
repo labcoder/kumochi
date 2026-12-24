@@ -1,5 +1,5 @@
-//! Status-only speech for the confirmed peek. Windows uses the dock's UI Automation system alert;
-//! a macOS adapter would use an accessibility announcement at medium priority.
+//! Speech for the confirmed peek's status, and for a hold's whole reply. Windows uses the dock's
+//! UI Automation system alert, and macOS an accessibility announcement at medium priority.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -10,11 +10,14 @@ use kumochi_shell_core::strings::Text;
 
 use super::{DockGeometry, copy};
 
-/// Only the status, never the task or connection detail. The weak witness is revoked as soon as
-/// the reducer stops serving this opening, including on quit before native teardown catches up.
+/// The status, never the task or connection detail, or a hold's reply. The weak witness is revoked
+/// as soon as the pump stops serving this opening or reply, including on quit before native
+/// teardown catches up.
+#[derive(Clone)]
 pub(crate) struct Announcement {
     text: String,
-    opening: NonZeroU64,
+    /// The opening a status is of; a reply is said even once the peek has closed.
+    opening: Option<NonZeroU64>,
     live: Weak<()>,
 }
 
@@ -23,7 +26,15 @@ impl Announcement {
     pub(crate) fn fixture(opening: NonZeroU64, live: &Arc<()>) -> Self {
         Self {
             text: "Ready".to_owned(),
-            opening,
+            opening: Some(opening),
+            live: Arc::downgrade(live),
+        }
+    }
+
+    pub(crate) fn reply(text: String, live: &Arc<()>) -> Self {
+        Self {
+            text,
+            opening: None,
             live: Arc::downgrade(live),
         }
     }
@@ -32,8 +43,13 @@ impl Announcement {
         &self.text
     }
 
+    /// Whether it may still be said, or read by a reader that kept it.
+    pub(crate) fn live(&self) -> bool {
+        self.live.strong_count() > 0
+    }
+
     pub(crate) fn is_current(&self, native: Option<NonZeroU64>) -> bool {
-        native == Some(self.opening) && self.live.upgrade().is_some()
+        (self.opening.is_none() || native == self.opening) && self.live()
     }
 }
 
@@ -134,7 +150,7 @@ impl PeekVoice {
         };
         spoken.hears(event).then(|| Announcement {
             text: key.status(),
-            opening: *opening,
+            opening: Some(*opening),
             live: Arc::downgrade(live),
         })
     }

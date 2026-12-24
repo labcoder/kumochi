@@ -387,6 +387,13 @@ pub(crate) trait Dock {
         true
     }
 
+    /// Runs `serve` on the UI thread once the frame being shown is through, so that a window it
+    /// orders is where it was put by the time it looks. The UI framework runs what it is given inside
+    /// the frame.
+    fn after_frame(serve: fn()) {
+        serve();
+    }
+
     /// Tells the pump `event` from the UI thread.
     fn tell(_event: NativeEvent) {}
 

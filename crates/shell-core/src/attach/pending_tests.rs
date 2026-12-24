@@ -30,6 +30,15 @@ fn now() -> Context {
     at(SlotKey::Kumo, model("a"))
 }
 
+/// Mutation: images are offered whatever the system can cap.
+#[test]
+fn images_are_offered_only_where_the_sealing_worker_can_be_capped() {
+    assert_eq!(
+        Attachments::default().offered(),
+        crate::platform::CAPS_WORKERS
+    );
+}
+
 /// Picks a file for `now`'s conversation, whose image is being prepared.
 fn picked(a: &mut Attachments, now: &Context) -> AttachId {
     let slot = now.shown.expect("a box");
