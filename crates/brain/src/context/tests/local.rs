@@ -78,7 +78,7 @@ fn drawn(
 ) -> Result<Built, BuildError> {
     let limits = Limits {
         bound,
-        ..Window::of(Some(262_144)).limits()
+        ..Window::of(Some(262_144)).limits(true)
     };
     limited(world, run, turn, drawings, limits)
 }
@@ -618,7 +618,7 @@ fn a_small_context_is_offered_no_drawing_and_told_to_say_so() {
     let run = local_snapshot(task);
     let drawings = crate::drawing::Digest::of(r#"[{"begin":{"name":"box"},"objects":[]}]"#);
     for (size, draws) in [(Some(1_024), false), (None, true), (Some(32_768), true)] {
-        let limits = Window::of(size).limits();
+        let limits = Window::of(size).limits(true);
         let bound = limits.bound;
         let built = limited(&world, &run, (task, current), &drawings, limits).expect("built");
         let request = &built.request;
@@ -664,7 +664,7 @@ fn an_answer_keeps_the_tool_for_three_refused_retries_while_they_fit() {
         let limits = Limits {
             bound,
             refused_draws,
-            ..Window::of(None).limits()
+            ..Window::of(None).limits(true)
         };
         limited(&world, &run, (task, current), &none, limits)
     };
@@ -726,7 +726,7 @@ fn a_history_read_that_stopped_early_left_older_turns_out() {
     let run = local_snapshot(task);
     let all = built(&world, &run, (task, current), BOUND).expect("built");
     assert!(!all.left_out);
-    let limits = Window::of(None).limits();
+    let limits = Window::of(None).limits(true);
     let raw = 64 * (call.len() + "ok".len());
     let limits = Limits {
         bound: raw - 1,

@@ -254,7 +254,7 @@ fn a_model_on_this_computer_is_told_the_app_of_a_task_it_may_read() {
             current,
             None,
             &crate::drawing::Digest::default(),
-            Window::of(Some(262_144)).limits(),
+            Window::of(Some(262_144)).limits(true),
         )
         .expect("built")
         .request;

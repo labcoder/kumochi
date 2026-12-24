@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use kumochi_protocol::local_tier;
 use kumochi_protocol::message::{
     Action, ConnectionKind, ControlToShell, DeliveryProof, Effort, ErrorKey, HistoryFailureCause,
     ModelChoice, ModelInfo, ModelSlug, RunId, ScreenOff, UserError, effective_effort,
@@ -16,7 +17,7 @@ use super::fallback::Proof;
 use super::{Coordinator, Effect, SendKey, Stale};
 use crate::connections::facts::{self, KINDS, PerKind};
 use crate::connections::model::error::{Failure as Stream, RejectionOrigin};
-use crate::context::window::Window;
+use crate::context::window::{Limits, Window};
 use crate::context::{ConnectionTag, Route};
 use crate::engines::{EngineFailure, Finish};
 use crate::store::Failure;
@@ -233,6 +234,13 @@ impl Arrived {
         local.map_or(Some(Window::of(None)), |local| {
             Some(local.served.as_ref()?.window)
         })
+    }
+
+    /// What a request to that server may hold and offer; none while its context size isn't known yet.
+    pub(crate) fn limits(&self) -> Option<Limits> {
+        let local = self.2.as_ref();
+        let draws = local.is_some_and(|local| local_tier::draws(local.model.as_str()));
+        Some(self.window()?.limits(draws))
     }
 
     /// Takes what the server it arrived under said of its model, which makes it ready for this turn.

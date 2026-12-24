@@ -1489,8 +1489,9 @@ pub(in crate::runtime) async fn serving_here(
         .expect("bind");
     let port = listener.local_addr().expect("address").port();
     let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    let model = LocalModelId::new("gemma4:12b").expect("id");
     brain
-        .set_sized_local_server(Some((server, LocalModelId::new("m").expect("id"))), context)
+        .set_sized_local_server(Some((server, model)), context)
         .expect("serving");
     tokio::spawn(async move {
         let mut requests = Vec::new();
