@@ -99,8 +99,8 @@ problem and each call with how it ended. Those notes are never spoken. If an ans
 breaks off while Kumo is working, the line opens by itself so you can see how far it got.
 
 With Talk-back on, each sentence or line of an answer appears as Kumo starts saying it. If the
-voice is late, stops or can't speak, the whole answer shows at once and the rest streams as it
-arrives.
+voice takes more than half a second to start, stops or can't speak, the whole answer so far shows at
+once and the rest streams as it arrives.
 
 The chip at the start of the box's second row shows the model of the chat you're in and how hard
 it thinks, such as **Luna · High**. Press it to pick another: type to search, pick a model (the

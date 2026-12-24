@@ -693,6 +693,9 @@ impl Model {
                 },
                 custody::Told::Moved { from, to } => {
                     (self.compose.boxes).moved(from, to, &mut self.compose.attached);
+                    if let (SlotKey::Task(thread), SlotKey::New(_)) = (from, to) {
+                        self.task_unmade(thread);
+                    }
                 }
                 custody::Told::Spoken {
                     slot,

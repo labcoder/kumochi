@@ -19,12 +19,27 @@ use kumochi_shell_core::settings::Field;
 use super::pointer::PullInput;
 use super::pull::Origin;
 use super::{EscapeAsk, KeyEffect, Next, Owed, Request, Scenes, Shell, TypingEvent};
+use crate::platform::EscapeSource;
 use crate::ui::kumo::display_at;
 
 const NAMES: [Field; 2] = [Field::Assistant, Field::User];
 
 /// The first wait before a busy speech read is asked again; it doubles up to three times.
 const SPEECH_RETRY: Duration = Duration::from_millis(10);
+
+/// Plain Esc for a shown drawing as the pump follows it, apart from the keys: a system can give it
+/// without the permission the hold chord needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EscapeRole {
+    /// Whose registration it is.
+    pub(super) source: EscapeSource,
+    /// Not wired, or lost with the keys that held it: final.
+    pub(super) failed: bool,
+    /// What plain Esc was last asked.
+    pub(super) ask: EscapeAsk,
+    /// The system refused that ask's hold.
+    pub(super) refused: bool,
+}
 
 /// The speech lease the pump last read: the pair that presents a run's audio, the run, and when
 /// that evidence runs out.

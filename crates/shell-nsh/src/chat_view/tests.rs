@@ -435,11 +435,13 @@ impl Mounted {
     }
 
     /// The next input the list sent. The headings before it are applied in their place: each
-    /// carries only where the reader moved toward.
+    /// carries only where the reader moved toward. Coming near an edge is passed over: it loads
+    /// early and says nothing of where the reader is.
     fn sent(&mut self) -> Result<Input, async_channel::TryRecvError> {
         loop {
             match self.inputs.try_recv() {
                 Ok(heading @ Input::Heading(_)) => self.chat.fixture_input(&heading),
+                Ok(Input::Nearing(..)) => {}
                 sent => return sent,
             }
         }
@@ -3151,7 +3153,7 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
 
 fn apply_reader_inputs(m: &mut Mounted) {
     m.settle();
-    while let Ok(input) = m.sent() {
+    while let Ok(input) = m.inputs.try_recv() {
         m.chat.fixture_input(&input);
     }
 }
@@ -3596,6 +3598,9 @@ fn notched_to_the_top(height: f32, newest: u64) -> Mounted {
     m.core
         .set_viewport(Size::new(px(520.0), px(height + super::LATEST_SLOT)));
     apply_reader_inputs(&mut m);
+    // Already near the top, so only reaching it asks for the page.
+    m.move_to(1.5);
+    m.settle();
     m.scroll(0.75);
     apply_reader_inputs(&mut m);
     let ready = m.physical_sample();
@@ -3908,6 +3913,56 @@ fn a_steady_wheel_shows_every_message_as_older_pages_arrive() {
     }
 }
 
+/// Wheels toward an edge, one notch a frame, with each page read three frames after it is asked
+/// for: the pages land before the wheel gets to the end of what is loaded.
+fn a_steady_wheel_carries_on(toward: f32) {
+    let mut m = Mounted::ending_at(4, 300);
+    if toward > 0.0 {
+        evict_the_newest(&mut m);
+    }
+    m.scroll(m.end() / 2.0);
+    apply_reader_inputs(&mut m);
+    let (mut asked, mut pages) = (None, 0);
+    while pages < 2 {
+        let at = m.physical_sample().offset.y;
+        let left = if toward > 0.0 { m.end() - at.0 } else { at.0 };
+        assert!(left > 110.0, "page {pages} is late: {left} points left");
+        history_wheel::<true>(&mut m, toward);
+        let (first, last) = m.window();
+        m.chat.fixture_update(|threads, _| {
+            if let Some((request, 0)) = asked {
+                let (ids, next) = if toward > 0.0 {
+                    (last + 1..=last + 50, last + 50)
+                } else {
+                    (first - 50..=first - 1, first - 50)
+                };
+                receive_history(threads, request, ids, Some(next));
+                (asked, pages) = (None, pages + 1);
+            } else if let Some((_, frames)) = &mut asked {
+                *frames -= 1;
+            } else if threads.reading() {
+                let page = if toward > 0.0 {
+                    newer_page(last)
+                } else {
+                    older(Some(first))
+                };
+                asked = Some((request(threads, &page), 2));
+            }
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+    }
+    assert!(asked.is_none(), "every page asked for has landed");
+    no_page_is_asked_for(&m, "a reader who stops asks for no page after it");
+}
+
+#[test]
+fn a_steady_wheel_carries_on_as_pages_arrive() {
+    for toward in [-1.0, 1.0] {
+        a_steady_wheel_carries_on(toward);
+    }
+}
+
 /// A frame puts the reader back by the list's index, and a newer page landing in that frame evicts
 /// the rows above it.
 #[test]
@@ -4041,7 +4096,7 @@ fn sweep_history_by_wheel<const ROUTED: bool>() {
                 } else {
                     first == SWEEP_LAST - 99
                 })
-                && (y - target).abs() <= 110.0;
+                && (y - target).abs() <= super::reading::AHEAD + 110.0;
             let mut refresh = 0;
             if refreshing {
                 m.chat.fixture_update(|threads, _| {
