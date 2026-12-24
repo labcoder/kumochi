@@ -2194,6 +2194,20 @@ const MAX_AREAS: usize = 24;
 /// weighs every pair); more are first snapped out to a coarser grid.
 const MAX_PAIRED: usize = 64;
 
+/// At most this many more pixels are drawn for a partial frame's areas to be
+/// one box: Direct2D clips to several through a layer, which costs more than
+/// drawing the whole of a window with little in it.
+const BOXED: i64 = 256 * 256;
+
+/// The box around `rects` where it adds at most [`BOXED`] pixels to them.
+fn boxed(rects: Vec<RECT>) -> Vec<RECT> {
+    let area = |r: &RECT| i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
+    match rects.iter().copied().reduce(|u, r| bounding(&u, &r)) {
+        Some(b) if area(&b) - rects.iter().map(area).sum::<i64>() <= BOXED => vec![b],
+        _ => rects,
+    }
+}
+
 /// `rects` merged where they overlap or touch (drawn apart, the overlap
 /// would be drawn twice), then the cheapest pairs merged until at most
 /// [`MAX_AREAS`] are left. Past [`MAX_PAIRED`] areas apart, their edges
@@ -2449,7 +2463,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
     });
     let redraw = chain.to_draw(changed.as_deref()).map(|rects| {
         let readers = readers.as_deref().unwrap_or(&[]);
-        with_backdrops(merged(rects), readers)
+        with_backdrops(boxed(merged(rects)), readers)
     });
     let areas = redraw.as_deref().map(|rects| dip_rects(rects, scale));
     let window = Some((root, size));
@@ -4328,6 +4342,24 @@ pub(crate) mod tests {
         // Never more than MAX_AREAS.
         let many: Vec<RECT> = (0..20).map(|i| r(i * 50, 0, 10, 10)).collect();
         assert!(merged(many).len() <= MAX_AREAS);
+    }
+
+    /// Areas close together are drawn as the box around them, up to the exact
+    /// pixels that may add; one more leaves them apart.
+    #[test]
+    fn areas_close_together_are_one_box() {
+        let apart = |right: i32| vec![ltrb(0, 0, 1, 1), ltrb(right, 0, right + 1, 1)];
+        let far = i32::try_from(BOXED).expect("a small limit") + 1;
+        assert_eq!(boxed(apart(far)), [ltrb(0, 0, far + 1, 1)]);
+        assert_eq!(boxed(apart(far + 1)), apart(far + 1));
+        let puffs = vec![
+            ltrb(100, 80, 132, 104),
+            ltrb(150, 60, 182, 84),
+            ltrb(200, 90, 232, 114),
+        ];
+        assert_eq!(boxed(puffs), [ltrb(100, 60, 232, 114)]);
+        assert_eq!(boxed(vec![ltrb(3, 4, 5, 6)]), [ltrb(3, 4, 5, 6)]);
+        assert_eq!(boxed(Vec::new()), []);
     }
 
     fn ltrb(left: i32, top: i32, right: i32, bottom: i32) -> RECT {

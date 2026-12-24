@@ -4925,7 +4925,7 @@ index 64f0e21..ad1b0b0 100644
  }
  
 diff --git a/src/render.rs b/src/render.rs
-index 81580bb..d3789a4 100644
+index 81580bb..b49eed0 100644
 --- a/src/render.rs
 +++ b/src/render.rs
 @@ -1,3 +1,4 @@
@@ -5167,7 +5167,28 @@ index 81580bb..d3789a4 100644
          }
          Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
              drop(swap);
-@@ -2356,11 +2428,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2122,6 +2194,20 @@ const MAX_AREAS: usize = 24;
+ /// weighs every pair); more are first snapped out to a coarser grid.
+ const MAX_PAIRED: usize = 64;
+ 
++/// At most this many more pixels are drawn for a partial frame's areas to be
++/// one box: Direct2D clips to several through a layer, which costs more than
++/// drawing the whole of a window with little in it.
++const BOXED: i64 = 256 * 256;
++
++/// The box around `rects` where it adds at most [`BOXED`] pixels to them.
++fn boxed(rects: Vec<RECT>) -> Vec<RECT> {
++    let area = |r: &RECT| i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
++    match rects.iter().copied().reduce(|u, r| bounding(&u, &r)) {
++        Some(b) if area(&b) - rects.iter().map(area).sum::<i64>() <= BOXED => vec![b],
++        _ => rects,
++    }
++}
++
+ /// `rects` merged where they overlap or touch (drawn apart, the overlap
+ /// would be drawn twice), then the cheapest pairs merged until at most
+ /// [`MAX_AREAS`] are left. Past [`MAX_PAIRED`] areas apart, their edges
+@@ -2356,11 +2442,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
          }
      };
      // What changed, in pixels (`None`: everything), as the main window's
@@ -5182,7 +5203,14 @@ index 81580bb..d3789a4 100644
          .map(|rects| merged(pixel_rects(&rects, scale, size)));
      if changed.as_ref().is_some_and(Vec::is_empty) && chain.shows_a_frame() {
          return false;
-@@ -2382,6 +2455,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2376,12 +2463,13 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+     });
+     let redraw = chain.to_draw(changed.as_deref()).map(|rects| {
+         let readers = readers.as_deref().unwrap_or(&[]);
+-        with_backdrops(merged(rects), readers)
++        with_backdrops(boxed(merged(rects)), readers)
+     });
+     let areas = redraw.as_deref().map(|rects| dip_rects(rects, scale));
      let window = Some((root, size));
      let fps = surface.fps();
      let started = fps.as_ref().map(|_| std::time::Instant::now());
@@ -5190,7 +5218,7 @@ index 81580bb..d3789a4 100644
      let drawn = draw_into(
          surface,
          &gfx,
-@@ -2421,16 +2495,22 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2421,16 +2509,22 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
              }
              drop(swap);
              crate::surface::items_placed(hwnd, placed, drawn.items, redraw.as_deref());
@@ -5215,7 +5243,7 @@ index 81580bb..d3789a4 100644
          }
          Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
              *swap = None;
-@@ -2705,10 +2785,12 @@ pub(crate) fn draw_into(
+@@ -2705,10 +2799,12 @@ pub(crate) fn draw_into(
      // Views record where the window's frame painted them (a window of the
      // app's own draws its root alone, whose views are its own).
      cx.records = !offscreen;
@@ -5229,7 +5257,7 @@ index 81580bb..d3789a4 100644
      }
      let (w, h) = match window {
          Some(root) => {
-@@ -2718,6 +2800,7 @@ pub(crate) fn draw_into(
+@@ -2718,6 +2814,7 @@ pub(crate) fn draw_into(
          None => surface.size(),
      };
      cx.window = Some(rect_f(0.0, 0.0, w, h));
@@ -5237,7 +5265,7 @@ index 81580bb..d3789a4 100644
      cx.split = composition.map(|composition| Split {
          composition,
          size: pixels,
-@@ -2854,7 +2937,7 @@ pub(crate) fn snapshot(
+@@ -2854,7 +2951,7 @@ pub(crate) fn snapshot(
  }
  
  #[cfg(test)]
@@ -5246,7 +5274,7 @@ index 81580bb..d3789a4 100644
      use nsh_core::{BoxShadow, Edges, Effects, NodeId, TransformKind};
  
      use super::*;
-@@ -2935,7 +3018,7 @@ mod tests {
+@@ -2935,7 +3032,7 @@ mod tests {
      }
  
      /// A target bitmap of `size` pixels and a way to read it back.
@@ -5255,7 +5283,7 @@ index 81580bb..d3789a4 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -2954,7 +3037,7 @@ mod tests {
+@@ -2954,7 +3051,7 @@ mod tests {
          unsafe { gfx.dc.CreateBitmap(size, None, 0, &props) }.unwrap()
      }
  
@@ -5264,7 +5292,7 @@ index 81580bb..d3789a4 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -3336,6 +3419,51 @@ mod tests {
+@@ -3336,6 +3433,51 @@ mod tests {
          assert_eq!(at.alpha, 1.0);
      }
  
@@ -5316,7 +5344,32 @@ index 81580bb..d3789a4 100644
      /// A uniform background fill draws a rounded rectangle and makes no
      /// geometry; corners that differ make one.
      #[test]
-@@ -5470,19 +5598,6 @@ mod tests {
+@@ -4202,6 +4344,24 @@ mod tests {
+         assert!(merged(many).len() <= MAX_AREAS);
+     }
+ 
++    /// Areas close together are drawn as the box around them, up to the exact
++    /// pixels that may add; one more leaves them apart.
++    #[test]
++    fn areas_close_together_are_one_box() {
++        let apart = |right: i32| vec![ltrb(0, 0, 1, 1), ltrb(right, 0, right + 1, 1)];
++        let far = i32::try_from(BOXED).expect("a small limit") + 1;
++        assert_eq!(boxed(apart(far)), [ltrb(0, 0, far + 1, 1)]);
++        assert_eq!(boxed(apart(far + 1)), apart(far + 1));
++        let puffs = vec![
++            ltrb(100, 80, 132, 104),
++            ltrb(150, 60, 182, 84),
++            ltrb(200, 90, 232, 114),
++        ];
++        assert_eq!(boxed(puffs), [ltrb(100, 60, 232, 114)]);
++        assert_eq!(boxed(vec![ltrb(3, 4, 5, 6)]), [ltrb(3, 4, 5, 6)]);
++        assert_eq!(boxed(Vec::new()), []);
++    }
++
+     fn ltrb(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+         RECT {
+             left,
+@@ -5470,19 +5630,6 @@ mod tests {
          (text, layout, measured)
      }
  
@@ -5336,7 +5389,7 @@ index 81580bb..d3789a4 100644
      #[test]
      fn translating_subtree_caches_and_skips_descendant_draws() {
          let Ok(gfx) = gfx::get() else {
-@@ -5575,12 +5690,11 @@ mod tests {
+@@ -5575,12 +5722,11 @@ mod tests {
      }
  
      #[test]
@@ -5351,7 +5404,7 @@ index 81580bb..d3789a4 100644
          let white = Color::rgba(255, 255, 255, 255);
  
          for scale in [1.0f32, 1.25, 1.5, 2.0] {
-@@ -5664,7 +5778,7 @@ mod tests {
+@@ -5664,7 +5810,7 @@ mod tests {
                  let got = read_opaque(&gfx, &cached_bmp, size);
                  let want = read_opaque(&gfx, &uncached_bmp, size);
  
@@ -5360,7 +5413,7 @@ index 81580bb..d3789a4 100644
                  let x0 = ((40.0 + 12.0) * scale).floor() as u32;
                  let x1 = ((40.0 + 12.0 + measured.width.0) * scale)
                      .ceil()
-@@ -5698,19 +5812,17 @@ mod tests {
+@@ -5698,19 +5844,17 @@ mod tests {
                      "scale {scale} tier_self_bg {tier_self_bg}: cached text differed from uncached"
                  );
                  assert!(ink > 0, "expected rendered text ink at scale {scale}");
@@ -5385,7 +5438,7 @@ index 81580bb..d3789a4 100644
          let Ok(gfx) = gfx::get() else {
              return;
          };
-@@ -5742,7 +5854,7 @@ mod tests {
+@@ -5742,7 +5886,7 @@ mod tests {
          );
          pane.state_mut().style.background_color = Color::TRANSPARENT;
  
@@ -5394,7 +5447,7 @@ index 81580bb..d3789a4 100644
          let tv = view(
              Some(&pane),
              8,
-@@ -5781,7 +5893,7 @@ mod tests {
+@@ -5781,7 +5925,7 @@ mod tests {
              None,
          )
          .unwrap();
@@ -5403,7 +5456,7 @@ index 81580bb..d3789a4 100644
          assert_eq!(motion_cache_bytes_for_test(), 0);
  
          let direct = opaque_target(&gfx, size);
-@@ -5790,24 +5902,26 @@ mod tests {
+@@ -5790,24 +5934,26 @@ mod tests {
          let want = read_opaque(&gfx, &direct, size);
          assert_eq!(got, want);
  
@@ -5445,7 +5498,7 @@ index 81580bb..d3789a4 100644
          clear_motion_caches();
      }
  
-@@ -6161,7 +6275,7 @@ mod tests {
+@@ -6161,7 +6307,7 @@ mod tests {
          cfg.editable = true;
          cfg.caret_hidden = false;
          crate::text_input::config(&surface, &field, &cfg);
