@@ -3,18 +3,21 @@
 
 use nsh_base::{RadioElement, radio, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View,
-    font_scale, px, text, view,
+    Accessible, AdaptiveColor, ComponentBuilder, Element, IntoElement, IntoReactive, ParentElement,
+    SharedString, Styled, View, computed, each, effect, element_ref, font_scale, px, signal, text,
+    untracked, view,
 };
 
 use kumochi_shell_core::button::motion;
-use nsh_core::PointerEvents;
+use kumochi_shell_core::strings::Text;
 use nsh_core::geometry::auto;
+use nsh_core::{PointerEvents, RevealOptions, ScrollAlignment};
 
 use super::control::{clear, focus_ring, hovered, pressed};
 use super::setting::large_text;
 use super::text::caption;
 use super::theme::{Size, length};
+use crate::words::catalog;
 
 /// The width a card asks for at larger text, taking the next line where it has less. At 100% it is
 /// never narrower than its label.
@@ -86,26 +89,50 @@ pub(crate) fn card(
 }
 
 /// A choice on a line of its own in a list: its ring, `label`, and `notes` under it, which are its
-/// description for screen readers.
+/// description for screen readers. The system takes the focus from a disabled control, so one that
+/// can no longer be made while it has the focus only dims until the focus leaves: a press on it does
+/// nothing, and its name says it's unavailable. While it has the focus it's scrolled to when its
+/// `place` in the list changes.
 pub(crate) fn row(
-    label: String,
-    notes: impl IntoIterator<Item = String>,
+    place: impl Fn() -> usize + 'static,
+    label: impl Fn() -> String + Clone + 'static,
+    notes: impl Fn() -> Vec<String> + 'static,
     checked: impl Fn() -> bool + Clone + 'static,
     disabled: impl Fn() -> bool + Clone + 'static,
     pick: impl Fn() + 'static,
 ) -> RadioElement {
     let ink = ink(disabled.clone());
-    let notes: Vec<_> = notes.into_iter().collect();
-    let said = notes.join(" ");
+    let notes = computed(notes);
     // Level with the label's first line, however tall larger text makes it.
     let level = || px((length(Size::LeadingBody, 20.0) * font_scale().max(1.0) - 18.0) / 2.0);
-    let row = chosen(checked.clone(), disabled, pick);
-    let row = if said.is_empty() {
-        row
-    } else {
-        row.accessibility_description(said)
+    let radio = element_ref();
+    let held = signal(false);
+    radio.on_focus_in(move || held.set(true));
+    radio.on_focus_out(move || held.set(false));
+    effect(move || {
+        place();
+        if held.get_untracked() {
+            radio.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+    });
+    let off = disabled.clone();
+    let pick = move || {
+        if !untracked(&off) {
+            pick();
+        }
     };
-    row.accessibility_label(Some(label.clone().into()))
+    let (name, off) = (label.clone(), disabled.clone());
+    let name = move || {
+        if held.get() && off() {
+            catalog().with_model(Text::LocalUnavailable, &name())
+        } else {
+            name()
+        }
+    };
+    chosen(checked.clone(), move || disabled() && !held.get(), pick)
+        .element_ref(&radio)
+        .accessibility_description(move || SharedString::from(notes.with(|notes| notes.join(" "))))
+        .accessibility_label(move || Some(name().into()))
         .flex_row()
         .gap(px(10.0))
         .py(px(8.0))
@@ -117,7 +144,11 @@ pub(crate) fn row(
                 .min_w(px(0.0))
                 .gap(px(2.0))
                 .child(label_text(label, ink))
-                .children(notes.into_iter().map(caption)),
+                .child(each(
+                    move || notes.get(),
+                    Clone::clone,
+                    |note, _| caption(note.get_untracked()),
+                )),
         )
 }
 
@@ -169,7 +200,10 @@ fn ring(checked: impl Fn() -> bool + Clone + 'static) -> View {
         )
 }
 
-fn label_text(label: String, ink: impl Fn() -> AdaptiveColor + 'static) -> impl IntoElement {
+fn label_text(
+    label: impl IntoReactive<SharedString>,
+    ink: impl Fn() -> AdaptiveColor + 'static,
+) -> impl IntoElement {
     text(label)
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))

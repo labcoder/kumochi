@@ -567,6 +567,7 @@ settings-local-check = Check again
 settings-local-remove = Remove
 settings-local-remote = Runs on Ollama’s servers, not on this computer.
 settings-local-text-only = Reads text only.
+settings-local-unavailable = { $model }, unavailable
 settings-local-more = Your server has more models than are listed here.
 settings-local-fits = Models that fit this computer’s memory
 settings-local-memory-unknown = { $app } couldn’t check this computer’s memory, so it suggests the lightest model.
