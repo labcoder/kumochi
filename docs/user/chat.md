@@ -76,6 +76,20 @@ Pictures in an answer are never downloaded: you see their description and addres
 pressing one opens that address in your browser, like a link. Line breaks show as they were
 written.
 
+When your message names a video on this computer, a card under it offers **Play video**. Give the
+file's full path and an `.mp4` name, such as `C:\Clips\bug.mp4` on Windows or
+`/Users/you/Movies/bug.mp4` on a Mac. It plays in the chat, with pause and a bar to move through
+it. Kumochi doesn't look at the file until you press Play, and Kumo gets only your words, never the
+video. A video never starts by itself, and only one plays at a time. It stops when you scroll it out
+of sight, send a message, open another chat or close the panel, and pauses when you hold to talk.
+On Windows the file counts as in use while its video is open, even paused, so you can't replace or
+delete it until the video stops.
+Kumochi doesn't play files on network drives, through links or shortcuts to other folders, or kept
+only online. Those, and a file that is missing or can't be played, leave the card with a line saying
+why. Some videos play on one computer and not another: HEVC, for example, doesn't play on every
+Windows PC. If the end of a file is missing, Windows says it can't play the file when it gets there,
+and a Mac stays on the last picture. Messages from before this version show no card.
+
 When Kumo uses a tool to answer, such as drawing or searching your chats, that work appears as a
 small line inside the reply, at the point where it happened. While a tool runs, the line says
 what Kumo is doing; afterwards it counts what happened, such as "2 tool calls · 1 ended in an
@@ -124,7 +138,8 @@ not the red of a refused send, because being offline isn't a mistake.
 ### Attach an image
 
 On Windows, the picture button beside the model's name attaches one image to your next typed
-message. It's off until the chat has a model that can take images, and hovering over it says why.
+message. A message carries one picture, so the button is off while yours includes your screen. It's
+also off until the chat has a model that can take images. Hovering over it says why.
 Choose a PNG, JPEG, GIF or WebP of up to 25 MB, 16 megapixels and 8,192 pixels a side. An animated
 image sends one still: its first frame, or for a PNG the still it shows where animation isn't
 supported. Picking an image that's only in OneDrive downloads it to this computer first. Chat stays
@@ -144,7 +159,7 @@ With Claude Code, Kumochi hands over the image once and Claude Code runs its own
 It may also keep a copy for a while
 ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)).
 
-**Kumo can see what you see** covers screenshots. You can attach an image with it off, and turning
+**Kumo can see what you see** is for holding to talk. You can attach an image with it off, and turning
 it off doesn't remove one you attached. It can still end a Claude Code reply that also carries
 details of a drawing on your screen; the chat then says that the image may already have reached the
 model.
@@ -172,3 +187,35 @@ its code, and **Show picture** returns it, drawing it again if need be. **Larger
 bigger; scroll sideways in it, or Tab to it and use the Left and Right keys. Pictures are drawn on
 this computer, and nothing in a diagram can load anything from the web. A diagram Kumochi can't draw
 safely stays code, and so do all diagrams on a Mac.
+
+### Include your screen
+
+On Windows, the screen button beside the model's name sends one screenshot with your next typed
+message. Press it, and a **Your screen** tag shows above your words; hover over the tag to see which
+model the screenshot goes to. Press the button again, or **×** on the tag, to take it off. The button
+itself takes no picture. Kumochi takes one when you send, of the display your pointer is on.
+
+It's for that message only: the next one goes without your screen unless you include it again.
+Everything visible on that display is in the screenshot, including passwords and notifications. Only
+Kumochi's own dock and panels, and what other apps keep out of screenshots, are left out
+([Voice](voice.md#showing-your-screen)).
+
+The screenshot goes to the model the chat shows, through the account or key it uses, and nowhere
+else. Kumochi never saves it to a file. It stays with the whole reply: if Kumo uses tools, the
+follow-up requests for that reply can send it again, and Claude Code keeps it in the session it runs
+for that reply ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). Later messages
+never carry it.
+
+**Kumo can see what you see** in **Settings → Privacy** is for holding to talk. With it off, you can
+still include your screen in a message you type; holds still send none, and the setting stays off.
+
+If the model or account changes before you send, your screen comes off the message and a line says so.
+Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
+It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If the
+screenshot can't be taken, a line says so, nothing is sent and your words are kept. If you press Esc
+before the message goes, nothing is sent, and your words and the tag stay. If you typed something else,
+attached an image or moved to another chat before the words came back, the tag comes off and a line
+says so. If another task is working, stop it first; the tag stays then too.
+
+The button is off, and hovering over it says why, while an image is attached, the model can't take
+screenshots, Chat is open as a window, Kumochi isn't ready yet, or your screen setting isn't saved.

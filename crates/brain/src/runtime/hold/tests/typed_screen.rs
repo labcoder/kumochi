@@ -41,7 +41,7 @@ impl Desk {
             crate::coordinator::Availability::Ready(ready),
         );
         brain.coordinator.handle(images).unwrap();
-        brain.holds.typed.on = true;
+        brain.holds.typed.on = Some(true);
         let (out, output) = mpsc::channel(64);
         let mut desk = Self {
             brain,
@@ -256,13 +256,24 @@ fn other() -> ModelChoice {
 
 const FRESH: (u64, u64) = (100, 200);
 
+/// Mutation: `TYPED_SCREEN` is off.
+#[tokio::test]
+async fn a_shipped_brain_reads_a_typed_screen_turns_thread() {
+    let scratch = Scratch::new("typed-screen-shipped");
+    let mut desk = Desk::new(&scratch);
+    desk.brain.holds.typed.on = None;
+    assert_eq!(desk.turn(desk.typed(1, "words", 3, FRESH)), None);
+    assert!(desk.brain.holds.typed_waiting());
+    desk.brain.close().await;
+}
+
 /// While typed screen is off, a screen turn is refused at once, with no read and no lease taken.
 /// Mutation: drop the switch's check.
 #[tokio::test]
 async fn a_typed_screen_turn_is_refused_at_once_while_dormant() {
     let scratch = Scratch::new("typed-screen-dormant");
     let mut desk = Desk::new(&scratch);
-    desk.brain.holds.typed.on = false;
+    desk.brain.holds.refuse_typed_screens();
     assert_eq!(
         desk.turn(desk.typed(1, "words", 3, FRESH)),
         Some(refused(1))

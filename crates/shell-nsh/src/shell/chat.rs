@@ -991,6 +991,12 @@ impl Chat {
         m.refresh();
     }
 
+    /// What a typed or spoken message that went does to the open conversation.
+    #[cfg(test)]
+    pub(crate) fn fixture_sent(&self, thread: ThreadId) {
+        self.0.borrow_mut().follow_sent(Some(thread));
+    }
+
     /// Replaces Browse's rows as a reply would, without marking the overview changed.
     #[cfg(test)]
     pub(crate) fn fixture_list(&self, rows: Vec<kumochi_protocol::message::ThreadRow>) {
@@ -1046,6 +1052,15 @@ impl Chat {
     #[cfg(test)]
     pub(crate) fn screen_checked_for_tests(&self) -> bool {
         self.0.borrow().compose.screen.is_some()
+    }
+
+    /// Ticks the screen check as `check`, or unticks it, whatever is offered.
+    #[cfg(test)]
+    pub(crate) fn check_screen_for_tests(
+        &self,
+        check: Option<kumochi_shell_core::presence::typing::ScreenCheck>,
+    ) {
+        self.0.borrow_mut().compose.screen = check;
     }
 
     #[cfg(test)]

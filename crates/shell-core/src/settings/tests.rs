@@ -866,6 +866,32 @@ fn reconnect_drops_old_fifo_and_preserves_errors() {
     );
 }
 
+/// Only an edit of the field that the brain saved counts. Mutations: count a refused save; count an
+/// inline rename.
+#[test]
+fn a_field_counts_only_its_own_saved_edits() {
+    let mut settings = connected();
+    let saves = |settings: &Settings| settings.field(Field::Assistant).saves;
+    let cloud = || AssistantName::new("Cloud").expect("valid");
+
+    settings.change(Field::Assistant, "Cloud");
+    assert!(settings.save(Field::Assistant, |_| true));
+    settings.error(ErrorKey::SettingsRefused.into());
+    settings.set_view(view("Cloud", Some("Oscar")), Update::Answer);
+    assert_eq!(saves(&settings), 0, "refused, though the text was kept");
+
+    settings.change(Field::Assistant, "  Kumo  ");
+    assert!(settings.save(Field::Assistant, |_| true));
+    assert_eq!(saves(&settings), 0, "not answered yet");
+    settings.set_view(view("Kumo", Some("Oscar")), Update::Answer);
+    assert_eq!(saves(&settings), 1, "saved");
+
+    assert!(settings.send_assistant(cloud(), |_| true));
+    settings.set_view(view("Cloud", Some("Oscar")), Update::Answer);
+    settings.set_view(view("Kumo", Some("Oscar")), Update::Unsolicited);
+    assert_eq!(saves(&settings), 1, "renamed elsewhere");
+}
+
 #[test]
 fn successful_retry_clears_only_its_brain_error() {
     let mut settings = connected();

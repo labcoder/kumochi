@@ -55,7 +55,8 @@ In NativeShell on Windows and on a Mac, open Settings → Shortcut (Welcome has 
 **Press to set**, and press two to four keys that don't type anything: left or right Ctrl, Shift
 and Win (Control, Shift and Command on a Mac), left Alt (Option), and at most one function key,
 pressed last. If a combination isn't supported, the section says so. **Try it here** lets you
-practice; it doesn't open chat, record audio or take a screenshot.
+practice; it doesn't open chat, record audio or take a screenshot. A check marks what the press
+you just made does: **Hold to talk** or **Double-tap to type**.
 
 Once you choose **Save shortcut**, it works in every app right away, both to hold and to double tap,
 and the default does nothing. Kumochi's hints show the new keys. **Restore default** switches back.

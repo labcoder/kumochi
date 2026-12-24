@@ -73,7 +73,7 @@ enum NoScreen {
     ExcludedLate,
     /// A hold not under the offer last sent, or under one that no longer holds.
     Unoffered,
-    /// Typed screen turns aren't admitted yet.
+    /// Typed screen turns are switched off.
     Dormant,
     /// A typed turn with no words.
     Blank,
@@ -403,6 +403,12 @@ impl Holds {
     #[cfg(test)]
     pub(super) fn refuse_images(&mut self) {
         self.uploads.lock().on = Some(false);
+    }
+
+    /// Makes this brain refuse typed screen turns, as it does with `TYPED_SCREEN` off.
+    #[cfg(test)]
+    pub(super) fn refuse_typed_screens(&mut self) {
+        self.typed.on = Some(false);
     }
 
     /// Whether a typed screen or attached turn waits for its read, so later turns wait behind it.

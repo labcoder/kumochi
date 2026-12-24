@@ -127,6 +127,11 @@ async fn the_screen_gate_is_sent_at_connect_and_after_a_change_that_moves_it() {
             "the gate didn't close as Off was taken, before its save"
         );
         assert_eq!(gate_or_settings(&mut shell).await, "Settings answer=true");
+        assert_eq!(
+            gate_or_settings(&mut shell).await,
+            "TypedOff(NotReady)",
+            "typed messages hear the model's reason only once Off is saved"
+        );
         shell.send(&op(SettingsOp::SetScreenHolds(true))).await;
         assert_eq!(gate_or_settings(&mut shell).await, "Settings answer=true");
         shell.send(&op(SettingsOp::SetShowScreen(true))).await;

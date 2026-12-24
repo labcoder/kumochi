@@ -670,10 +670,10 @@ pub const LOCAL_CHAT: bool = false;
 /// (docs/development/engines.md, "Before each run"). `docs/user/tuning.md` names it too.
 pub const OLDEST_OLLAMA: &str = "0.18.0";
 
-/// Whether a typed send may ask for the screen. Off: the shell offers no screen check and the
-/// brain admits no typed screen turn; both sides flip together when it ships (OSC-1105 E/F).
-// shortcut: dormant until the owner accepts typed screen (OSC-1105).
-pub const TYPED_SCREEN: bool = false;
+/// Whether a typed send may ask for the screen, where the system can capture one. Off, the shell
+/// offers no screen button and the brain refuses every typed screen turn in order; both sides flip
+/// together (OSC-1105).
+pub const TYPED_SCREEN: bool = true;
 
 /// Whether a typed send may carry an image the user attached. The shell offers one only where it
 /// can also cap the sealing worker's memory, Windows today. Off, it offers no picture button and
@@ -688,8 +688,7 @@ pub const DIAGRAM_PICTURES: bool = true;
 
 /// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
 /// drawn and no file is opened (OSC-961).
-// shortcut: dormant until the desk checks on Windows and the Mac pass (OSC-961).
-pub const CHAT_VIDEO: bool = false;
+pub const CHAT_VIDEO: bool = true;
 
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.

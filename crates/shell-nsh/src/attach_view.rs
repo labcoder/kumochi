@@ -189,6 +189,7 @@ pub(crate) fn image_row(attaching: &Attaching) -> View {
     keep_focus(blocked_part, blocked, move || field.focus());
     let (holds, refuses) = (attaching.clone(), attaching.clone());
     let height = attaching.height;
+    let (screen, screen_gone) = screen_view::screen_row(attaching);
     view()
         .on_layout(move |bounds: &Bounds<Points>| height.set(bounds.size.height))
         .flex_shrink_0()
@@ -208,7 +209,8 @@ pub(crate) fn image_row(attaching: &Attaching) -> View {
         .child(when(blocked, move || {
             blocked_line(&refuses, chip).element_ref(&blocked_part)
         }))
-        .children(screen_view::screen_row(attaching))
+        .child(screen)
+        .child(screen_gone)
 }
 
 fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> View {

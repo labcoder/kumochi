@@ -53,6 +53,8 @@ pub(crate) enum Placement {
     Wrapping,
     /// Beside a narrower label, sharing the room left with it.
     Compact,
+    /// Wrapping, and as wide as the room left for it on either line.
+    Filling,
 }
 
 /// Whether text is larger than its usual size, where layouts wrap and stack.
@@ -205,6 +207,10 @@ pub(crate) fn row_with_placement<C: IntoElement>(
                 .items_center()
                 .gap(px(8.0))
                 .max_w(relative(1.0))
+                .style_when(
+                    move || matches!(placement, Placement::Filling),
+                    |style| style.flex_1().basis(px(280.0)),
+                )
                 .child(control(described)),
         )
 }
