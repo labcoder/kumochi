@@ -676,7 +676,9 @@ downloading. The view passes the offered intent to `Save::Voice`; install and re
 Cancel remains one **global** setup action; when several parts can offer it, the first row
 gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
 it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
-Neither waits on the shell thread, and the row never infers completion from a request answer.
+Neither waits on the shell thread, and the row never infers completion from a request answer. Until
+that answer comes, the pressed model's line says what it's doing, such as "Removing…"; a Cancel shows
+on every model with a setup to cancel.
 
 A lost brain link clears the live state and sends no settings command. With the link up, a
 host-reported loss of Internet suppresses install and retry but not inspecting progress,

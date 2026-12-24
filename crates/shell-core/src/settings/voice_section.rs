@@ -115,7 +115,8 @@ pub struct VoiceModel<'a> {
     /// The brain's current state, including checked byte progress while downloading.
     pub state: Option<PartState>,
     pub status: Text,
-    /// The status as a one-line row says it: Paper's plain Installed for a ready model.
+    /// The status as a one-line row says it: what was asked and isn't answered yet, or Paper's plain
+    /// Installed for a ready model.
     pub line_status: Text,
     /// Read a fresh section at dispatch, then submit with `Save::Voice`.
     pub setup: Option<VoiceIntent>,
@@ -186,9 +187,10 @@ impl Settings {
             .map(|_| self.voice_languages(host));
         let mut graphics_card = self
             .voice_part_state(SpokenRepliesGpu)
-            .filter(|_| {
+            .filter(|state| {
                 host.models.spoken_replies
-                    && (self.card_voice_can_speak()
+                    && (*state == PartState::Unavailable
+                        || self.card_voice_can_speak()
                         || self.voice_setup_intent(SpokenRepliesGpu).is_some()
                         || self.voice_remove_intent(SpokenRepliesGpu).is_some())
             })
@@ -311,10 +313,12 @@ impl Settings {
             installed_bytes,
             state: self.voice_part_state(part),
             status: self.voice_status(part),
-            line_status: match self.voice_part_state(part) {
-                Some(PartState::Ready) => Text::VoiceInstalled,
-                _ => self.voice_status(part),
-            },
+            line_status: self.voice_request(part).unwrap_or_else(|| {
+                match self.voice_part_state(part) {
+                    Some(PartState::Ready) => Text::VoiceInstalled,
+                    _ => self.voice_status(part),
+                }
+            }),
             setup: setup.filter(|_| !pending && !offline),
             remove: (!pending).then(|| self.voice_remove_intent(part)).flatten(),
             pending,
