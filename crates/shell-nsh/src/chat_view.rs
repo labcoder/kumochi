@@ -31,7 +31,7 @@ use super::shell::chat::{
     issues::{IssueQuestion, IssueRow},
 };
 use super::typing_view::{self, Room};
-use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
+use crate::ui::button::{Kind, compact, compact_height, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::focus::keep_focus;
 use crate::ui::question::question;
@@ -74,7 +74,9 @@ const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
 const LIST_TOP: f32 = 20.0;
 const LIST_BOTTOM: f32 = 8.0;
 /// The height Latest's slot takes under the list.
-pub(crate) const LATEST_SLOT: f32 = FLOATING_HEIGHT + LIST_BOTTOM;
+pub(crate) fn latest_slot() -> Points {
+    compact_height() + px(LIST_BOTTOM)
+}
 const LIST_SIDE: f32 = 20.0;
 const QUARTER_HOUR_MS: i64 = 900_000;
 
@@ -1218,7 +1220,7 @@ fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl I
         .style_with(move |s| {
             let over = over();
             let under = if over > px(0.0) { 0.0 } else { under };
-            s.h(over.max(px(FLOATING_HEIGHT))).mt(-over).mb(px(under))
+            s.h(over.max(compact_height())).mt(-over).mb(px(under))
         })
         .justify_center()
         .pointer_events(nsh_core::PointerEvents::BoxNone)

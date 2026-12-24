@@ -3595,7 +3595,7 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(340.0), px(500.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(340.0), px(528.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
@@ -4036,7 +4036,7 @@ fn recovery_panel_cases(
                 frame_of(&items, *footer),
             );
         }
-        if sharing && scale > 1.0 {
+        if scale > 2.0 {
             assert!(button_height >= px(38.0), "the enlarged label fits");
         } else {
             assert_eq!(

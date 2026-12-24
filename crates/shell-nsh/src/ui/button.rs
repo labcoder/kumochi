@@ -123,10 +123,17 @@ pub(crate) fn cut_to_fit(
         )
 }
 
-/// The height of a row of compact buttons that keep one line: their label's, at larger text.
+/// A compact button's height, for a row or a slot that holds one.
 pub(crate) fn compact_height() -> Points {
+    height(Size::Compact.metrics())
+}
+
+/// The height of a button of `metrics` that keeps one line: its label's, at larger text, in whole
+/// points as the layout rounds it.
+fn height(metrics: Metrics) -> Points {
     // Segoe UI's line, the taller of the two systems' fonts.
-    px(COMPACT_ICON.max(1.33 * tokens::LABEL_SIZE * font_scale()))
+    let line = 1.33 * tokens::LABEL_SIZE * font_scale();
+    px(metrics.height.max(line.ceil()))
 }
 
 /// Lets a button of `size` grow around its label at larger text, and wrap the label where the
@@ -217,7 +224,7 @@ pub(crate) fn compact_link(
     frame(Kind::Link, Size::Compact.metrics(), || false).child(button_label(label, Kind::Link, off))
 }
 
-/// The width of a [`compact_icon`] button.
+/// The side of a [`compact_icon`] button, the same at every text size.
 pub(crate) const COMPACT_ICON: f32 = Size::Compact.metrics().height;
 
 /// A compact button showing only `icon`, the lines of SVG path data in a 20 by 20 box: this build of
@@ -230,7 +237,7 @@ pub(crate) fn compact_icon(
 ) -> ButtonElement {
     let off = disabled.clone();
     frame(kind, Size::Compact.metrics(), disabled)
-        .w(px(COMPACT_ICON))
+        .size(px(COMPACT_ICON))
         .px(px(0.0))
         .accessibility_label(name.clone())
         .tooltip(tooltip(name))
@@ -256,14 +263,14 @@ pub(crate) fn compact_icon(
 /// How far a compact link's words sit inside its press area, for one lined up with text.
 pub(crate) const COMPACT_LINK_INSET: f32 = Kind::Link.padding_x(Size::Compact.metrics());
 
-/// A [`floating`] button's height, for a slot that holds one.
-pub(crate) const FLOATING_HEIGHT: f32 = Size::Compact.metrics().height;
-
 /// A compact pill set apart from the content, like Latest.
 pub(crate) fn floating(label: impl IntoReactive<SharedString>, kind: Kind) -> ButtonElement {
-    let metrics = Size::Compact.metrics();
-    let radius = metrics.height / 2.0;
-    sized(label, kind, Metrics { radius, ..metrics }, || false)
+    let round = Metrics {
+        // Past half of any height, which the platforms draw as a pill.
+        radius: 9999.0,
+        ..Size::Compact.metrics()
+    };
+    sized(label, kind, round, || false)
 }
 
 /// A button of `kind` and `metrics` reading `label`.
@@ -286,7 +293,7 @@ fn frame(
     button()
         .disabled(disabled)
         .group()
-        .h(px(metrics.height))
+        .h(move || height(metrics))
         .px(px(kind.padding_x(metrics)))
         .rounded(px(metrics.radius))
         .items_center()

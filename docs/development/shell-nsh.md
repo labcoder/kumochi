@@ -1999,7 +1999,7 @@ work area.
 Settings holds text up to 225% at every width of the dock and the window. Above 100%, the
 section list's scroll is as wide as its longest name, so a name never breaks inside a word; a
 row's control goes under its label once the label would get less than 160 points
-(`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
+(`ui::setting`); a button's label wraps where the button would be wider
 than its place (`ui::button::growing`); the pictured choices take another line; and the model
 picker's rows grow, its two lists each scrolling. At 100% only two of these rules can show: a
 pictured choice is never narrower than its label, so the choices take another line in the
@@ -2007,6 +2007,11 @@ narrowest panel, and the picker keeps inside the window, as it does at every siz
 `panel/large_text_tests.rs` mounts every section and the open picker at each size, 100% included,
 and both of Privacy's questions at 125, 175 and 225%, and fails on text or a control that is
 shortened, overlaps, or is cut by anything around it.
+
+Every button in words grows with its text, in one place (`height` in `ui/button.rs`): it is never
+shorter than its label's line, so a compact button is 28 points tall up to 150% text and 42 at 225%. What keeps room for one, such as Latest's slot, Copy's
+row and the place for Dismiss one…, reads `compact_height` and grows with it. An icon button stays
+28 points square.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
 its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
@@ -2598,8 +2603,8 @@ sequenceDiagram
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
-growing to six, then scrolling inside), then a row 28 points tall, or its labels' line at larger
-text (`button::compact_height`, which its buttons share), that ends in the talk keys while the
+growing to six, then scrolling inside), then a row as tall as a compact button
+(`button::compact_height`), that ends in the talk keys while the
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
