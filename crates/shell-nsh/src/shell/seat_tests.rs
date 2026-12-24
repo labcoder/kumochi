@@ -376,6 +376,12 @@ fn a_pull_off_his_seat_gives_it_back_or_ends_it_before_the_pull_is_told() {
     let settling = Own::Place(sheet().frame(body(560.0)));
     assert_eq!(rig.pose(body(560.0), Some(seat.revision)), [settling]);
 
+    let (mut rig, _, _) = lifted();
+    let told = rig.ask(Ask::Step(7, PullInput::Clicked));
+    let [Told::Seat(Some(_)), Told::Pull(PullInput::Clicked)] = told[..] else {
+        panic!("a click leaves him seated: {told:?}");
+    };
+
     let (mut rig, watch, _) = lifted();
     assert_eq!(rig.changed(watch, Some(Reading::Covered)), []);
     assert_eq!(rig.ask(Ask::Step(7, PullInput::Escaped)), [escaped]);

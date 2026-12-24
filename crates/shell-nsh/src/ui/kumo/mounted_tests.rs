@@ -169,6 +169,7 @@ impl Component for Peek {
         }
         let copy = signal(PEEK_COPY.take().unwrap_or_else(|| PeekCopy {
             first: "Test failure".into(),
+            reply: None,
             state_end: None,
             hint: None,
             second: "Retry".into(),
