@@ -201,9 +201,10 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   screen, has drawn a frame, and has made a move to where he is that the system took. Then, in one
   commit, the peek leaves his body out and this window shows it. The trail there fades as he goes,
   and then the peek's empty picture rests where he does at home and changes with nothing he does, so
-  carrying him doesn't draw the dock again. That trail is gone for good once he has been 24 points
-  away. He swings past his place on the way home, so it comes back only once he will stay within 2
-  points of it (`Off::trail`). He lands on the pixels the peek draws him at and goes back the same way: one commit gives him to the peek and empties the window,
+  carrying him doesn't draw the dock again. Once he has been 24 points away the trail stays hidden,
+  because he swings past his place on the way home. It fades back in as he comes to rest, when he
+  can no longer swing more than 2 points from it (`Off::trail`). He lands on the pixels the peek
+  draws him at and goes back the same way: one commit gives him to the peek and empties the window,
   which closes two frames later. If it can't open, the peek draws him throughout, cut off at the
   dock's edge, and only the next pull asks again. The mount lasts while he is away, so his
   window outlives a peek that closes, and he then flies into the bar. The label for the window under
