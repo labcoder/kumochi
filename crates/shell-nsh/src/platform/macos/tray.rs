@@ -254,6 +254,10 @@ impl crate::platform::Dock for super::Mac {
         super::handle::grip(grip)
     }
 
+    fn after_frame(serve: fn()) {
+        super::handle::after_frame(serve);
+    }
+
     fn tell(event: NativeEvent) {
         super::binding::tell(event);
     }
