@@ -639,8 +639,9 @@ Settings is drawn as Paper lays it out, from five more:
   ref. A switch or dropdown the notes are about points `accessibility_described_by` at it, so
   screen readers read the notes after the control's name. `ui::setting::wrapping_row` is the
   same row for a wide control in a narrow host: when the label column would fall below 160
-  points, as General's 280-point help box does at the panel's width, the control takes its own
-  line under the label instead of fragmenting its title and notes. The Voice preview and idle
+  points, the control takes its own line under the label instead of fragmenting its title and
+  notes. General's help box is `Placement::Filling`: it wraps the same way from 280 points, and is
+  as wide as the room left for it on either line. The Voice preview and idle
   rows use that same rule only above 100% text. The microphone keeps a more compact label
   column at 100% so the system default still fits beside it at the narrowest width.
   A row that saves makes its notes with `ui::setting::saving_notes`, so no row moves whatever a
@@ -761,7 +762,10 @@ its own switch lives.
 
 Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
-notes. The name and help fields say Unsaved or Saved under their label at rest. A voice model's row is one line, what it does, its
+notes. The name and help fields say Unsaved or Saved under their label at rest. Once an edit made
+there is saved, a check and the text's own color mark that Saved, in the same line, until the next
+edit or until General is left (`general::saved_line`). It follows the brain's yes to that edit
+(`FieldState::saves`), so a refused save never gets it, whatever text comes back. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -1968,12 +1972,12 @@ section list's scroll is as wide as its longest name, so a name never breaks ins
 row's control goes under its label once the label would get less than 160 points
 (`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
 than its place (`ui::button::growing`); the pictured choices take another line; and the model
-picker's rows grow, its two lists each scrolling. At 100% none of this changes a layout: there a
-pictured choice is never narrower than its label, so the choices take another line only in the
-narrowest panel, and the picker keeps inside the window at every size.
-`panel/large_text_tests.rs` mounts every section, the open picker and
-both of Privacy's questions at each size, 100% included, and fails on text or a control that is shortened,
-overlaps, or is cut by anything around it.
+picker's rows grow, its two lists each scrolling. At 100% only two of these rules can show: a
+pictured choice is never narrower than its label, so the choices take another line in the
+narrowest panel, and the picker keeps inside the window, as it does at every size.
+`panel/large_text_tests.rs` mounts every section and the open picker at each size, 100% included,
+and both of Privacy's questions at 125, 175 and 225%, and fails on text or a control that is
+shortened, overlaps, or is cut by anything around it.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
 its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
@@ -2620,7 +2624,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
 `screen_view.rs` draws the pump's `ScreenShown` ("A typed send's screen" below) with the image's button and
 pill: the screen button right of the picture button, and in the same row above the words the chip while
 the next message includes the screen, or that it was removed. Nothing shows while the pump offers no
-screen, which is always so while `TYPED_SCREEN` is off.
+screen: where the system can't capture one, as on macOS today (`CAPTURES_DISPLAYS`, or the brain's
+answer), or with `TYPED_SCREEN` off.
 
 - **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
   included, even if nothing could be offered now. It takes no picture, and gives the field the focus.
@@ -3329,7 +3334,10 @@ but unlisted GitHub account gets one repository listing request while a Settings
 GitHub row: Welcome starts none, and the last Settings host leaving drops an unsent intent even
 while Welcome stays visible. Loading a different Settings section doesn't list repositories.
 Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
-except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control.
+except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control. While Claude
+Code can't be used, the row says why under its status (`Line::Claude`, in
+`Strings::claude_status`'s words); being only signed out is no reason of its own, and a request
+that couldn't be sent has its notice instead.
 
 A Connections visit is also a revocable identity. Leaving the section, replacing its visit or
 retiring its host invalidates native work for that visit, even while another host keeps the model
@@ -3829,7 +3837,9 @@ offer. A message carries at most one picture, so no screen is offered beside an 
 being chosen; nor is it while Chat is open as a window, which no capture covers yet.
 
 A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
-same model included. One line says so, whatever the cause. It stays with its conversation until that
+same model included. One line says so, whatever the cause; its text stays mounted, so a screen reader
+hears it change, once a conversation (`said_once`). Windows says nothing for a box that mounts with the
+line already up. It stays with its conversation until that
 box ticks, unticks or sends, so a check dropped while Settings shows is still told on return. A committed clear of Kumo's chat drops it the same way while
 that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
 its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
@@ -3842,12 +3852,15 @@ pair, while it registers or Kumo's speech drains, comes back refused if a settle
 meanwhile. A covered send keeps its custody permit, so its slot takes no other press until it
 goes; then custody clears the field it was pressed at, and a refusal brings its words back with
 one notice. Esc takes it back with nothing written, gives the lease and the permit back and leaves
-the words and the check in the box. The lease is
+the words and the check in the box. Esc after the write, which the brain answers by refusing the turn,
+ends the same way: nothing is said, and the check comes back with the words once the field answers for
+them untouched (`Model::stopped_settle`). Words that wait behind Restore, in a conversation the box
+has left, or beside an image attached or being chosen since (`Compose::imaged`) come back without it,
+and its line says so there. A ticked press that would stop a working task is refused before any cover,
+so its check stays too. The lease is
 requested as `Admission::Typed`, whose watch starts with no held talk keys. That is safe: the
 Windows watch counts only key-downs in a foreign foreground, and `held` only suppresses repeats of
 talk keys, so an empty `held` can only end the watch sooner, and typing into the box never counts.
-Dormant: nothing is offered until typed screen is on (`TYPED_SCREEN`, OSC-1105), and no view draws
-the button yet.
 
 ## The dock's keys
 
@@ -4036,8 +4049,9 @@ applies each call's steps at once.
   `voice::reply::Writing` keeps the pace and only a place in the reply's text: 35 letters a
   second, eased faster when the reply is ahead, so the last word comes within about 10 seconds of
   the reply's end. Words show whole; a run of more than 16 letters without a space shows as it's
-  written. It asks for a wake every 50 ms while letters wait and for none after. It lets go of old
-  text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
+  written. It asks for a wake every 50 ms while letters wait and for none after. A run of blank
+  lines is read as one, there and in the announcement, since the Markdown reader takes far longer
+  over a run than its length. It lets go of old text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
   break or a space, where the lines can wrap anew once and the marks around the cut can show.
   `ui/written.rs` is one wrapped text that eases up a line as each fills; with reduced motion
   nothing eases and a line shows once it's whole. What the reply came to is its `Outcome`, which
@@ -4436,9 +4450,9 @@ that test red.
 
 ## Videos
 
-A message the person wrote that names a local MP4 can show a card that plays it. It is off:
-`CHAT_VIDEO` in `crates/protocol/src/constants.rs` stays false until the desk checks on Windows and
-the Mac pass, and until then no message is read for a path and no file is opened (OSC-961).
+A message the person wrote that names a local MP4 shows a card that plays it. `CHAT_VIDEO` in
+`crates/protocol/src/constants.rs` turns it on. With it false, no message is read for a path and no
+file is opened (OSC-961).
 
 The backends play one local MP4 inside this process, from a file the shell already opened:
 `video_file(VideoFile)`. A string source, path or URL, is still refused, because the root's
@@ -4455,6 +4469,9 @@ flowchart LR
 - **One file.** The player gets the open handle and no path, so there is no file or folder to grant.
   On the Mac that is `/dev/fd/N`: opening it gives another descriptor of the same open file. The
   asset keeps the number taken for as long as it lives, so the number can't become another file's.
+  The number means this file only inside Kumochi's own process, so it rests on AVFoundation opening
+  it there, as macOS 26.5.1 does. `cargo test -p nsh-platform-macos --test video_file` plays a clip
+  through the system's player, which has nothing to play if another process opens the number.
   `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it is the
   local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go of the
   file too, though its last frame may still show for a removal animation; on the Mac the asset holds
@@ -4531,6 +4548,13 @@ flowchart LR
   keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
   are ours on both systems: the backends' own bars can't be reached by keyboard on Windows and tell
   the shell of no pause.
+- **They stay in view.** A press on Play makes the card taller, and again if the picture's own shape is
+  taller than the 16:9 it opens with, or adds a line saying why nothing plays. The list scrolls just
+  far enough to show what is under the picture, as it does for a diagram's pressed button
+  (`List::pressed`, `List::keep_in_view`). The picture's shape comes later, so the same press stands
+  for it only while nothing has moved the list since (`List::pressed_still`). Where the end of the
+  video takes the seek bar away, the focus in it goes to Play, unless another control took it first
+  (`ui::focus::hand_on_focus`).
 
 ### The risk
 

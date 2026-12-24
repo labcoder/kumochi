@@ -327,15 +327,16 @@ impl Slot {
         current
     }
 
+    /// Whether the write in flight carries the unsent item into a field.
+    pub(super) fn carrying(&self) -> bool {
+        (self.out.as_ref()).is_some_and(|out| out.purpose == Purpose::Carry)
+    }
+
     /// The unsent item, once no write is still carrying it into a field.
     pub(super) fn held(&self) -> Option<Why> {
-        let carrying = self
-            .out
-            .as_ref()
-            .is_some_and(|out| out.purpose == Purpose::Carry);
         self.unsent
             .as_ref()
-            .filter(|_| !carrying)
+            .filter(|_| !self.carrying())
             .map(|item| item.why)
     }
 

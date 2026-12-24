@@ -209,6 +209,8 @@ struct Ollama {
     entries: [Mutex<String>; 2],
     /// The next turn is answered with a call, and what `/api/tags` says from then on.
     calls: Mutex<Option<String>>,
+    /// Every turn that offers the drawing tool is answered with a call that draws nothing.
+    insists: Mutex<bool>,
     /// The size `/api/ps` gives the model once it's loaded.
     loaded: Mutex<u32>,
     /// Takes the next load's connection, which then goes unanswered.
@@ -224,6 +226,7 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
     let server = Arc::new(Ollama {
         entries: entries.map(|entry| Mutex::new(entry.to_owned())),
         calls: Mutex::default(),
+        insists: Mutex::default(),
         loaded: Mutex::new(loaded),
         loading: Mutex::default(),
         asked: Mutex::default(),
@@ -263,6 +266,9 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
             } else if let Some(after) = kept.calls.lock().expect("kept").take() {
                 *kept.entries[1].lock().expect("kept") = after;
                 ("text/event-stream", CALL.to_owned())
+            } else if *kept.insists.lock().expect("kept") && request.contains(r#""tools":"#) {
+                let id = format!("call_{}", kept.asked.lock().expect("kept").len());
+                ("text/event-stream", CALL.replace("call_synthetic_0", &id))
             } else {
                 ("text/event-stream", TEXT.to_owned())
             };
@@ -700,6 +706,36 @@ async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
             assert!(post.contains(r#""model":"m:local""#), "{post}");
         }
     }
+}
+
+/// A model that only sends drawings that are refused gets three retries, then no tool, so it answers
+/// in words. Its next answer may draw again.
+#[tokio::test]
+async fn a_model_whose_drawings_are_refused_answers_in_words_after_three_retries() {
+    let scratch = Scratch::new("local-turn-refused-draws");
+    let (mut brain, server) = on_ollama(&scratch, 32_768).await;
+    brain.fixture = None;
+    *server.insists.lock().expect("kept") = true;
+    for (turn, sent) in [(1, 5), (2, 10)] {
+        answered(&mut brain, &scratch, turn, "draw").await;
+        let turns = turns(&server);
+        let offers: Vec<_> = turns
+            .iter()
+            .map(|turn| {
+                (
+                    turn.contains(r#""tools":"#),
+                    turn.contains("You can't draw any more in this answer"),
+                )
+            })
+            .collect();
+        assert_eq!(offers.len(), sent);
+        let [tries @ .., last] = &offers[sent - 5..] else {
+            unreachable!()
+        };
+        assert_eq!(tries, [(true, false); 4]);
+        assert_eq!(*last, (false, true));
+    }
+    brain.close().await;
 }
 
 /// A turn waiting to hear its server's context size has one question out, which ends with the turn or
