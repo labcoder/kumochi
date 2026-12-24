@@ -575,8 +575,12 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   can prove the user-turn request never went out, and so does a host, or a model server on this
   computer, that couldn't be reached before a write; a `Whole` HTTP refusal of its first upload
   ([responses.md](responses.md), "What a refusal proves"), whatever its status, proves it
-  wasn't accepted. `history_failure::delivery` works this out apart from the cause, and a failure
-  with no cause to save, such as an unreachable host, is still saved as the generic one. History
+  wasn't accepted. `history_failure::delivery` works this out apart from the cause. A provider that
+  couldn't be reached is saved by name with `NotSent` (`ChatGptUnreachable`, `AnthropicUnreachable`),
+  for the run's first round only, since a later round's provider had the turn. A turn whose bearer
+  never came before that grant is `NotSent` too: under `ChatGptUnreachable` when the account's reason
+  is that ChatGPT couldn't be reached, and as `Refused` when it has no cause of its own. A dropped
+  connection may have carried the turn, so it's still saved as the generic failure. History
   asks less of a 4xx: one that names a cause and answered the whole upload is saved as not
   accepted even when its body was cut or unreadable, because its status says the message needs a
   fix first. An early
@@ -586,7 +590,8 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A generic
   `Engine` refusal (`fail_with`) before any grant that could carry this user turn, such as nothing
   connected, a model the route doesn't offer or a screen it can't take, is saved as `Refused`
-  with `NotSent` (OSC-1872). When the model on this computer is what's wrong, it's saved under that
+  with `NotSent` (OSC-1872). One refused because the provider couldn't be reached is saved under
+  that provider's cause. When the model on this computer is what's wrong, it's saved under that
   cause instead (`history_failure::refused`): its server isn't answering, the model is gone, runs on
   Ollama's servers or isn't the one the conversation started with, Ollama is too old, or the message
   is too long. The chat says it under the message, so it lasts past the live run state. That proves only that the current turn wasn't sent: an inline rewrite

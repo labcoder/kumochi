@@ -610,7 +610,16 @@ fn a_send_takes_its_runs_connection_only_while_the_run_is_current() {
 /// for a sign-in.
 #[test]
 fn an_access_failure_keeps_the_accounts_own_reason() {
-    for key in [ErrorKey::AccountOffline, ErrorKey::CredentialsUnavailable] {
+    for (key, cause) in [
+        (
+            ErrorKey::AccountOffline,
+            HistoryFailureCause::ChatGptUnreachable,
+        ),
+        (
+            ErrorKey::CredentialsUnavailable,
+            HistoryFailureCause::Refused,
+        ),
+    ] {
         let mut core = typed(Some(ready(7, &["m"])));
         core.handle(Input::TurnStored { run: R }).expect("current");
         assert!(started(
@@ -622,10 +631,7 @@ fn an_access_failure_keeps_the_accounts_own_reason() {
                 key: super::engine_key(&core, R),
                 event: TurnEvent::Finished(finish),
             }),
-            Ok(failed_as(
-                Some(reason(key, Action::Retry)),
-                RunEnd::Failed(Failure::Engine)
-            )),
+            Ok(failed_as(Some(reason(key, Action::Retry)), not_sent(cause))),
             "{key:?}"
         );
     }
