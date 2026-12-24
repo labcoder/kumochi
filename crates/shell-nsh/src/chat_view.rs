@@ -785,7 +785,7 @@ impl List {
                         .known_end
                         .replace(self.row_under(place).or(Some(own)));
                 }
-                // With the new rows, not a frame later: at its very start the list holds no row.
+                // With the new rows, not a frame later: the row the list holds by itself can be another.
                 let held =
                     self.viewport.get() == visit.map(|v| (v, Viewport::Measured)) && self.hold();
                 request_animation_frame(move |_| {

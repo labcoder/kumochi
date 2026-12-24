@@ -101,6 +101,9 @@ pub(crate) enum Input {
     Heading(HistoryEdge),
     /// Where the reader is, and the edges of the list a settled look found in view.
     Scrolled(Mapping, Reading, Edges),
+    /// The reader has just come near these edges, soon enough for a page to land before they get
+    /// there.
+    Nearing(Mapping, Reading, Edges),
     Latest,
     Retry,
     /// Pick another model, on the card or on a message its model's data retention failed: open the
@@ -837,7 +840,7 @@ impl Chat {
                 return;
             }
             // The one place a page of history is asked for: a look at the current rows.
-            Input::Scrolled(mapping, reading, at) => {
+            Input::Scrolled(mapping, reading, at) | Input::Nearing(mapping, reading, at) => {
                 m.project();
                 // Another conversation in the same visit is opened, not headed for.
                 if m.wants.0 != m.reading() {

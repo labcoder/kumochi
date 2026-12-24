@@ -18,6 +18,11 @@ use super::{Bottom, Input, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPla
 /// The engine moves a list no nearer to a clamp than half a point, so an edge is in view from there.
 const CLAMP: f32 = 0.5;
 
+/// How far before an edge a moving reader's page is asked for, once each time they come this near.
+/// A page takes 20 to 30 ms, in which the hardest flick logged on a Mac covered 512 points. A page
+/// of messages is several times taller, so one lands the reader well outside this again.
+pub(super) const AHEAD: f32 = 600.0;
+
 /// A press on a card's button, with the card's place and the rows it was in.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Press {
@@ -293,6 +298,16 @@ impl List {
             self.keep_row(anchor, place);
         }
         self.send(Input::Scrolled(mapping, reading, at));
+        let came_near = |left: Points, moved: Points| left.0 <= AHEAD && (left + moved).0 > AHEAD;
+        let (y, moved) = (event.offset.y, event.delta.y);
+        let below = event.content_size.height - event.size.height - y;
+        let near = Edges {
+            older: came_near(y, -moved),
+            newer: came_near(below, moved),
+        };
+        if near != Edges::default() {
+            self.send(Input::Nearing(mapping, reading, near));
+        }
         if anchor.is_none() {
             self.remeasure();
         }
