@@ -382,6 +382,32 @@ fn an_unusable_claude_code_says_why_and_a_missing_one_offers_another_look() {
     }
 }
 
+/// Mutation: keep giving the reason once a request couldn't be sent.
+#[test]
+fn a_claude_request_that_wasn_t_sent_gives_no_older_reason() {
+    let now = Instant::now();
+    let provider = Provider::ClaudePlan;
+    for (view, kind) in [
+        (CLAUDE_READY, ActionKind::Disconnect),
+        (ClaudeCodeView::NotFound, ActionKind::Check),
+    ] {
+        let mut model = opened();
+        model.receive(&claude(CURRENT, view, KeyView::Missing), now, unexpected);
+        let press = action(&model, now, provider, kind);
+        let sent = match kind {
+            ActionKind::Disconnect => model.disconnect_confirmed(&press, |_| false),
+            _ => model.check(&press, |_| false),
+        };
+        assert!(!sent);
+        let [_, row, ..] = model.rows(now);
+        assert_eq!(
+            (row.status, row.lines, row.notice),
+            (Status::Failed, Vec::new(), Some(Text::AccountSendFailed)),
+            "{view:?}"
+        );
+    }
+}
+
 #[test]
 fn claude_key_rechecks_only_its_saved_key() {
     let now = Instant::now();

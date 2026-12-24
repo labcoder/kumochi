@@ -2260,6 +2260,28 @@ fn a_local_server_s_status_moves_nothing() {
     );
 }
 
+/// The brain can keep a text and still refuse to save it. Neither field is checked then. Mutation:
+/// count a refused save.
+#[test]
+fn a_refused_save_is_never_checked() {
+    let mut page = Saving::open(Section::General, 520.0, 1.0);
+    page.prefs.change(Field::User, "Marlow");
+    page.prefs.change_help("Be brief.");
+    page.show_prefs();
+    assert!(page.prefs.save(Field::User, |_| true));
+    assert!(page.prefs.save_help(|_| true));
+    page.kept.user_name = Some(UserName::new("Marlow").expect("valid"));
+    page.prefs.error(ErrorKey::SettingsRefused.into());
+    page.prefs.set_view(page.kept.clone(), Update::Answer);
+    page.show_prefs();
+    page.kept.help_instructions = Some(HelpInstructions::new("Be brief.").expect("valid"));
+    page.prefs.error(ErrorKey::SettingsRefused.into());
+    page.prefs.set_view(page.kept.clone(), Update::Answer);
+    page.show_prefs();
+    assert!(!page.prefs.editing(Field::User) && !page.prefs.help_editing());
+    assert!(!page.words().iter().any(|text| *text == "✓"));
+}
+
 /// A saved name or help text is confirmed in the line it had, so no row moves, and a field nobody
 /// edited stays quiet. Mutation: confirm in a line of its own.
 #[test]

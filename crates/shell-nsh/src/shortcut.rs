@@ -451,20 +451,30 @@ fn pad_view(
                 trigger.focus();
             }
         })
-        .child(when(
-            move || model.get().chord().is_some(),
-            move || {
-                text(move || {
-                    let chord = model.get().chord();
-                    chord.map_or_else(String::new, |chord| catalog().shortcut_name(chord))
-                })
-                .text_size(|| px(length(Size::TextDisplay, 28.0)))
-                .line_height(|| px(length(Size::LeadingDisplay, 34.0)))
-                // Stops growing before the rest of the text, as the section's title does.
-                .max_font_size_multiplier(1.75)
+        .child(
+            // One element, always here, so a screen reader hears a change to either as one line.
+            view()
+                .accessible(true)
+                .label(move || model.get().description())
                 .accessibility_live_region(|| LiveRegion::Polite)
-            },
-        ))
+                .child(when(
+                    move || model.get().chord().is_some(),
+                    move || {
+                        text(move || {
+                            let chord = model.get().chord();
+                            chord.map_or_else(String::new, |chord| catalog().shortcut_name(chord))
+                        })
+                        .text_size(|| px(length(Size::TextDisplay, 28.0)))
+                        .line_height(|| px(length(Size::LeadingDisplay, 34.0)))
+                        // Stops growing before the rest of the text, as the section's title does.
+                        .max_font_size_multiplier(1.75)
+                    },
+                ))
+                .child(when(
+                    move || model.get().chord().is_none(),
+                    move || text(move || model.get().status()),
+                )),
+        )
         .child(when(
             move || model.get().can_listen() && model.get().chord().is_some(),
             move || {
@@ -483,20 +493,15 @@ fn pad_view(
                     }))
             },
         ))
-        .child(
-            // Mounted while it says nothing, so what it says next is announced.
-            view()
-                .overflow_hidden()
-                .pt(px(4.0))
-                .style_when(
-                    move || model.get().status().is_empty(),
-                    |style| style.h(px(0.0)).pt(px(0.0)),
-                )
-                .child(
-                    text(move || model.get().status())
-                        .accessibility_live_region(|| LiveRegion::Polite),
-                ),
-        )
+        .child(when(
+            move || model.get().chord().is_some() && !model.get().status().is_empty(),
+            move || {
+                view()
+                    .accessibility_elements_hidden(true)
+                    .pt(px(4.0))
+                    .child(text(move || model.get().status()))
+            },
+        ))
 }
 
 /// What one use of the shortcut does, checked once Try it here has just seen it.
@@ -588,7 +593,6 @@ impl Section {
     }
 
     /// The keys, then what the section says of them.
-    #[cfg(test)]
     pub(super) fn description(self) -> String {
         let keys = self.chord().map(|chord| catalog().shortcut_name(chord));
         let status = Some(self.status()).filter(|status| !status.is_empty());
@@ -1342,6 +1346,63 @@ pub(super) mod tests {
         assert_eq!(ASKS.take(), [allow(later.revision)]);
     }
 
+    /// The one element that says the keys and what the section says of them.
+    fn live_line(items: &[MountItem]) -> nsh_core::NodeId {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.live_region == LiveRegion::Polite
+                        && props.accessibility.label.is_some() =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the spoken line")
+    }
+
+    /// The newest label `of` was given.
+    fn label(items: &[MountItem], of: nsh_core::NodeId) -> String {
+        let given = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == of => props.accessibility.label.clone(),
+            MountItem::AccessibilityLabel { id, label } if *id == of => label.clone(),
+            _ => None,
+        });
+        given.expect("a label").to_string()
+    }
+
+    /// Keys known at last, then a practiced press, are changes to the line already there: a new
+    /// line isn't announced. Mutations: mount the line with its keys; leave out the status.
+    #[test]
+    fn the_keys_and_their_status_are_one_line_that_stays() {
+        let shown = |saved, feedback| Section {
+            saved: Some(saved),
+            feedback,
+            ..Section::project(&Binding::default(), KeysState::Armed)
+        };
+        let (post, updates) = async_channel::bounded(1);
+        UPDATES.set(Some(updates));
+        let start = shown(ShortcutView::Unverified, None);
+        let (mut core, mut items) = mount(start);
+        let line = live_line(&items);
+        assert_eq!(label(&items, line), start.description());
+        for next in [
+            shown(ShortcutView::Default, None),
+            shown(
+                ShortcutView::Default,
+                Some(Feedback::Practiced(Practiced::DoubleTap)),
+            ),
+            shown(ShortcutView::Default, None),
+        ] {
+            post.try_send(next).expect("room for one");
+            core.run_component_tasks();
+            items.extend(core.commit().expect("a change").items);
+            assert_eq!(label(&items, line), next.description());
+            assert!(core.measure(line).expect("still there").frame.size.height > px(0.0));
+        }
+    }
+
     pub(in crate::platform) fn mounted_practice(
         start: Section,
     ) -> impl FnMut(Option<Section>) -> ([bool; 3], String) {
@@ -1350,15 +1411,7 @@ pub(super) mod tests {
         let (mut core, mut items) = mount(start);
         let buttons =
             ["Press to set", "Try it here", "Restore default"].map(|label| control(&items, label));
-        let [keys, status] = [format!("{LEFT_CTRL} + F6"), start.status()].map(|words| {
-            items
-                .iter()
-                .find_map(|item| match item {
-                    MountItem::Text { id, text, .. } if text.text == words => Some(*id),
-                    _ => None,
-                })
-                .expect("saved custom status")
-        });
+        let live = live_line(&items);
         move |next| {
             if let Some(next) = next {
                 post.try_send(next).unwrap();
@@ -1379,17 +1432,7 @@ pub(super) mod tests {
                     })
                     .expect("mounted button state")
             });
-            let description = [keys, status].map(|line| {
-                items
-                    .iter()
-                    .rev()
-                    .find_map(|item| match item {
-                        MountItem::Text { id, text, .. } if *id == line => Some(text.text.clone()),
-                        _ => None,
-                    })
-                    .expect("mounted shortcut status")
-            });
-            (disabled, description.join("\n"))
+            (disabled, label(&items, live))
         }
     }
 

@@ -441,9 +441,11 @@ impl Connections {
     }
 
     /// Why Claude Code isn't connected, while nothing is asked of it and it isn't only signed out.
+    /// A request that couldn't be sent has its own notice; what came before it is no reason.
     fn claude_reason(&self, status: Status) -> Vec<Line> {
         let reason = self.claude.view.filter(|view| {
             matches!(status, Status::Empty | Status::Failed)
+                && !self.claude.send_failed
                 && !matches!(
                     view,
                     ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::CleanupPending

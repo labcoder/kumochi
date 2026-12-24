@@ -131,6 +131,8 @@ pub(crate) struct NameDisplay {
     pub(crate) status: Option<String>,
     /// Saved or Unsaved, once the settings are read.
     pub(crate) state: Option<Text>,
+    /// How many edits of the field were saved.
+    pub(crate) saves: u32,
 }
 
 impl GeneralDisplay {
@@ -151,6 +153,7 @@ impl GeneralDisplay {
                 saving: saving.is_some(),
                 status: saving.or(error),
                 state: state(prefs.editing(field)),
+                saves: prefs.field(field).saves,
             }
         };
         let (position, nearest_position) = match prefs.dock_position_picker() {
@@ -171,6 +174,7 @@ impl GeneralDisplay {
                 saving: help_saving.is_some(),
                 status: help_saving.or(help_error),
                 state: state(prefs.help_editing()),
+                saves: prefs.help_saves(),
             },
             position,
             nearest_position,
@@ -398,26 +402,15 @@ fn name(
 /// colour say so until the next edit, or until the section is no longer `visible`.
 fn saved_line(field: Memo<NameDisplay>, visible: impl Fn() -> bool + 'static) -> impl IntoElement {
     let confirmed = signal(false);
-    // The value last saved, and whether it was edited since. One put back unsaved confirms nothing.
-    let last = stored((None::<String>, false));
+    let counted = stored(None::<u32>);
     effect(move || {
         let field = field.get();
         let visible = visible();
-        if !visible {
+        let before = counted.replace(field.state.map(|_| field.saves));
+        if !visible || field.state != Some(Text::SettingsFieldSaved) {
             confirmed.set(false);
-        }
-        match field.state {
-            Some(Text::SettingsFieldUnsaved) => {
-                last.with(|(_, edited)| *edited = true);
-                confirmed.set(false);
-            }
-            Some(_) => {
-                let (saved, edited) = last.replace((Some(field.value.clone()), false));
-                if edited {
-                    confirmed.set(visible && saved.is_some_and(|saved| saved != field.value));
-                }
-            }
-            None => {}
+        } else if before.is_some_and(|before| before != field.saves) {
+            confirmed.set(true);
         }
     });
     dynamic(move || {
@@ -746,8 +739,8 @@ mod tests {
     }
 
     /// A save is confirmed until the next edit or until Settings is left. Text put back unsaved, a
-    /// name changed from elsewhere and a save answered out of sight aren't. Mutations: confirm any
-    /// return to Saved; confirm any new value; keep it through an edit; keep it out of sight.
+    /// name changed from elsewhere, a refused save and one answered out of sight aren't. Mutations:
+    /// confirm any Saved; keep it through an edit; keep it out of sight.
     #[test]
     fn a_saved_edit_is_confirmed_until_the_next_one() {
         use Text::{SettingsFieldSaved as Saved, SettingsFieldUnsaved as Unsaved};
@@ -758,25 +751,28 @@ mod tests {
         core.commit();
         core.run_component_tasks();
         let mut words = HashMap::new();
-        for (step, value, state, visible, confirmed) in [
-            ("read", "Sam", Saved, true, false),
-            ("typed", "Max", Unsaved, true, false),
-            ("put back", "Sam", Saved, true, false),
-            ("typed again", "Max", Unsaved, true, false),
-            ("saved", "Max", Saved, true, true),
-            ("edited", "Maxi", Unsaved, true, false),
-            ("saved again", "Maxi", Saved, true, true),
-            ("left", "Maxi", Saved, false, false),
-            ("back", "Maxi", Saved, true, false),
-            ("changed elsewhere", "Sam", Saved, true, false),
-            ("typed last", "Max", Unsaved, true, false),
-            ("left while saving", "Max", Unsaved, false, false),
-            ("saved out of sight", "Max", Saved, false, false),
-            ("back again", "Max", Saved, true, false),
+        for (step, value, state, saves, visible, confirmed) in [
+            ("read", "Sam", Saved, 3, true, false),
+            ("typed", "Max", Unsaved, 3, true, false),
+            ("put back", "Sam", Saved, 3, true, false),
+            ("typed again", "Max", Unsaved, 3, true, false),
+            ("refused, and the text kept", "Max", Saved, 3, true, false),
+            ("typed once more", "Maxi", Unsaved, 3, true, false),
+            ("saved", "Maxi", Saved, 4, true, true),
+            ("edited", "Maxim", Unsaved, 4, true, false),
+            ("saved again", "Maxim", Saved, 5, true, true),
+            ("left", "Maxim", Saved, 5, false, false),
+            ("back", "Maxim", Saved, 5, true, false),
+            ("changed elsewhere", "Sam", Saved, 5, true, false),
+            ("typed last", "Max", Unsaved, 5, true, false),
+            ("left while saving", "Max", Unsaved, 5, false, false),
+            ("saved out of sight", "Max", Saved, 6, false, false),
+            ("back again", "Max", Saved, 6, true, false),
         ] {
             let field = NameDisplay {
                 value: value.to_owned(),
                 state: Some(state),
+                saves,
                 ..NameDisplay::default()
             };
             send.try_send((field, visible)).expect("the line listens");
