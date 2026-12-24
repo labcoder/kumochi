@@ -397,8 +397,8 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   `words`: a cloud model's title, written after the first cloud run that ends well, or one the user
   typed brings the task back, without that run. Asked for by id, in a read, a search or a `focus`, a
   hidden task answers what an id with no task does. That includes the task's own cloud requests, since
-  a read shows the title. While no stored run is anyone but the cloud's, a query looks no run up row by row. A title the user typed can
-  reach a cloud model, as any task's can, whatever the task holds.
+  a read shows the title. While no stored run is anyone but the cloud's, a query looks no run up row by
+  row. A title the user typed can reach a cloud model, as any task's can, whatever the task holds.
 - **Repeats.** A turn is sent again only to a reader that may read it. One that isn't the cloud's goes to
   a cloud model only when the user sent it on to that model by name, and the repeat is stored with
   `sent_on` like any other such turn; without the name it's `Unasked`.
