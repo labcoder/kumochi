@@ -631,8 +631,8 @@ fn the_label_is_centred_under_him_unless_the_display_ends_too_soon() {
     desktop.shown(sheet.size[0] as f32);
     desktop.draws = true;
     desktop.run(90);
-    // The name takes 189 points here, and its ground 13 more on each side.
-    let half = 107.5;
+    // The name takes 208 points here, and its ground 13 more on each side.
+    let half = 117.0;
     for (left, right, across) in [
         (900, 900, [-half, half]),
         (900, 140, [-half, half]),
