@@ -8,9 +8,6 @@ use crate::{BrainError, config::Config, runtime::Brain};
 use crate::engines::claude_code::lane::{Host, Lane};
 use crate::{runtime::claude, speech, voice};
 
-/// Whether the voice for Spanish, French and Brazilian Portuguese can be installed and used.
-const SUPERTONIC_ENABLED: bool = false;
-
 pub(crate) enum ClaudeSetting {
     Enabled,
     Disabled,
@@ -125,7 +122,7 @@ fn start_voice(
     let (tts_reports, tts_heard) = Reports::new();
     let windows_x64 = cfg!(all(windows, target_arch = "x86_64"));
     let (supertonic_reports, supertonic_heard) = Reports::new();
-    let supertonic = (SUPERTONIC_ENABLED && windows_x64).then(|| {
+    let supertonic = windows_x64.then(|| {
         Supertonic::start(
             exe.to_path_buf(),
             Arc::clone(jobs),

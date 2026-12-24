@@ -6,14 +6,16 @@ Voice runs locally after its optional models are installed. Each part downloads 
 |---|---|---|
 | Speech input | Parakeet TDT 0.6B v3, int8 | 670 MB |
 | Spoken replies | Phonon 31M (Q8), its tokenizer and configuration, and the Juniper voice | 65 MB |
+| [Talking back in other languages](#other-languages), optional | Supertonic 3 (int8) | 145 MB |
 | [Graphics card voice](#graphics-card-voice), optional | LFM3-Audio 2B (Q4_K_M), its audio projector and the llama.cpp libraries that run it | 1,479 MB |
 
 Sizes are decimal megabytes. Files come from pinned revisions on Hugging Face and its
 `hf.co` download servers, without an account or credentials. The graphics card voice's libraries
 come from llama.cpp's pinned release on GitHub. Installation and download
 verification check each file's expected size and SHA-256. Start-up and idle reload do not
-repeat SHA-256 verification for speech input or the Juniper voice. The graphics card voice's model
-files are checked again each time it loads, and its libraries each time its process starts. The other parts' native runtime ships with the app, not as a download.
+repeat SHA-256 verification for speech input or the Juniper voice. The Supertonic and graphics card
+voices' model files are checked again each time they load, and the graphics card voice's libraries
+each time its process starts. The other parts' native runtime ships with the app, not as a download.
 
 Downloads need space for the remaining bytes plus 10%. Cancelled or interrupted downloads
 keep their partial files for a later explicit attempt; they never resume just because the app
@@ -66,31 +68,48 @@ These are explicit Settings actions; opening the tab or reconnecting does not st
 
 A newly saved drawing step's narration goes to Chat if it isn't queued for speech.
 
+## Other languages
+
+In NativeShell on Windows (x64), Kumo can speak its answers in Spanish, French or Brazilian Portuguese
+too:
+
+1. In **Settings → Voice**, choose the language under **Voice language**.
+2. Press **Install** beside **Talking back in other languages**. One download of 145 MB covers all three.
+
+**Voice language** changes the voice, not the words, so pick the language your answers are in. It
+applies from the next answer. Until the voice for the chosen language is installed, answers stay as
+text: English needs **Talking back**, and the other three need this one. This voice takes longer to
+start than the English one, so an answer's words often show before you hear them.
+
+Supertonic 3's license doesn't allow some uses, such as giving medical advice or impersonating
+someone without their consent. Read it under **Settings → About → Licenses and notices**.
+
 ## Graphics card voice
 
 In NativeShell on Windows (x64), Kumo can answer in a more natural voice that runs on your graphics
-card. It speaks English and needs a card with at least 2.25 GiB of its own memory. It works beside
-**Talking back**, so install that first: **Settings → Voice** then shows a **Graphics card voice**
-row if your card is big enough. **Install** downloads about 1.4 GB.
+card. It speaks all four languages and needs a card with at least 2.25 GiB of its own memory. It works
+beside the installed voice for your **Voice language**, so install that first: **Settings → Voice** then
+shows a **Graphics card voice** row if your card is big enough. **Install** downloads about 1.4 GB.
 
 While it's loaded, the voice uses about 1.9 GB of the card's memory. **Free memory when idle** doesn't
 change that. Ten seconds after it stops speaking, Kumochi checks the card once. If other
 programs have filled it, the voice unloads, and loads again for a later answer once there's room.
 
-Each answer is heard in one voice. Kumo uses the Juniper voice when the graphics card voice isn't
-loaded, or fails or is too slow before it makes a sound. If it fails later in an answer, the speech
-stops there and the text stays. The row says how it's doing:
+Each answer is heard in one voice. Kumo uses the other voice, Juniper for English and Supertonic for
+the rest, when the graphics card voice isn't loaded, or fails or is too slow before it makes a sound.
+If it fails later in an answer, the speech stops there and the text stays. The row says how it's doing:
 
 | The row says | What it means |
 |---|---|
 | **Installed** | It speaks your answers when the card can keep up |
-| **Installed · waiting for graphics memory** | The card is too full, so Juniper speaks for now |
-| **Installed · not in use** | It failed or was too slow, so Juniper speaks. **Retry setup** or a restart tries it again |
+| **Installed · waiting for graphics memory** | The card is too full, so the other voice speaks for now |
+| **Installed · not in use** | It failed or was too slow, so the other voice speaks. **Retry setup** or a restart tries it again |
 | **Can't run on this graphics card** | Its files are still here, but this card can't run it. **Remove** deletes them |
 
 **Remove** stops the voice, even in the middle of an answer, and deletes its files. A cancelled first
-download also leaves files that **Remove** deletes. Juniper stays installed. Removing **Talking back**
-also stops this voice, because Kumo speaks English only while Talking back is installed.
+download also leaves files that **Remove** deletes. The other voices stay installed. Removing the one
+for your **Voice language** also stops this voice, because Kumo speaks a language only while that
+language's own voice is installed.
 
 LFM3-Audio's license limits commercial use by larger companies. Read it under **Settings → About →
 Licenses and notices**.

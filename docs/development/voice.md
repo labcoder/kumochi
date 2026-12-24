@@ -7,7 +7,7 @@ Voice is optional. A user installs each part separately, and each runs locally i
 | Speech input | Parakeet TDT 0.6B v3, int8, run through sherpa-onnx | 670 MB | CC-BY-4.0 |
 | Spoken replies | Phonon 31M (Q8) with the Juniper voice, run through `ptts` | 65 MB | Apache-2.0 |
 | Spoken replies on the GPU | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
-| Spoken replies in Spanish, French and Brazilian Portuguese (dormant) | Supertonic 3, int8, run through sherpa-onnx | 145 MB | BigScience Open RAIL-M |
+| Spoken replies in Spanish, French and Brazilian Portuguese | Supertonic 3, int8, run through sherpa-onnx | 145 MB | BigScience Open RAIL-M |
 
 Sizes are decimal megabytes of the exact bytes installed.
 
@@ -264,7 +264,7 @@ Phonon speaks only English. `VoicePart::speaking` is the one place that says whi
 speaks a language, and a run speaks only while that part is ready. The person chooses the language in
 [Settings](settings.md), and a change applies from the next answer: the coordinator gives a run its
 language with its right to speak, before its first words. For the other three it's
-Supertonic 3. Its part is dormant: `SUPERTONIC_ENABLED` is off, so nothing can install or load it.
+Supertonic 3, which Settings offers on Windows x64.
 
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
 speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
@@ -868,7 +868,7 @@ doesn't say which one it uses; match the card once it reports its LUID.
 One lock admits a Speak or retires the voice, so an unload never lands on a Speak that has started. A
 reply also keeps the spoken language it started with (`[voice] spoken_language`; see
 [settings.md](settings.md)), which is separate from the voice that speaks it. Phonon speaks only
-English, so for any other language the CPU route fails the reply's speech and it stays text. Only
+English, so for any other language the CPU route is Supertonic. Only
 `voice::gpu` keeps the voice alive: the pump holds it weakly between Speaks, so a stopped or
 finished reply never keeps a retired voice, or its container, from being deleted. Removing or
 repairing the part waits for the owning job to confirm the worker has exited. Elsewhere the worker
