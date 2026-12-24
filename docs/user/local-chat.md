@@ -46,8 +46,8 @@ server's other models under **Other models**.
 ## What a local model can do
 
 - **It gets text only.** Kumochi doesn't send it screenshots or pictures. A hold to talk sends your
-  words alone, and on Windows the screen button is off: pointing at it says **Your screen can't go
-  to this model right now.**
+  words alone and says the screen wasn't included, and on Windows the screen button is off: pointing
+  at it says **Your screen can't go to this model right now.**
 - **Only one listed as exactly `gemma4:12b` draws.** Any other is told to say it can't draw here.
   Drawings already in a chat stay.
 - **It can't use Kumo's other tools,** such as searching your chats or saving an issue draft.

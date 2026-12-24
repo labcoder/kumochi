@@ -396,8 +396,9 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   holds words no run wrote (`LOCAL_THREAD`), and its deletion note is shown to the user alone. A first
   run that fell back was meant for a cloud model, so it hides the task only while `title_source` is
   `words`: a cloud model's title, written after the first cloud run that ends well, or one the user
-  typed brings the task back, without that run. Asked for by id, in a read, a search or a `focus`, a
-  hidden task answers what an id with no task does. That includes the task's own cloud requests, since
+  typed brings the task back, without that run. A task `create_task` made has the title source `model`
+  from the start, so it shows at once after its first turn falls back. Asked for by id, in a read, a
+  search or a `focus`, a hidden task answers what an id with no task does. That includes the task's own cloud requests, since
   a read shows the title. While no stored run is anyone but the cloud's, a query looks no run up row by
   row. A title the user typed can reach a cloud model, as any task's can, whatever the task holds.
 - **Repeats.** A turn is sent again only to a reader that may read it. One that isn't the cloud's goes to
