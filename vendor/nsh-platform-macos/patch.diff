@@ -9919,10 +9919,10 @@ index 0000000..14e4052
 +}
 diff --git a/tests/scroll_range.rs b/tests/scroll_range.rs
 new file mode 100644
-index 0000000..d32289f
+index 0000000..5db79ef
 --- /dev/null
 +++ b/tests/scroll_range.rs
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,245 @@
 +// Added for Kumochi: a scroll view whose height changes over the same content stays within it, and a
 +// focus scroll ends on a target that moved while it ran (docs/development/shell-nsh.md).
 +//! A page that hides gives its scroll view no height, so all of the content is
@@ -10010,7 +10010,7 @@ index 0000000..d32289f
 +        let above = signal(300.0_f32);
 +        set_interval(Duration::from_millis(5), move || {
 +            match STEP.swap(0, Ordering::SeqCst) {
-+                1 => list.scroll_to(point(px(0.0), px(600.0)), false),
++                1 => list.scroll_to(point(px(0.0), px(400.0)), false),
 +                2 => target.focus(),
 +                3 => above.set(500.0),
 +                _ => {}
@@ -10147,11 +10147,12 @@ index 0000000..d32289f
 +        app.load(Root::of::<Target>().into());
 +        until("the second mount", || offset(&root) == Some(0.0));
 +        STEP.store(1, Ordering::SeqCst);
++        // Out of view, but near enough to have been made.
 +        until("the scroll past the target", || {
-+            REPORTED.load(Ordering::SeqCst) == 600
++            REPORTED.load(Ordering::SeqCst) == 400 && above(&root, "target") == Some(100.0)
 +        });
 +        STEP.store(2, Ordering::SeqCst);
-+        until("the focus scroll", || REPORTED.load(Ordering::SeqCst) < 600);
++        until("the focus scroll", || REPORTED.load(Ordering::SeqCst) < 400);
 +        STEP.store(3, Ordering::SeqCst);
 +        for _ in 0..60 {
 +            pump();

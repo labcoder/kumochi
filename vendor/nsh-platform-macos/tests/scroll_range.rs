@@ -85,7 +85,7 @@ mod macos {
         let above = signal(300.0_f32);
         set_interval(Duration::from_millis(5), move || {
             match STEP.swap(0, Ordering::SeqCst) {
-                1 => list.scroll_to(point(px(0.0), px(600.0)), false),
+                1 => list.scroll_to(point(px(0.0), px(400.0)), false),
                 2 => target.focus(),
                 3 => above.set(500.0),
                 _ => {}
@@ -222,11 +222,12 @@ mod macos {
         app.load(Root::of::<Target>().into());
         until("the second mount", || offset(&root) == Some(0.0));
         STEP.store(1, Ordering::SeqCst);
+        // Out of view, but near enough to have been made.
         until("the scroll past the target", || {
-            REPORTED.load(Ordering::SeqCst) == 600
+            REPORTED.load(Ordering::SeqCst) == 400 && above(&root, "target") == Some(100.0)
         });
         STEP.store(2, Ordering::SeqCst);
-        until("the focus scroll", || REPORTED.load(Ordering::SeqCst) < 600);
+        until("the focus scroll", || REPORTED.load(Ordering::SeqCst) < 400);
         STEP.store(3, Ordering::SeqCst);
         for _ in 0..60 {
             pump();
