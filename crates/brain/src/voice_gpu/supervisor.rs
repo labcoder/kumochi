@@ -14,7 +14,7 @@ use crate::platform::voice_wire::{
     End, GpuVoiceError, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest, check_text,
 };
 use crate::platform::{Container, Job, ModelFiles};
-use crate::supervise::{self, Ending, Generation, Handle, Kind, ReplyStream, Zeroed};
+use crate::supervise::{self, Ending, Generation, Handle, Kind, ReplyStream, SpawnFailure, Zeroed};
 
 /// The GPU voice worker's kind for the shared supervisor.
 pub(crate) struct GpuVoice;
@@ -103,14 +103,14 @@ impl GpuVoiceSupervisor {
         container: &str,
         grant: fn(&Container, &Path) -> io::Result<()>,
     ) -> io::Result<GpuVoiceHandle> {
-        Self::open(exe, jobs, deadlines, container, grant, None)
+        Ok(Self::open(exe, jobs, deadlines, container, grant, None)?)
     }
 
     pub(crate) fn start_owned(
         exe: PathBuf,
         jobs: Arc<Job>,
         limit: Arc<Job>,
-    ) -> io::Result<GpuVoiceHandle> {
+    ) -> Result<GpuVoiceHandle, SpawnFailure> {
         Self::open(
             exe,
             jobs,
@@ -128,7 +128,7 @@ impl GpuVoiceSupervisor {
         container: &str,
         grant: fn(&Container, &Path) -> io::Result<()>,
         limit: Option<Arc<Job>>,
-    ) -> io::Result<GpuVoiceHandle> {
+    ) -> Result<GpuVoiceHandle, SpawnFailure> {
         let container = Arc::new(Container::open(container)?);
         if let Err(error) = grant(&container, &exe) {
             tracing::warn!(kind = ?error.kind(), "the voice worker's executable wasn't granted");

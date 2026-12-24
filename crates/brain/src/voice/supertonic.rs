@@ -1,7 +1,6 @@
 //! Supertonic 3, the CPU voice for the languages Phonon doesn't speak, in a speech worker of its
 //! own beside speech input's.
 
-use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,7 +11,7 @@ use super::LoadEvent;
 use super::resident::{Owner, Worker};
 use crate::platform::Job;
 use crate::speech::{NativeError, SpeechError, SpeechHandle, SpeechSupervisor};
-use crate::supervise::{Ending, Generation};
+use crate::supervise::{Ending, Generation, SpawnFailure};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -32,7 +31,7 @@ pub(crate) struct SpeechWorker {
 impl Worker for SpeechWorker {
     const NAME: &'static str = "supertonic";
 
-    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> io::Result<Self> {
+    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> Result<Self, SpawnFailure> {
         let natives = exe.parent().map_or_else(PathBuf::new, PathBuf::from);
         Ok(Self {
             speech: SpeechSupervisor::start_owned(exe, jobs, limit)?,

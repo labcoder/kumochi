@@ -13,7 +13,7 @@ use super::wire::{
 };
 use crate::platform::Job;
 use crate::supervise::{
-    self, Completion, Dispatch, Ending, Exit, Generation, Handle, Kind, Retirement,
+    self, Completion, Dispatch, Ending, Exit, Generation, Handle, Kind, Retirement, SpawnFailure,
 };
 
 /// The speech worker's kind for the shared supervisor.
@@ -75,7 +75,7 @@ impl SpeechSupervisor {
         exe: PathBuf,
         jobs: Arc<Job>,
         limit: Arc<Job>,
-    ) -> io::Result<SpeechHandle> {
+    ) -> Result<SpeechHandle, SpawnFailure> {
         Ok(SpeechHandle {
             inner: supervise::start_with_limit::<Speech>(exe, jobs, None, Some(limit))?,
             deadlines: DEADLINES,

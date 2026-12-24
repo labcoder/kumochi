@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::{LoadEvent, Reports};
 use crate::platform::Job;
-use crate::supervise::{Ending, Generation};
+use crate::supervise::{Ending, Generation, SpawnFailure};
 use crate::voice_gpu::memory;
 
 /// How long a load or an unload waits for the card's memory to be read, before it counts as
@@ -62,7 +62,7 @@ pub(crate) trait Worker: Send + Sync + Sized + 'static {
     const NAME: &'static str;
 
     /// Starts the worker in `limit`, nested in `jobs`, with nothing loaded. It blocks.
-    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> io::Result<Self>;
+    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> Result<Self, SpawnFailure>;
 
     /// Loads the voice in `dir`: its rate and the generation holding it, or how the load is
     /// reported to have failed.
@@ -229,8 +229,26 @@ pub(super) fn retire<W: Worker>(ready: &watch::Sender<Option<Arc<Resident<W>>>>,
     });
 }
 
+/// What a start left behind, for whoever ends its job.
+enum Left {
+    Nothing,
+    /// A process that wasn't seen to exit.
+    Unseen,
+    Supervisor(Ending),
+}
+
+impl Left {
+    fn by<W: Worker>(start: &Result<W, SpawnFailure>) -> Self {
+        match start {
+            Ok(voice) => Self::Supervisor(voice.ending()),
+            Err(SpawnFailure::ExitUnconfirmed) => Self::Unseen,
+            Err(SpawnFailure::Failed(_) | SpawnFailure::ShutDown) => Self::Nothing,
+        }
+    }
+}
+
 async fn stop<W: Worker>(
-    (job, ending): (Arc<Job>, Option<Ending>),
+    (job, left): (Arc<Job>, Left),
     ask: u64,
     ready: &watch::Sender<Option<Arc<Resident<W>>>>,
 ) -> bool {
@@ -239,9 +257,10 @@ async fn stop<W: Worker>(
     if !matches!(emptied, Ok(Ok(()))) {
         return false;
     }
-    match ending {
-        Some(ending) => ending.confirmed().await,
-        None => true,
+    match left {
+        Left::Nothing => true,
+        Left::Unseen => false,
+        Left::Supervisor(ending) => ending.confirmed().await,
     }
 }
 
@@ -287,15 +306,16 @@ async fn run<W: Worker>(
                 let (bin, root, worker) = (exe.clone(), Arc::clone(&jobs), Arc::clone(&limit));
                 let opened = tokio::task::spawn_blocking(move || W::start(bin, root, worker))
                     .await
-                    .unwrap_or_else(|_| Err(io::Error::other("worker start task failed")));
-                let worker = (limit, opened.as_ref().ok().map(W::ending));
+                    .unwrap_or(Err(SpawnFailure::ExitUnconfirmed));
+                let worker = (limit, Left::by(&opened));
                 let outcome = match opened {
                     Ok(voice) => voice
                         .load(dir)
                         .await
                         .map(|(rate, loaded)| (voice, rate, loaded)),
                     Err(error) => {
-                        tracing::warn!(voice = W::NAME, kind = ?error.kind(), "a voice worker did not start");
+                        let kind = io::Error::from(error).kind();
+                        tracing::warn!(voice = W::NAME, ?kind, "a voice worker did not start");
                         Err(LoadEvent::Failed)
                     }
                 };

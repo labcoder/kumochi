@@ -270,7 +270,9 @@ Supertonic 3. Its part is dormant: `SUPERTONIC_ENABLED` is off, so nothing can i
 speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
 same way: one task loads the voice, shows it while it can speak, and reports it gone only once its
 job is empty and the worker was seen to exit. Windows stops counting a process in a job before it closes
-the files the process holds, so an empty job alone let a removal start too early and fail.
+the files the process holds, so an empty job alone let a removal start too early and fail. An exit
+nobody saw, even one from a start that failed, leaves the part `Unavailable` until a restart. That
+answer always comes: ending the job waits at most 5 s, and the supervisor gets 10 s after that.
 
 - **A Speak** still goes through the `voice-tts` thread, whether or not Phonon is loaded. Its numbers
   are spelled out in the reply's language, then it's cut into pieces of at most 160 bytes [guess], at a

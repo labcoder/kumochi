@@ -45,7 +45,7 @@ struct Started;
 impl Worker for Started {
     const NAME: &'static str = "started";
 
-    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> io::Result<Self> {
+    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> Result<Self, SpawnFailure> {
         Ok(Self)
     }
 
@@ -78,7 +78,7 @@ static LINGERING: Mutex<Option<Ending>> = Mutex::new(None);
 impl Worker for Lingers {
     const NAME: &'static str = "lingers";
 
-    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> io::Result<Self> {
+    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> Result<Self, SpawnFailure> {
         Ok(Self)
     }
 
@@ -97,6 +97,65 @@ impl Worker for Lingers {
         let mut ending = LINGERING.lock().expect("unpoisoned");
         ending.take().expect("one worker for each ending")
     }
+}
+
+/// A worker whose start fails, having left a process that wasn't seen to exit if `UNSEEN`.
+#[cfg(windows)]
+struct Refuses<const UNSEEN: bool>;
+
+#[cfg(windows)]
+impl<const UNSEEN: bool> Worker for Refuses<UNSEEN> {
+    const NAME: &'static str = "refuses";
+
+    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> Result<Self, SpawnFailure> {
+        Err(if UNSEEN {
+            SpawnFailure::ExitUnconfirmed
+        } else {
+            SpawnFailure::Failed(std::io::Error::other("refused"))
+        })
+    }
+
+    fn load(
+        &self,
+        _: PathBuf,
+    ) -> impl Future<Output = Result<(u32, Generation), LoadEvent>> + Send {
+        std::future::ready(Err(LoadEvent::Discarded))
+    }
+
+    fn ended(&self) -> watch::Receiver<Option<Generation>> {
+        unreachable!("it never starts")
+    }
+
+    fn ending(&self) -> Ending {
+        unreachable!("it never starts")
+    }
+}
+
+/// A removal asked for during the first load follows its report, so that report and the unload's
+/// must both say whether the failed start's process was seen to exit.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_start_that_left_a_process_is_never_reported_gone() {
+    async fn reported<const UNSEEN: bool>() -> [LoadEvent; 2] {
+        let (reports, mut heard) = Reports::new();
+        let jobs = Arc::new(Job::new().expect("a job"));
+        let owner = Owner::<Refuses<UNSEEN>>::start(PathBuf::new(), jobs, reports, None);
+        owner.load(PathBuf::new(), 7);
+        owner.unload(7);
+        let mut next = async || {
+            let report = timeout(WAIT, heard.recv()).await.expect("an answer");
+            report.expect("the owner runs").event
+        };
+        [next().await, next().await]
+    }
+    assert_eq!(
+        reported::<false>().await,
+        [LoadEvent::Failed, LoadEvent::Unloaded]
+    );
+    assert_eq!(
+        reported::<true>().await,
+        [LoadEvent::Unavailable, LoadEvent::Unavailable]
+    );
 }
 
 /// An empty job doesn't show that Windows has closed the worker's files. Reported gone too early, a
