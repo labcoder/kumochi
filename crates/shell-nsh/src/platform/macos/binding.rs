@@ -230,23 +230,21 @@ fn named_view(named: &'static Named) -> Option<Retained<NSView>> {
     named.with_borrow(|held| Some(held.as_ref()?.view.clone()))
 }
 
-/// Whether the pop-out is on screen, or would be if Kumochi weren't hidden, and whether it is
-/// minimized.
-pub(super) fn popout_seen(mtm: MainThreadMarker) -> Option<(bool, bool)> {
-    let window = own(&POPOUT, mtm)?;
-    let app_hidden = NSApplication::sharedApplication(mtm).isHidden();
-    Some((window.isVisible() || app_hidden, window.isMiniaturized()))
+pub(super) fn popout(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+    own(&POPOUT, mtm)
 }
 
-/// Takes the keyboard for the pop-out from the app in front, out of the Dock if it is minimized.
-pub(super) fn bring_popout(mtm: MainThreadMarker) {
-    if let Some(window) = own(&POPOUT, mtm) {
-        #[expect(
-            deprecated,
-            reason = "macOS can turn down a plain activate() from an app that isn't in front"
-        )]
-        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-        window.makeKeyAndOrderFront(None);
+/// How `window` reads now.
+pub(super) fn sight(window: &NSWindow, mtm: MainThreadMarker) -> Sight {
+    let app = NSApplication::sharedApplication(mtm);
+    if window.isMiniaturized() {
+        Sight::Minimized
+    } else if app.isHidden() || !window.isVisible() {
+        Sight::Hidden
+    } else if app.isActive() && window.isKeyWindow() {
+        Sight::Focused
+    } else {
+        Sight::Visible
     }
 }
 
@@ -475,16 +473,7 @@ impl NamingMarker {
 
     fn popout_sight(&self, mtm: MainThreadMarker) -> Option<Sight> {
         let window = self.parked()?;
-        let app = NSApplication::sharedApplication(mtm);
-        let sight = if window.isMiniaturized() {
-            Sight::Minimized
-        } else if app.isHidden() || !window.isVisible() {
-            Sight::Hidden
-        } else if app.isActive() && window.isKeyWindow() {
-            Sight::Focused
-        } else {
-            Sight::Visible
-        };
+        let sight = sight(&window, mtm);
         self.parked()
             .is_some_and(|current| std::ptr::eq(&raw const *current, &raw const *window))
             .then_some(sight)

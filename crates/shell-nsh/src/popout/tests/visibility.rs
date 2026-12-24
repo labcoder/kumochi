@@ -363,6 +363,81 @@ fn a_repeat_landing_waits_only_until_its_proof_deadline() {
     }
 }
 
+/// The shortcut on a minimized window. Mutations: show its tab, or say the window is shown, before the
+/// system confirms it; ask for the window again on a later look; wait past the limit; land the tab on
+/// a focus that comes after it.
+#[test]
+fn a_shortcut_lands_only_once_the_system_has_the_window_in_front() {
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+
+    thread_local! {
+        static FRONT: Cell<Option<bool>> = const { Cell::new(None) };
+        static ASKS: Cell<[u32; 2]> = const { Cell::new([0; 2]) };
+    }
+    let look = |core: &mut MountedCore| {
+        for task in core.take_main_thread_tasks() {
+            task.run();
+        }
+        core.run_component_tasks();
+    };
+    for (case, answer, lands) in [
+        ("in front later", Some(true), true),
+        ("refused later", Some(false), false),
+        ("never", None, false),
+    ] {
+        let clock = time::Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let (mut core, (actions, reports), host, _, b) = reused(Sight::Focused);
+        native_state(&mut core, host, |state| state.minimized = true);
+        report(&reports, b, WindowReport::Minimized);
+        FRONT.set(None);
+        ASKS.set([0; 2]);
+        RESTORE.set(Some(|asked| {
+            let [first, again] = ASKS.get();
+            ASKS.set(if asked { [first, again + 1] } else { [first + 1, again] });
+            FRONT.get()
+        }));
+        let lease = Lease {
+            serial: 7,
+            epoch: 41,
+        };
+        REQUESTED.store(lease.serial, Ordering::SeqCst);
+        ACTIVE.store(lease.epoch, Ordering::SeqCst);
+        let started = clock.now();
+        slot_turn(&mut core, &actions, move |popout| {
+            let lease = PairedLease(lease, Session::detached(3, Incarnation(1)));
+            popout.restore_shortcut(b, Landing::Tab(Tab::Chat), lease);
+        });
+        for _ in 0..3 {
+            look(&mut core);
+        }
+        assert_eq!(ASKS.get(), [1, 2], "{case}: asked for once, then read");
+        assert_eq!(window_landing(&mut core, &actions).0, Tab::Tasks, "{case}");
+        assert!(reports.is_empty(), "{case}: still minimized");
+
+        FRONT.set(answer);
+        if answer.is_none() {
+            clock.advance_to(started + ANSWER);
+        }
+        look(&mut core);
+        look(&mut core);
+        let tab = if lands { Tab::Chat } else { Tab::Tasks };
+        assert_eq!(window_landing(&mut core, &actions).0, tab, "{case}");
+        if lands {
+            report(&reports, b, WindowReport::Shown);
+        } else {
+            assert!(reports.is_empty(), "{case}: still minimized");
+            FRONT.set(Some(true));
+            look(&mut core);
+            native_state(&mut core, host, |state| state.focused = true);
+            report(&reports, b, WindowReport::Shown);
+            assert_eq!(window_landing(&mut core, &actions).0, Tab::Tasks, "{case}");
+        }
+    }
+}
+
 #[test]
 fn minimize_or_hide_discards_a_repeat_waiting_for_focus() {
     for minimize in [true, false] {

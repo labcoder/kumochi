@@ -43,6 +43,8 @@ type SlotChannels = (Sender<SlotAction>, async_channel::Receiver<NativeEvent>);
 
 thread_local! {
     static SLOT_CHANNELS: RefCell<Option<SlotChannels>> = const { RefCell::new(None) };
+    /// What the system answers a restore, by whether it was asked for before.
+    pub(super) static RESTORE: Cell<Option<fn(bool) -> Option<bool>>> = const { Cell::new(None) };
 }
 
 struct MountedPopout;

@@ -10,7 +10,8 @@ use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowLevel, WindowPointerEvents, Workspaces};
 use nsh_platform_macos::native_view;
 use nsh_platform_macos::objc2::runtime::NSObjectProtocol;
-use nsh_platform_macos::objc2::{MainThreadMarker, rc::Weak};
+use nsh_platform_macos::objc2::MainThreadMarker;
+use nsh_platform_macos::objc2::rc::{Retained, Weak};
 use nsh_platform_macos::objc2_app_kit::{
     NSApplication, NSRunningApplication, NSScreen, NSWindow, NSWorkspace,
 };
@@ -20,6 +21,7 @@ use super::{binding, dock};
 use crate::platform::ComposerFocus;
 use crate::platform::panel::serving::{self, Slot};
 use crate::platform::panel::{self, Location, Placement, Shaped};
+use crate::platform::popout::visibility::Sight;
 use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
 
@@ -38,8 +40,6 @@ type PopoutSeen = fn() -> Option<(bool, bool)>;
 thread_local! {
     /// What a test has the pop-out's window report, in `AppKit`'s place.
     static POPOUT_SEEN: Cell<Option<PopoutSeen>> = const { Cell::new(None) };
-    /// How often it was brought forward.
-    static BROUGHT: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Whether the typing panel holds the keyboard its opening claimed, which it does until its hide
@@ -58,19 +58,23 @@ pub(crate) fn hold(opening: u64) {
     );
 }
 
-/// Brings the pop-out forward for the request `current` answers for, if it is still shown or
-/// minimized as `seen`; whether it is up once that was asked.
-fn restore(
-    seen: impl Fn() -> Option<(bool, bool)>,
-    current: impl Fn() -> bool,
-    bring: impl FnOnce(),
-) -> bool {
-    let up = || current() && seen().is_some_and(|(shown, small)| !binding::hidden(shown, small));
-    if !up() {
-        return false;
+/// `popout_restore` for the window `seen` may still be restored, read again before each step: one can
+/// run code of ours that ends the request. `AppKit` does what the two ask in turns of its own.
+fn restore<W>(
+    asked: bool,
+    seen: impl Fn() -> Option<W>,
+    activate: impl FnOnce(W),
+    order: impl FnOnce(W),
+    front: impl FnOnce(W) -> bool,
+) -> Option<bool> {
+    let gone = Some(false);
+    if !asked {
+        let Some(window) = seen() else { return gone };
+        activate(window);
+        let Some(window) = seen() else { return gone };
+        order(window);
     }
-    bring();
-    up()
+    seen().map_or(gone, |window| front(window).then_some(true))
 }
 
 fn key_panel_and_field(opening: u64, field: Option<NodeId>) -> Option<ComposerFocus> {
@@ -187,20 +191,25 @@ impl crate::platform::Panels for super::Mac {
         MainThreadMarker::new().is_some_and(binding::popout_hidden)
     }
 
-    /// The app becomes active and the window key in later turns, so this confirms only that they
-    /// were asked to and that the window is still up.
-    fn popout_restore(current: impl Fn() -> bool) -> bool {
-        #[cfg(test)]
-        if let Some(seen) = POPOUT_SEEN.get() {
-            return restore(seen, current, || BROUGHT.set(BROUGHT.get() + 1));
-        }
-        MainThreadMarker::new().is_some_and(|mtm| {
-            restore(
-                || binding::popout_seen(mtm),
-                current,
-                || binding::bring_popout(mtm),
-            )
-        })
+    fn popout_restore(asked: bool, current: impl Fn() -> bool) -> Option<bool> {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Some(false);
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let seen = || {
+            let window = binding::popout(mtm).filter(|_| current())?;
+            // One on screen before Kumochi was hidden comes back with it.
+            let up = window.isVisible() || app.isHidden();
+            (!binding::hidden(up, window.isMiniaturized())).then_some(window)
+        };
+        #[expect(
+            deprecated,
+            reason = "macOS can turn down a plain activate() from an app that isn't in front"
+        )]
+        let activate = |_| app.activateIgnoringOtherApps(true);
+        let order = |window: Retained<NSWindow>| window.makeKeyAndOrderFront(None);
+        let front = |window: Retained<NSWindow>| binding::sight(&window, mtm) == Sight::Focused;
+        restore(asked, seen, activate, order, front)
     }
 
     const POPOUT_CAN_REOPEN: bool = true;
@@ -379,23 +388,36 @@ mod tests {
         }
     }
 
-    /// Mutations: answer `false` whatever the window reports, as the Mac did, or never bring it
-    /// forward; bring a hidden one, or for a request that is over; confirm one that went meanwhile.
+    /// Mutations: answer `false` at once, as the Mac did; confirm a window that was only asked for;
+    /// ask again on a later look; go on to order it, or confirm it, once the request is over.
     #[test]
-    fn a_shortcut_brings_forward_a_popout_that_is_shown_or_minimized() {
-        let cases: [(PopoutSeen, bool, (bool, u32)); 6] = [
-            (|| Some((true, false)), true, (true, 1)),
-            (|| Some((false, true)), true, (true, 1)),
-            (|| Some((false, false)), true, (false, 0)),
-            (|| None, true, (false, 0)),
-            (|| Some((true, false)), false, (false, 0)),
-            (|| Some((BROUGHT.get() == 0, false)), true, (false, 1)),
-        ];
-        for (case, (seen, current, came)) in cases.into_iter().enumerate() {
-            POPOUT_SEEN.set(Some(seen));
-            BROUGHT.set(0);
-            let restored = <Mac as Panels>::popout_restore(|| current);
-            assert_eq!((restored, BROUGHT.get()), came, "case {case}");
+    fn a_restore_asks_for_the_window_once_and_confirms_it_only_in_front() {
+        // Whether it was asked for before, the steps its request outlives and the one that has it in
+        // front, then the answer and the steps taken.
+        for (asked, lives, front, answer, taken) in [
+            (false, 9, 2, Some(true), 2),
+            (false, 9, 9, None, 2),
+            (true, 9, 0, Some(true), 0),
+            (true, 9, 9, None, 0),
+            (false, 0, 0, Some(false), 0),
+            (false, 1, 1, Some(false), 1),
+            (false, 2, 2, Some(false), 2),
+            (true, 0, 0, Some(false), 0),
+        ] {
+            let steps = Cell::new(0);
+            let step = |nth: u32| assert_eq!(steps.replace(nth + 1), nth, "in order");
+            let restored = restore(
+                asked,
+                || (steps.get() < lives).then_some(()),
+                |()| step(0),
+                |()| step(1),
+                |()| steps.get() >= front,
+            );
+            assert_eq!(
+                (restored, steps.get()),
+                (answer, taken),
+                "{asked} {lives} {front}"
+            );
         }
     }
 

@@ -1926,9 +1926,9 @@ The pop-out (`popout.rs`) owns the shared lifetime. `platform::Panels::popout_hi
 a hide, and `popout_restore` confirms a shortcut restore that is shown and in front. On Windows
 both read the window that `WINDOW_MARKER` binds. On the Mac the hide readback excludes the host,
 dock and typing panel, then weakly pins the exact window in the marker when neither visible nor
-minimized. The Mac makes the app active and the window key in later turns, so its shortcut restore
-confirms that both were asked for and that the window is up. Where no backend runs, both answer
-`false`. A restore that's never confirmed grants no tab.
+minimized. The Mac makes the app active and the window key in turns of its own, so its shortcut
+restore asks once, then reads the window until it is out of the Dock with the keyboard or `ANSWER` is
+up. Where no backend runs, both answer `false`. A restore that's never confirmed grants no tab.
 
 A withdrawal reserves the pop-out slot for its generation. Repeats for that generation do nothing,
 and a different opening is refused under its own generation, without clearing the old withdrawal.
