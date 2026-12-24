@@ -4808,10 +4808,11 @@ scrolls, so the title and both buttons stay in view.
 A dialog that closes gives the focus back to the control it took it from. Escape closes one while
 its own window handles the key, but a button has the app remove it, in the main window's turn.
 Upstream's Windows backend looked for the control only in the window handling input, so **Cancel**
-gave nothing back in the dock or the pop-out (OSC-1988). The patch looks in the control's own window
-(`Nav::may_return`): no other dialog covers the control there, and nothing in that window took the
-focus meanwhile. The window takes the keyboard only while it is the active one (`give_back`), so a
-dialog that closes behind another window brings nothing forward.
+gave nothing back in the dock or the pop-out (OSC-1988). The patch remembers the control by its own
+window and gives the focus back there once that window is the active one, no other dialog covers the
+control and nothing in that window took the focus meanwhile (`Nav::give_back`). The backend reports
+one focus for all the windows, so a dialog that closes behind another window neither moves the
+keyboard nor reports a focus until the person is back in its window.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that

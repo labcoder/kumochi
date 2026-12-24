@@ -2874,22 +2874,26 @@ mod tests {
     }
 
     /// The app removes a dialog in the main window's turn, whichever window
-    /// the dialog was in. The button or the field of that window it took the
-    /// focus from gets it back, without the window taking the keyboard from
-    /// the active one, and so does another window's field. A control the app focused meanwhile keeps the focus.
+    /// the dialog was in. The button or the field it took the focus from gets
+    /// it back once its window is the active one. Until then nothing there
+    /// takes the keyboard or reports the focus, which another window may
+    /// have. A control the app focused meanwhile keeps the focus.
     #[test]
     fn a_dialog_the_app_closes_gives_the_focus_back_in_its_own_window() {
-        use nsh_core::{ModalAnimation, ModalConfig, MountItem, ViewProps};
+        use nsh_core::{EventKind, EventMask, ModalAnimation, ModalConfig, MountItem, ViewProps};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
         const WINDOW: NodeId = 7;
         const BUTTON: NodeId = 20;
         const FIELD: NodeId = 21;
         const OTHER: NodeId = 22;
-        const MAIN_FIELD: NodeId = 23;
+        const MAIN_BUTTON: NodeId = 23;
+        const MAIN_FIELD: NodeId = 24;
         const DIALOG: NodeId = 30;
         let app = crate::app::AppView::new(None, Default::default()).unwrap();
         let surface = app.surface();
-        open_test_window(surface, WINDOW, None);
         let main = app.hwnd();
+        let hwnd = open_test_window(surface, WINDOW, None);
+        surface.record_events();
         let apply = |items: Vec<MountItem>| {
             let mut m = surface.mounter.borrow_mut();
             for item in &items {
@@ -2905,14 +2909,19 @@ mod tests {
             (WINDOW, BUTTON, ViewKind::View, 0.0),
             (WINDOW, FIELD, ViewKind::Input, 50.0),
             (WINDOW, OTHER, ViewKind::View, 100.0),
-            (ROOT_ID, MAIN_FIELD, ViewKind::Input, 0.0),
+            (ROOT_ID, MAIN_BUTTON, ViewKind::View, 0.0),
+            (ROOT_ID, MAIN_FIELD, ViewKind::Input, 50.0),
         ] {
             let props = ViewProps {
                 focusable: Some(true),
                 ..Default::default()
             };
+            let mut events = EventMask::default();
+            events.set(EventKind::Focus, true);
+            events.set(EventKind::Blur, true);
             apply(vec![
                 MountItem::Create { id, kind },
+                MountItem::Events { id, events },
                 MountItem::ViewProps {
                     id,
                     props: Box::new(props),
@@ -2928,11 +2937,13 @@ mod tests {
                 },
             ]);
         }
-        let view = |id| surface.view(id).unwrap();
-        let focused = || {
-            let field = crate::text_input::focused(surface).map(|v| v.id());
-            let control = crate::keyboard::focused_in(surface, WINDOW).map(|v| v.id());
-            (control, field)
+        let focus = |id| {
+            let view = surface.view(id).unwrap();
+            if view.kind() == ViewKind::Input {
+                crate::text_input::focus(&view);
+            } else {
+                assert!(crate::keyboard::focus_control(surface, &view));
+            }
         };
         let open = || {
             apply(vec![
@@ -2961,73 +2972,89 @@ mod tests {
                 MountItem::Delete { id: DIALOG },
             ]);
         };
-
-        // Closes the dialog while the main window is the active one: the
-        // window with the keyboard before, then after.
-        let close_behind_main = || {
-            use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
-            // SAFETY: the test app's own windows, on their thread.
-            let before = unsafe {
-                let _ = SetFocus(Some(app.hwnd()));
-                GetFocus()
-            };
-            close();
-            // SAFETY: a plain query of this thread's focus.
-            (before, unsafe { GetFocus() })
+        // SAFETY: the test app's own windows, on their thread.
+        let keyboard_to = |hwnd| drop(unsafe { SetFocus(Some(hwnd)) });
+        // SAFETY: a plain query of this thread's focus.
+        let keyboard = || unsafe { GetFocus() };
+        // The views that reported taking or losing the focus since the last
+        // call.
+        let reported = || -> Vec<_> {
+            let events = surface.take_events().into_iter();
+            events
+                .filter(|(_, kind, _)| matches!(kind, EventKind::Focus | EventKind::Blur))
+                .map(|(id, kind, _)| (id, kind))
+                .collect()
         };
 
         let mut seen = Vec::new();
-        assert!(crate::keyboard::focus_control(surface, &view(BUTTON)));
-        seen.push(("the button", focused()));
-        open();
-        seen.push(("a dialog over the button", focused()));
-        let after_button = close_behind_main();
-        seen.push(("closed over the button", focused()));
+        let mut expected = Vec::new();
+        for (opener, sibling) in [(BUTTON, MAIN_FIELD), (FIELD, MAIN_BUTTON)] {
+            // Closed in the active window.
+            focus(opener);
+            open();
+            keyboard_to(hwnd);
+            reported();
+            close();
+            seen.push(("closed in front", opener, keyboard(), reported()));
+            expected.push((
+                "closed in front",
+                opener,
+                hwnd,
+                vec![(opener, EventKind::Focus)],
+            ));
 
-        crate::text_input::focus(&view(FIELD));
-        seen.push(("the field", focused()));
-        open();
-        seen.push(("a dialog over the field", focused()));
-        let after_field = close_behind_main();
-        seen.push(("closed over the field", focused()));
+            // Closed behind the main window, where a control took the focus.
+            open();
+            keyboard_to(main);
+            focus(sibling);
+            reported();
+            close();
+            seen.push(("closed behind", opener, keyboard(), reported()));
+            expected.push(("closed behind", opener, main, vec![]));
+            keyboard_to(hwnd);
+            let mut back = reported();
+            back.retain(|(id, _)| *id == opener);
+            seen.push(("its window is back", opener, keyboard(), back));
+            expected.push((
+                "its window is back",
+                opener,
+                hwnd,
+                vec![(opener, EventKind::Focus)],
+            ));
+        }
 
-        assert!(crate::keyboard::focus_control(surface, &view(BUTTON)));
+        // A dialog that took both windows' focus.
+        focus(MAIN_FIELD);
+        focus(BUTTON);
         open();
-        assert!(crate::keyboard::focus_control(surface, &view(OTHER)));
+        reported();
+        keyboard_to(hwnd);
         close();
-        seen.push(("another control focused meanwhile", focused()));
+        seen.push(("both", BUTTON, keyboard(), reported()));
+        expected.push(("both", BUTTON, hwnd, vec![(BUTTON, EventKind::Focus)]));
+        keyboard_to(main);
+        seen.push(("both", MAIN_FIELD, keyboard(), reported()));
+        expected.push((
+            "both",
+            MAIN_FIELD,
+            main,
+            vec![(MAIN_FIELD, EventKind::Focus)],
+        ));
 
-        crate::text_input::focus(&view(MAIN_FIELD));
-        assert!(crate::keyboard::focus_control(surface, &view(BUTTON)));
-        seen.push(("a field of the main window too", focused()));
+        // The app focused another control before it closed the dialog.
+        focus(BUTTON);
         open();
-        seen.push(("a dialog over the button again", focused()));
+        keyboard_to(hwnd);
+        focus(OTHER);
+        reported();
         close();
-        seen.push(("closed with both", focused()));
+        seen.push(("another focused", OTHER, keyboard(), reported()));
+        expected.push(("another focused", OTHER, hwnd, vec![]));
 
         close_all(surface);
         // SAFETY: the test app host window.
-        let _ = unsafe { DestroyWindow(app.hwnd()) };
-        assert_eq!(
-            seen,
-            [
-                ("the button", (Some(BUTTON), None)),
-                ("a dialog over the button", (None, None)),
-                ("closed over the button", (Some(BUTTON), None)),
-                ("the field", (None, Some(FIELD))),
-                ("a dialog over the field", (None, None)),
-                ("closed over the field", (None, Some(FIELD))),
-                ("another control focused meanwhile", (Some(OTHER), None)),
-                (
-                    "a field of the main window too",
-                    (Some(BUTTON), Some(MAIN_FIELD))
-                ),
-                ("a dialog over the button again", (None, None)),
-                ("closed with both", (Some(BUTTON), Some(MAIN_FIELD))),
-            ]
-        );
-        assert_eq!(after_button, (main, main), "the button's window stays back");
-        assert_eq!(after_field, (main, main), "the field's window stays back");
+        let _ = unsafe { DestroyWindow(main) };
+        assert_eq!(seen, expected);
     }
 
     /// The keys scroll the scroll view under the pointer in a window of the
