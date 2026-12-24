@@ -2691,6 +2691,47 @@ fn a_spoken_task_lost_before_it_was_saved_opens_as_new_with_its_words() {
     assert_eq!(typed(&sent), [], "nothing is sent by itself");
 }
 
+/// A spoken task the brain saved stays the tab's, though its receipt came before its name and the
+/// brain was then lost with the tab away. Mutation: forget the early receipt.
+#[test]
+fn a_spoken_task_saved_before_it_was_named_stays_the_tab_s_when_the_brain_is_lost() {
+    use kumochi_protocol::message::{DataToShell, GestureId, Incarnation};
+    let gesture = GestureId(1);
+    let (mut shell, visit, _sent, _heard) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    let chat = Visit::new(Host::Panel(1));
+    let enter = NativeEvent::Chat(chat.clone(), chat::Input::Enter);
+    let _ = shell.native(enter, Instant::now());
+    let source = box_field(&mut shell, &chat);
+    hold_tests::sent(&mut shell);
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldStored { gesture },
+        bytes: 40,
+    });
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(9),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Hold { gesture }),
+    });
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Task(ThreadId(9)));
+    leave_box(&mut shell, &chat, source, "");
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.chat_settle(Instant::now());
+    let next = kumochi_shell_core::link::Session::detached(2, Incarnation(2));
+    let _ = shell.apply(LinkEvent::Connected(next));
+    let _ = shell.apply(settings_at(2, DockPosition::Center));
+    let again = Visit::new(Host::Panel(1));
+    let opened = intend(&mut shell, &again, TasksInput::Enter(String::new()));
+    let kept = matches!(opened, Some(Opened::Task { id, .. }) if id == ThreadId(9));
+    assert!(kept, "{opened:?}");
+}
+
 /// The tab that shows a lost task goes from New to the list once another brain is up, as New always
 /// does, and never back to the task. Mutation: leave input's target on the lost task.
 #[test]
