@@ -391,21 +391,23 @@ impl Coordinator {
             .iter()
             .any(|open| open.name == ToolName::Draw && !open.clean_draw(&current.draw_calls));
         current.draw_failed |= failed;
-        current.refused_draws += u32::from(failed && compact_build.is_some());
+        let refused = |open: &Open| {
+            matches!(open.output, Some(ToolOutput::Error(_)))
+                || (open.name == ToolName::Draw
+                    && current
+                        .ledger
+                        .stopped(&current.model_caller(open.call.clone()).key()))
+        };
+        let after_error = current.tools.open.iter().any(refused);
+        // A call that had nothing new to draw isn't clean, but nothing refused it.
+        current.refused_draws += u32::from(after_error && compact_build.is_some());
         current.finishing = !calling;
         let mut items = std::mem::take(&mut current.tools.items);
         items.sort_by_key(|(index, _)| *index);
         let mut key_calls = std::mem::take(&mut current.tools.key_calls);
         key_calls.sort_by_key(|(index, _)| *index);
         current.tools.item_bytes = 0;
-        let after_error = facts::of(connection.kind).repair_notes
-            && current.tools.open.iter().any(|open| {
-                matches!(open.output, Some(ToolOutput::Error(_)))
-                    || (open.name == ToolName::Draw
-                        && current
-                            .ledger
-                            .stopped(&current.model_caller(open.call.clone()).key()))
-            });
+        let after_error = facts::of(connection.kind).repair_notes && after_error;
         let mut calls = current.take_round_calls();
         let recipient = current.picture_recipient.as_ref();
         let picture_model = recipient.map(|to| to.model.clone());

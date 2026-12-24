@@ -373,8 +373,8 @@ pub(super) struct RunLedger {
     /// A call failed, so the next calls are the repair round.
     failed: bool,
     exhausted: bool,
-    /// The build whose compact call was refused for marks on one spot. A later one's are drawn.
-    same_spot: Option<BuildKey>,
+    /// The round whose compact call was refused for marks on one spot. A later one's are drawn.
+    same_spot: Option<u32>,
     /// The shell refused a step it committed, or the scene holding one.
     pub(super) shell_refused: bool,
     /// A replacement it drew failed before anything of it was shown, so this thread's earlier
@@ -591,14 +591,14 @@ impl Drawing {
         } else {
             Err(small::SmallError::StaleTarget)
         };
-        let (run, build) = (call.run, call.build);
+        let (run, round) = (call.run, call.build.map(|build| build.round));
         let told = self
             .runs
             .iter()
             .find(|ledger| ledger.run == run)
             .and_then(|ledger| ledger.same_spot);
-        // A round's calls were written together, so only a later one has read the refusal.
-        let same_spot = if told.is_none() || told == build {
+        // A round's calls were written together, so only a later round has read the refusal.
+        let same_spot = if told.is_none() || told >= round {
             small::SameSpot::Refused
         } else {
             small::SameSpot::Drawn
@@ -625,7 +625,7 @@ impl Drawing {
             }
             Err(error) => {
                 if matches!(error, small::SmallError::SameSpot) {
-                    self.ledger(run).same_spot = build;
+                    self.ledger(run).same_spot = round;
                 }
                 self.end(at, Some(error.call_error()), out);
                 None

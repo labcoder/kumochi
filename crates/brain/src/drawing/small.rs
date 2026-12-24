@@ -505,6 +505,9 @@ fn expand_inner<'a>(
     let shapes = match (shapes, &links) {
         (Some(raw), Some(links)) if serde_json::from_str::<[IgnoredAny; 0]>(raw.get()).is_err() => {
             let lost = read_shapes(&raw).map_or_else(|_| Vec::new(), |shapes| lost(&shapes, links));
+            if links.len() + lost.len() > MAX_ITEMS {
+                return Err(SmallError::TooLarge);
+            }
             if !lost.is_empty() {
                 return Err(SmallError::LooseBox(lost));
             }

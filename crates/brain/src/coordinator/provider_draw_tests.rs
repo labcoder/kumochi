@@ -5872,6 +5872,74 @@ fn a_second_compact_call_of_the_round_draws_after_the_first() {
 }
 
 #[test]
+fn only_a_refused_compact_call_counts_towards_losing_the_tool() {
+    use kumochi_protocol::message::ConnectionKind;
+
+    for (name, second, counted) in [
+        (
+            "already-drawn",
+            r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
+            3,
+        ),
+        (
+            "refused",
+            r#"{"alt":"Park","links":[{"from":"Zoo","to":"Gate","stage":3},{"from":"Gate","to":"Path"}]}"#,
+            4,
+        ),
+    ] {
+        let scratch = Scratch::new(name);
+        let mut store = store(&scratch);
+        let tool = crate::context::window::Window::of(None)
+            .limits()
+            .draw
+            .expect("compact offer");
+        let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+        core.current(R).expect("the run").refused_draws = 3;
+        for (call, args) in [
+            (
+                "first",
+                r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
+            ),
+            ("second", second),
+        ] {
+            start(&mut core, call);
+            ready(&mut core, call, args);
+        }
+        let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+        let mut effects = drain(&mut core, &mut store, finished);
+        let scene = saved_scene_ids(&store)[0];
+        let prepared = core
+            .handle(Input::Drawing(crate::drawing::Input::StepReady {
+                run: R,
+                scene,
+                index: 0,
+            }))
+            .expect("prepared the drawing");
+        effects.extend(drain(&mut core, &mut store, prepared));
+        let mut results = Vec::new();
+        for effect in effects {
+            if let Effect::Store(StoreOp::CommitCall(call)) = effect {
+                let outcome = store.commit_call(&call).expect("durable result");
+                let stored = core
+                    .handle(Input::CallCommitted {
+                        key: call.key,
+                        outcome,
+                        then: None,
+                    })
+                    .expect("result acknowledgement");
+                results.extend(stored.into_iter().filter_map(|effect| match effect {
+                    Effect::Store(StoreOp::RoundItems(round)) => Some(round.calls.len()),
+                    _ => None,
+                }));
+            }
+        }
+        assert_eq!(results, [2], "{name}");
+        let current = core.current(R).expect("the run");
+        assert_eq!(current.refused_draws, counted, "{name}");
+    }
+}
+
+#[test]
 fn a_cloud_replacement_refused_before_first_paint_keeps_the_original_saved_diagram() {
     use crate::drawing::Input as DrawInput;
 

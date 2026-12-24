@@ -729,13 +729,13 @@ fn marks_on_one_spot_are_refused_until_the_model_has_read_so_once_an_answer() {
     const SEAL: &str = r#"{"alt":"Seal","shapes":[{"kind":"circle"},{"kind":"circle"}]}"#;
     let mut drawing = Drawing::default();
     let mut store = Store::default();
-    let mut call = |run, round, id| {
+    let mut call = |run, round, attempt, id| {
         drawing.local_author(RunId(run), LOCAL);
         let mut input = local(run, id, drawing.small_targets(THREAD, LOCAL), SEAL);
         let Input::SmallCall { build, .. } = &mut input else {
             unreachable!()
         };
-        build.round = round;
+        (build.round, build.attempt) = (round, attempt);
         let out = store.run(&mut drawing, input);
         (out.calls[0].drawn.len(), out.calls[0].error.clone())
     };
@@ -743,10 +743,11 @@ fn marks_on_one_spot_are_refused_until_the_model_has_read_so_once_an_answer() {
         0,
         Some(super::super::small::SmallError::SameSpot.call_error()),
     );
-    assert_eq!(call(1, 1, "one"), refused);
-    assert_eq!(call(1, 1, "beside"), refused);
-    assert_eq!(call(1, 2, "meant"), (1, None));
-    assert_eq!(call(2, 1, "next"), refused);
+    assert_eq!(call(1, 1, 1, "one"), refused);
+    assert_eq!(call(1, 1, 1, "beside"), refused);
+    assert_eq!(call(1, 1, 2, "rebuilt"), refused);
+    assert_eq!(call(1, 2, 3, "meant"), (1, None));
+    assert_eq!(call(2, 1, 4, "next"), refused);
 }
 
 #[test]

@@ -615,6 +615,14 @@ fn byte_and_small_offer_item_bounds_accept_the_limit_and_refuse_one_more() {
         new(&staged(MAX_ITEMS + 1)).unwrap_err(),
         SmallError::TooLarge
     );
+    let beside = |last| {
+        let shape = r#""shapes":[{"kind":"square","text":"C"}],"#;
+        new(&staged(last).replacen('{', &format!("{{{shape}"), 1)).unwrap_err()
+    };
+    let stage = MAX_ITEMS - 1;
+    let last = json!({"from":"C","stage":stage});
+    assert_eq!(beside(stage), SmallError::LooseBox(vec![last]));
+    assert_eq!(beside(MAX_ITEMS), SmallError::TooLarge, "no room to add it");
     let shapes =
         |count| json!({"alt":"x","shapes":vec![json!({"kind":"circle"}); count]}).to_string();
     assert_eq!(
