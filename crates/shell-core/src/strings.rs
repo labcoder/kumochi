@@ -486,6 +486,7 @@ texts! {
     LocalCheck => "settings-local-check",
     LocalRemove => "settings-local-remove",
     LocalRemote => "settings-local-remote",
+    LocalUnavailable => "settings-local-unavailable",
     LocalTextOnly => "settings-local-text-only",
     LocalMore => "settings-local-more",
     LocalFits => "settings-local-fits",

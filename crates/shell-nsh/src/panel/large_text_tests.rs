@@ -1,7 +1,7 @@
 //! Settings in the dock and the window at larger text: nothing is cut and nothing overlaps.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -21,7 +21,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{
     Focus, Intent, Navigation, Section, SettingsTarget,
 };
-use kumochi_shell_core::runs::EraseStatus;
+use kumochi_shell_core::runs::{EraseStatus, NotSent};
 use kumochi_shell_core::settings::{
     Field, LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion, MicrophoneAccess,
     MicrophoneDevice, Settings as Prefs, TaskbarChoice, Update,
@@ -32,6 +32,7 @@ use nsh_core::element::AnyElement;
 
 use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowKind, WindowOptions};
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
+use nsh_core::tailwind::state;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     Accessibility, AccessibilityRole, Bounds, Checked, Command, Core, EdgeInsets, EventKind,
@@ -1538,10 +1539,13 @@ impl Saving {
         texts.map(|(.., text)| text).collect()
     }
 
-    /// The newest control of this role and name, and what screen readers hear of it.
+    /// The newest control that now has this role and name, and what screen readers hear of it.
     fn named(&self, role: AccessibilityRole, name: &str) -> (NodeId, &Accessibility) {
+        let mut heard = HashSet::new();
         let mut props = self.page.items.iter().rev().filter_map(|item| match item {
-            MountItem::ViewProps { id, props } => Some((*id, &props.accessibility)),
+            MountItem::ViewProps { id, props } if heard.insert(*id) => {
+                Some((*id, &props.accessibility))
+            }
             _ => None,
         });
         let found = props.find(|(_, a)| a.role == role && a.label.as_deref() == Some(name));
@@ -1567,6 +1571,25 @@ impl Saving {
             .collect();
         SENT.set(Some(sent));
         presses
+    }
+
+    /// The keyboard focus comes to the control `id`.
+    fn focus(&mut self, id: NodeId) {
+        self.focus_event(id, state::FOCUSED, EventKind::Focus);
+    }
+
+    /// It leaves `id` for nothing else on the page.
+    fn blur(&mut self, id: NodeId) {
+        self.focus_event(id, 0, EventKind::Blur);
+    }
+
+    fn focus_event(&mut self, id: NodeId, states: u16, event: EventKind) {
+        self.page.core.set_states(id, states);
+        self.page
+            .core
+            .component_event(id, event, &EventPayload::None);
+        self.page.core.run_frame(nsh_core::time::now());
+        self.page.settle();
     }
 
     /// What screen readers hear of the control named `label` after its name.
@@ -2022,8 +2045,8 @@ fn a_screen_reader_hears_the_notes_under_a_local_model() {
     {
         let (_, radio) = page.named(AccessibilityRole::Radio, row.name.as_str());
         assert_eq!(
-            radio.description.as_deref().map(str::to_owned),
-            notes.map(|text| catalog().get(text))
+            radio.description.as_deref().unwrap_or_default(),
+            notes.map_or_else(String::new, |text| catalog().get(text))
         );
         assert_eq!(radio.state.disabled, row.blocked);
     }
@@ -2051,6 +2074,187 @@ fn a_local_model_keeps_its_radio_while_it_is_listed() {
     page.show(move |s| s.local = Some(Arc::new(after)));
     let (same, now) = page.named(AccessibilityRole::Radio, "gemma4:12b");
     assert_eq!((same, now.state.checked), (radio, Some(Checked::True)));
+}
+
+/// Someone on a model's radio stays there when its notes change, when the server's list first arrives
+/// and moves it to the suggested models, and when it can no longer be picked. A press on it then asks
+/// nothing, its name says so, and it's disabled once the focus leaves, since the system takes the focus
+/// from a disabled control. Mutations: know a row by its notes; give each list its own rows; disable it
+/// at once; name it the same throughout.
+#[test]
+fn a_focused_local_model_keeps_its_radio() {
+    let show = |page: &mut Saving, chosen, notes: &[Text]| {
+        let mut row = local_rows(chosen).remove(0);
+        (row.notes, row.blocked) = (notes.to_vec(), notes.contains(&Text::LocalRemote));
+        page.show(move |s| {
+            s.local = Some(Arc::new(LocalSection {
+                rows: vec![row],
+                ..local_server(None)
+            }));
+        });
+    };
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    show(&mut page, None, &[]);
+    let radio = page.named(AccessibilityRole::Radio, "gemma4:12b").0;
+    page.focus(radio);
+    for notes in [&[Text::LocalTextOnly][..], &[Text::LocalRemote], &[]] {
+        show(&mut page, None, notes);
+        let name = if notes.contains(&Text::LocalRemote) {
+            "gemma4:12b, unavailable"
+        } else {
+            "gemma4:12b"
+        };
+        let (same, now) = page.named(AccessibilityRole::Radio, name);
+        assert_eq!((same, now.state.disabled), (radio, false), "{notes:?}");
+        let said = now.description.as_deref().unwrap_or_default();
+        assert_eq!(
+            said,
+            notes
+                .first()
+                .map_or(String::new(), |text| catalog().get(*text))
+        );
+        let words = page.words();
+        assert!(
+            notes
+                .iter()
+                .all(|text| words.contains(&catalog().get(*text)))
+        );
+        let asks = usize::from(!notes.contains(&Text::LocalRemote));
+        assert_eq!(page.press_local(radio).len(), asks, "{notes:?}");
+    }
+    show(&mut page, None, &[Text::LocalRemote]);
+    page.blur(radio);
+    let (same, now) = page.named(AccessibilityRole::Radio, "gemma4:12b");
+    assert_eq!((same, now.state.disabled), (radio, true));
+
+    show(&mut page, Some(0), &[]);
+    page.focus(radio);
+    let best = "Gemma 4 12B · Recommended";
+    for suggested in [true, false] {
+        page.show(move |s| {
+            let mut local = local_server(None);
+            if suggested {
+                local.suggested = vec![LocalSuggestion {
+                    tier: LocalTier::Balanced,
+                    best: true,
+                    memory: Memory::Graphics(11 << 30),
+                    row: Some(local.rows.remove(0)),
+                }];
+            }
+            s.local = Some(Arc::new(local));
+        });
+        let name = if suggested { best } else { "gemma4:12b" };
+        let (same, now) = page.named(AccessibilityRole::Radio, name);
+        assert_eq!((same, now.state.checked), (radio, Some(Checked::True)));
+    }
+}
+
+/// A saved model that has the focus is scrolled to when the server's list arrives and puts it last, and
+/// one without the focus moves nothing. Mutations: don't scroll; scroll without the focus.
+#[test]
+fn a_focused_local_model_stays_in_view_as_the_list_arrives() {
+    for focused in [true, false] {
+        let mut page = Saving::open(Section::Models, 520.0, 1.0);
+        let saved = local_rows(Some(0)).remove(0);
+        let mut rows: Vec<_> = (0..24)
+            .map(|place| {
+                let id = LocalModelId::new(&format!("other:{place}b")).expect("an id");
+                LocalRow {
+                    name: id.shown(),
+                    model: id,
+                    chosen: false,
+                    ..saved.clone()
+                }
+            })
+            .collect();
+        rows.push(saved.clone());
+        let show = |page: &mut Saving, rows| {
+            page.show(move |s| {
+                s.local = Some(Arc::new(LocalSection {
+                    rows,
+                    ..local_server(None)
+                }));
+            });
+        };
+        show(&mut page, vec![saved]);
+        let radio = page.named(AccessibilityRole::Radio, "gemma4:12b").0;
+        if focused {
+            page.focus(radio);
+        }
+        let before = page.page.items.len();
+        show(&mut page, rows);
+        let section = page.page.scrolls()[1];
+        let scrolled: Vec<_> = page.page.items[before..]
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::ScrollTo { y, .. },
+                } if *id == section => Some(*y),
+                _ => None,
+            })
+            .collect();
+        if !focused {
+            assert_eq!(scrolled, []);
+            continue;
+        }
+        let [to] = scrolled[..] else {
+            panic!("one scroll: {scrolled:?}")
+        };
+        let view = page.page.bounds(section).expect("the section");
+        let shown = page.page.bounds(radio).expect("the radio");
+        assert!(shown.bottom() > view.bottom(), "it left the view");
+        assert!(
+            shown.origin.y - to >= view.origin.y && shown.bottom() - to <= view.bottom(),
+            "{shown:?} less {to:?} in {view:?}"
+        );
+    }
+}
+
+/// The buttons of Privacy stay mounted, and so keep the focus, while the words of their rows change
+/// and while anything else in the shell does. Mutation: read the screen where a button is made.
+#[test]
+fn privacys_buttons_stay_while_their_rows_say_something_else() {
+    type Shown = fn(&mut Screen);
+
+    let mut page = Saving::open(Section::Privacy, 520.0, 1.0);
+    page.show(|s| (s.status, s.assistant) = (EraseStatus::Available, "Kumo".to_owned()));
+    let buttons = |page: &Saving| {
+        let title = |text| catalog().with_names(text, "Kumo");
+        [
+            (title(Text::ClearChatTitle), Text::ClearChatOpen),
+            (title(Text::EraseTitle), Text::EraseOpen),
+            (title(Text::PrivacyFiles), Text::PrivacyOpenFolder),
+        ]
+        .map(|(row, button)| {
+            let name = format!("{row}, {}", catalog().get(button));
+            page.named(AccessibilityRole::Button, &name).0
+        })
+    };
+    let mounted = buttons(&page);
+    let changes: [(Shown, Option<Text>); 4] = [
+        (|s| s.appearance_error.kumo_rate = true, None),
+        (
+            |s| Arc::make_mut(&mut s.privacy).folder_failed = true,
+            Some(Text::PrivacyFolderFailed),
+        ),
+        (
+            |s| Arc::make_mut(&mut s.privacy).clear_said = Some(Text::ClearChatRemnantsStay),
+            Some(Text::ClearChatRemnantsStay),
+        ),
+        (
+            |s| s.status = EraseStatus::NotSent(NotSent::Unsent),
+            Some(Text::EraseUnsent),
+        ),
+    ];
+    for (change, says) in changes {
+        page.show(change);
+        assert_eq!(buttons(&page), mounted, "{says:?}");
+        if let Some(says) = says {
+            let says = catalog().with_names(says, "Kumo");
+            assert!(page.words().contains(&says), "{says}");
+        }
+    }
 }
 
 /// The suggested models come first by their own names, the best one marked, and each says what is
