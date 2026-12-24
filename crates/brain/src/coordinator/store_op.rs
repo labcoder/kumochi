@@ -806,7 +806,8 @@ impl StoreOp {
             | Self::CommitStep { run, .. }
             | Self::EndRun { run, .. } => Input::StoreFailed { run: *run },
             Self::RoundItems(round) => Input::StoreFailed { run: round.run },
-            Self::FallBack { run, .. } => Input::FellBack {
+            Self::FallBack { thread, run, .. } => Input::FellBack {
+                thread: *thread,
                 run: *run,
                 stored: false,
             },

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{
     ConnectionKind, ControlToShell, DataToShell, DeliveryProof, ErrorKey, FallbackReason,
-    ModelName, RunId, ScreenClass,
+    ModelName, RunId, ScreenClass, ThreadId,
 };
 
 use super::availability::Arrived;
@@ -197,21 +197,18 @@ impl Coordinator {
             }
             Availability::Ready(_) | Availability::Finding => return false,
         };
-        hold.thread == Some(self.main_thread)
-            && self
-                .passed_over(hold.kind(), reason, Proof::Unsent)
-                .is_some()
+        self.passed_over(hold.kind(), reason, Proof::Unsent)
+            .is_some()
             && self.local_ready(&hold.arrived).is_some()
     }
 
     /// The local server `run` may move to after its cloud model failed with `proof`, and what
-    /// the chat says of it: only in Kumo's chat, once, with nothing answered, and only to the
-    /// server that was ready when the message arrived and still is. A hold that was cancelled,
-    /// whatever cancelled it, never goes on: a model going out doesn't cancel one that may move.
+    /// the chat says of it: only once, with nothing answered, and only to the server that was ready
+    /// when the message arrived and still is. A hold that was cancelled, whatever cancelled it, never
+    /// goes on: a model going out doesn't cancel one that may move.
     fn fallback(&self, run: &Run, proof: Option<Proof>) -> Option<(LocalArrival, FellBack)> {
         let silent = run.progress.text_bytes == 0 && run.steps == 0 && !run.tools.calling();
-        if run.thread != self.main_thread
-            || run.fallback.is_some()
+        if run.fallback.is_some()
             || (run.hold.as_ref()).is_some_and(|hold| hold.cancel.load(Ordering::SeqCst))
             || !run.picture_moves()
             || !silent
@@ -288,11 +285,13 @@ impl Coordinator {
 
     /// The store recorded a move, so the chat's lines changed even if the run has ended since. One
     /// that hasn't builds on the local server with a fresh deadline.
-    pub(super) fn fell_back(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
-        // Only Kumo's chat holds a move.
-        effects.push(Effect::Data(DataToShell::EventsChanged {
-            thread: self.main_thread,
-        }));
+    pub(super) fn fell_back(
+        &mut self,
+        thread: ThreadId,
+        run: RunId,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
+        effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
         let Ok(current) = self.current(run) else {
             return Ok(());
         };

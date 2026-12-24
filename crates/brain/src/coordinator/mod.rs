@@ -487,6 +487,8 @@ pub enum Input {
     },
     /// The store answered [`StoreOp::FallBack`].
     FellBack {
+        /// The run's conversation.
+        thread: ThreadId,
         /// The run.
         run: RunId,
         /// Whether it's the local server's now; nothing changed otherwise.
@@ -1713,8 +1715,14 @@ impl Coordinator {
                 }
                 self.store_failed(run, Some(reason), &mut effects)?;
             }
-            Input::FellBack { run, stored: true } => self.fell_back(run, &mut effects)?,
-            Input::FellBack { run, stored: false } => self.not_moved(run, &mut effects)?,
+            Input::FellBack {
+                thread,
+                run,
+                stored: true,
+            } => self.fell_back(thread, run, &mut effects)?,
+            Input::FellBack {
+                run, stored: false, ..
+            } => self.not_moved(run, &mut effects)?,
             Input::ShellLost => {
                 self.drawing_input(crate::drawing::Input::RedrawDisconnected, &mut effects)?;
                 self.preview_lost(&mut effects);

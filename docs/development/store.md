@@ -400,7 +400,7 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
 - **A turn that fell back** ([runs.md](runs.md#falling-back)) was stored as the cloud's. `Store::fall_back`
   gives its active run the local server's tag and writes the `fell_back` line in one transaction, so no
   cloud request reads it from then on, whatever the cloud was already sent. It takes only a live
-  run in Kumo's chat that isn't a local server's yet, under a tag that names that same server, and
+  run in a live thread that isn't a local server's yet, under a tag that names that same server, and
   otherwise writes nothing. A `turns_left_out` line the turn was stored with goes when it's about turns
   this server does read. The turn's page kind on failure is `FailedLocal`, and since its words were
   typed for a cloud model, they may go to one again, when the user names it.
