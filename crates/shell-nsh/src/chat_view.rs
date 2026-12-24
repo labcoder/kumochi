@@ -150,6 +150,18 @@ struct Page {
 }
 
 impl Page {
+    /// What the list knows each row by. Older messages of a day part its line from the reader, so
+    /// that line goes by the row under it too: the list must not hold them by it.
+    fn keys(&self) -> Vec<(RowKey, Option<RowKey>)> {
+        let listed = |key| *self.list_keys.get(key).unwrap_or(key);
+        let rows = self.rows.iter().enumerate();
+        rows.map(|(at, (key, _))| {
+            let under = matches!(key, RowKey::Day(_)).then(|| self.rows.get(at + 1));
+            (listed(key), under.flatten().map(|(key, _)| listed(key)))
+        })
+        .collect()
+    }
+
     fn stored_key(&self, key: RowKey) -> RowKey {
         self.alias.as_ref().map_or(key, |alias| alias.stored(key))
     }
@@ -605,8 +617,6 @@ enum Viewport {
     FollowingEnd(Size<Points>),
     NeedsMeasurement,
     OffsetNotInstalled,
-    /// At the very start, by a sample that measured nothing.
-    AtStart,
 }
 
 /// The list's end.
@@ -776,10 +786,8 @@ impl List {
                         .replace(self.row_under(place).or(Some(own)));
                 }
                 // With the new rows, not a frame later: at its very start the list holds no row.
-                let held = matches!(
-                    self.viewport.get(),
-                    Some((v, Viewport::Measured | Viewport::AtStart)) if Some(v) == visit
-                ) && self.hold();
+                let held =
+                    self.viewport.get() == visit.map(|v| (v, Viewport::Measured)) && self.hold();
                 request_animation_frame(move |_| {
                     if self.accepts(visit)
                         && self.width.get_untracked() == width
@@ -797,9 +805,7 @@ impl List {
                             .map(|(_, state)| state)
                         {
                             Some(Viewport::OffsetNotInstalled) => {}
-                            Some(Viewport::NeedsMeasurement | Viewport::AtStart) => {
-                                self.remeasure();
-                            }
+                            Some(Viewport::NeedsMeasurement) => self.remeasure(),
                             Some(Viewport::Measured | Viewport::FollowingEnd(_))
                                 if reading == Reading::Paused =>
                             {
@@ -949,14 +955,9 @@ impl List {
                 move || c.page.with(|p| p.older),
                 move || self.older_button(|| true),
             ))
-            .keys(move || {
-                c.page.with(|p| {
-                    p.rows
-                        .iter()
-                        .map(|&(key, _)| p.list_keys.get(&key).copied().unwrap_or(key))
-                        .collect::<Vec<_>>()
-                })
-            })
+            .keys(move || c.page.with(Page::keys))
+            // `Wants` asks for pages. Listening makes the list hold its rows at its very start too.
+            .on_load_more_at_start(|| {})
             .estimated_item_size(px(82.0))
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))

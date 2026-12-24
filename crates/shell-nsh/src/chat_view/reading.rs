@@ -218,7 +218,6 @@ impl List {
         if !event.offset_installed {
             self.pause(current);
             self.track_viewport(Viewport::OffsetNotInstalled);
-            self.keep_start(event.offset.y);
             return;
         }
         let same_layout =
@@ -235,7 +234,6 @@ impl List {
                 ScrollIntent::Read(HistoryEdge::Inside)
             };
             self.pause(current);
-            self.keep_start(event.offset.y);
             self.read_after(intent);
             return;
         }
@@ -405,27 +403,6 @@ impl List {
                 None
             })
         })
-    }
-
-    /// Places a reader whose sample measured nothing, if it left them at the very start: the first
-    /// rows always stand in the same place there, and the list holds none of them by itself.
-    fn keep_start(self, offset: Points) {
-        let c = self.conversation;
-        if offset.0 <= CLAMP
-            && let Reading::At(anchor) = c.reading.get_untracked()
-            && let Some((key, _)) = c.page.with_untracked(|p| p.rows.first().copied())
-            && let Some(size) = self.sizes.with(|sizes| sizes.get(&key).copied())
-        {
-            let inset = px(-LIST_TOP);
-            let place = RowPlace {
-                key,
-                size,
-                inset,
-                joined: false,
-            };
-            self.keep_row(Some(anchor), place);
-            self.track_viewport(Viewport::AtStart);
-        }
     }
 
     fn advance_within_row(self, basis: Option<(RowLayout, RowPlace)>, movement: Points) {
