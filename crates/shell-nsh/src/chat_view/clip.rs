@@ -61,8 +61,8 @@ struct Store {
     open: Open,
     player: Signal<Player<VideoFile>>,
     stretch: Stretch,
-    /// An expanded video covers the host the conversation shows in.
-    covered: Signal<bool>,
+    /// The message whose expanded video covers the host the conversation shows in.
+    expanded: Signal<Option<RowKey>>,
 }
 
 impl Clips {
@@ -71,7 +71,7 @@ impl Clips {
             open,
             player: signal(Player::default()),
             stretch,
-            covered: signal(false),
+            expanded: signal(None),
         }))
     }
 
@@ -89,18 +89,18 @@ impl Clips {
         }
     }
 
-    pub(super) fn covered(self) -> bool {
-        self.0.with(|store| store.covered).get()
+    pub(super) fn expanded(self) -> Option<RowKey> {
+        self.0.with(|store| store.expanded).get()
     }
 
-    /// Covers the host while the caller's owner lives.
-    pub(super) fn cover(self) {
-        let covered = self.0.with(|store| store.covered);
-        covered.set(true);
+    /// Covers the host with the video of `row` while the caller's owner lives.
+    pub(super) fn cover(self, row: RowKey) {
+        let expanded = self.0.with(|store| store.expanded);
+        expanded.set(Some(row));
         cleanup(move || {
             // The conversation can be gone by the time its last card is.
-            if covered.try_get().is_some() {
-                covered.set(false);
+            if expanded.try_get().is_some() {
+                expanded.set(None);
             }
         });
     }
@@ -185,7 +185,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
         })
     });
     let turn = computed(move || playing.with(|playing| playing.as_ref().map(|(turn, _)| *turn)));
-    let expansion = Expansion::new(list.visit, turn, button);
+    let expansion = Expansion::new(list, key, turn, button);
     let runs = computed(move || refused.get().is_none() && matches!(state(), Some((_, false))));
     let controls = signal(None::<Controls>);
     stop_out_of_sight(frame, clips, key, expansion);
@@ -255,12 +255,15 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                 .element_ref(&under)
                 .flex_col()
                 .gap(px(8.0))
-                .child(buttons(play_or_pause, button, controls, move |controls| {
-                    controls.row(&words, expansion)
-                }))
+                .child(buttons(
+                    play_or_pause,
+                    controls,
+                    expansion,
+                    move |controls| controls.row(&words, expansion),
+                ))
                 .child(why_not(refused, strings)),
         );
-    expansion.around(list, clips, card)
+    expansion.around(clips, card)
 }
 
 /// The line saying why nothing plays, while something is `refused`.
@@ -279,7 +282,8 @@ fn why_not(refused: Memo<Option<NoPlay>>, strings: Rc<Strings>) -> impl IntoElem
 /// Whether a card's video is over the chat.
 #[derive(Clone, Copy)]
 struct Expansion {
-    visit: Memo<Option<u64>>,
+    list: List,
+    row: RowKey,
     turn: Memo<Option<Turn>>,
     /// The play that was expanded, its visit, and the height its card had in the message.
     opened: Signal<Option<(Turn, u64, Points)>>,
@@ -289,34 +293,38 @@ struct Expansion {
     height: Stored<Points>,
     /// Expand, which is Close while the card is over the chat.
     button: ElementRef,
+    /// Play or Pause.
+    play: ElementRef,
+    /// The focus is on its way back from over the chat.
+    returning: Stored<bool>,
 }
 
 impl Expansion {
-    fn new(visit: Memo<Option<u64>>, turn: Memo<Option<Turn>>, play: ElementRef) -> Self {
+    fn new(list: List, row: RowKey, turn: Memo<Option<Turn>>, play: ElementRef) -> Self {
+        let visit = list.visit;
         let opened = signal(None);
         let now = computed(move || {
             let (of, during, height) = opened.get()?;
             (turn.get() == Some(of) && visit.get() == Some(during)).then_some((during, height))
         });
-        // A play that ends by itself takes the card back, and the focus was in it.
-        effect(move || {
-            if now.with(Option::is_none)
-                && let Some((_, during, _)) = opened.get_untracked()
-            {
-                opened.set(None);
-                if visit.get_untracked() == Some(during) {
-                    play.focus();
-                }
-            }
-        });
-        Self {
-            visit,
+        let expansion = Self {
+            list,
+            row,
             turn,
             opened,
             now,
             height: stored(px(0.0)),
             button: element_ref(),
-        }
+            play,
+            returning: stored(false),
+        };
+        // A play that ends by itself takes the card back, and the focus was in it.
+        effect(move || {
+            if now.with(Option::is_none) && opened.with_untracked(Option::is_some) {
+                expansion.go_back(play);
+            }
+        });
+        expansion
     }
 
     fn over(self) -> bool {
@@ -340,8 +348,10 @@ impl Expansion {
     fn turn(self) {
         if self.now.with_untracked(Option::is_some) {
             self.close();
-        } else if let Some((turn, visit)) =
-            self.turn.get_untracked().zip(self.visit.get_untracked())
+        } else if let Some((turn, visit)) = self
+            .turn
+            .get_untracked()
+            .zip(self.list.visit.get_untracked())
         {
             self.opened.set(Some((turn, visit, self.height.get())));
             self.button.focus();
@@ -349,12 +359,43 @@ impl Expansion {
     }
 
     fn close(self) {
+        self.go_back(self.button);
+    }
+
+    /// Puts the card back in its message, and the focus on `to` there. The system scrolls the chat to
+    /// what takes the focus, so where `to` is out of sight the message box takes it.
+    fn go_back(self, to: ElementRef) {
+        let Some((_, during, _)) = self.opened.get_untracked() else {
+            return;
+        };
         self.opened.set(None);
-        self.button.focus();
+        self.returning.replace(true);
+        let List {
+            field,
+            element,
+            visit,
+            ..
+        } = self.list;
+        let (button, list) = (to.measure(), element.measure());
+        // The list can take the row away as the card goes back, and what the row owns with it.
+        Owner::detached().run(|| {
+            drop(spawn(async move {
+                let (button, list) = (button.await, list.await);
+                self.returning.try_with(|returning| *returning = false);
+                if untracked(|| visit.try_get()) != Some(Some(during)) {
+                    return;
+                }
+                let shows = button.zip(list).is_some_and(|(button, list)| {
+                    let (top, bottom) = (list.page.y, list.page.y + list.frame.size.height);
+                    button.page.y >= top && button.page.y + button.frame.size.height <= bottom
+                });
+                if shows { to.focus() } else { field.focus() }
+            }));
+        });
     }
 
     /// The message keeps the card's room while it is over the chat, so nothing there moves.
-    fn around(self, list: List, clips: Clips, card: View) -> View {
+    fn around(self, clips: Clips, card: View) -> View {
         view()
             .style_with(move |s| match self.now.get() {
                 Some((_, height)) => s.h(height),
@@ -362,16 +403,16 @@ impl Expansion {
             })
             .child(dynamic(move || {
                 let (visit, _) = self.now.get()?;
-                hold_escape(list.conversation, visit, move || self.close());
-                Some(behind(clips, move || self.close()))
+                hold_escape(self.list.conversation, visit, move || self.close());
+                Some(behind(clips, self.row, move || self.close()))
             }))
             .child(card)
     }
 }
 
 /// The dimmed chat behind an expanded card. A press on it and Esc close the card.
-fn behind(clips: Clips, close: impl Fn() + Copy + 'static) -> impl IntoElement {
-    clips.cover();
+fn behind(clips: Clips, row: RowKey, close: impl Fn() + Copy + 'static) -> impl IntoElement {
+    clips.cover(row);
     overlay()
         .absolute()
         .inset_0()
@@ -399,15 +440,20 @@ impl Words {
 }
 
 /// Play or Pause, then the `row` of a video that is open. When that goes, the focus in it goes to
-/// `play`.
+/// Play, unless it is on its way back from over the chat.
 fn buttons(
     play_or_pause: impl IntoElement,
-    play: ElementRef,
     controls: Signal<Option<Controls>>,
+    expansion: Expansion,
     row: impl Fn(Controls) -> View + 'static,
 ) -> View {
     let bar = element_ref();
-    hand_on_focus(bar, move || controls.with(|_| ()), play);
+    let to_play = move || {
+        if !expansion.returning.get() {
+            expansion.play.focus();
+        }
+    };
+    hand_on_focus(bar, move || controls.with(|_| ()), to_play);
     view()
         .flex_row()
         .items_center()

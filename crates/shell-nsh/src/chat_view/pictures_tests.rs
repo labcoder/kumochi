@@ -17,8 +17,8 @@ use kumochi_shell_core::svg_draw::Refusal;
 use kumochi_shell_core::threads::chat::Reading;
 use kumochi_shell_core::threads::{HistoryEdge, Threads};
 use nsh_core::element::{
-    Component, Element, ElementRef, IntoElement, JsEvent, NoEvent, ParentElement, Root, Scope,
-    Styled, computed, effect, element_ref, view,
+    Accessible, Component, Element, ElementRef, IntoElement, JsEvent, NoEvent, ParentElement, Root,
+    Scope, Styled, computed, effect, element_ref, view,
 };
 use nsh_core::geometry::{Point, Points, Size, point};
 use nsh_core::platform::{Appearance, Os};
@@ -95,9 +95,10 @@ impl Component for App {
         effect(move || visit.set(Some(Visit::new(Host::Panel(1)))));
         let page = element_ref();
         PAGE.set(Some(page));
+        let field = element_ref();
         let rows = content(
             conversation,
-            element_ref(),
+            field,
             move || active.get(),
             visit,
             move |_, input| sent.borrow_mut().push(input),
@@ -115,7 +116,18 @@ impl Component for App {
             ),
         )
         .0;
-        view().size_full().flex_col().element_ref(&page).child(rows)
+        // It stands for the message box, and takes no room.
+        let message_box = view()
+            .element_ref(&field)
+            .absolute()
+            .role(AccessibilityRole::Group)
+            .label("Message box");
+        view()
+            .size_full()
+            .flex_col()
+            .element_ref(&page)
+            .child(rows)
+            .child(message_box)
     }
 }
 
@@ -483,7 +495,7 @@ impl Mounted {
     }
 
     /// The shell hears what the list said, until it says no more.
-    fn hear_list(&mut self) {
+    pub(in super::super) fn hear_list(&mut self) {
         loop {
             let said = self.sent.take();
             if said.is_empty() {
@@ -619,7 +631,11 @@ impl Mounted {
 
 /// Answers every read of the history with `events`, newest first, and `next` where more follow, and
 /// returns how many reads there were.
-fn serve(threads: &mut Threads, events: &[PageEvent], next: Option<EventId>) -> usize {
+pub(in super::super) fn serve(
+    threads: &mut Threads,
+    events: &[PageEvent],
+    next: Option<EventId>,
+) -> usize {
     let mut reads = 0;
     for message in threads.requests() {
         if let DataToBrain::PageRequest {

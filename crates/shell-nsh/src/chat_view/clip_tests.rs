@@ -14,7 +14,9 @@ use nsh_core::element::Environment;
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::{AccessibilityRole, EventKind, EventPayload, PayloadValue, Points, Size};
 
-use super::super::pictures::tests::{MAIN, Mounted, a_row_comes, bring, hear, lines, low, past};
+use super::super::pictures::tests::{
+    MAIN, Mounted, a_row_comes, bring, hear, lines, low, past, serve,
+};
 use super::*;
 use crate::platform::chat_view::Conversation;
 
@@ -584,6 +586,25 @@ fn placed(m: &Mounted) -> (nsh_core::NodeId, [f32; 4], [f32; 2]) {
 /// What someone or something does, by name.
 type Way = (&'static str, fn(&mut Mounted));
 
+/// Every way a person closes an expanded video.
+const WAYS: [Way; 4] = [
+    ("Close", |m| m.press("Close")),
+    ("Esc", Mounted::escape),
+    ("Esc while Kumo speaks", |m| {
+        m.shell.chat.close_expanded();
+        m.tell(|conversation, _| conversation.changed());
+    }),
+    ("a press beside it", |m| {
+        let (behind, over) = (m.layers[m.layers.len() - 2], m.layers[m.layers.len() - 1]);
+        assert_eq!(m.named(AccessibilityRole::Dialog, "one.mp4"), Some(over));
+        let window = Size::new(Points(480.0), Points(600.0));
+        assert_eq!(m.core.measure(behind).unwrap().frame.size, window);
+        let press = EventPayload::Press(nsh_core::PressEvent::default());
+        assert!(m.core.component_event(behind, EventKind::Press, &press));
+        m.settle();
+    }),
+];
+
 fn covered(m: &mut Mounted) -> bool {
     m.ask(Conversation::covered)
 }
@@ -633,24 +654,7 @@ fn an_expanded_video_is_the_same_player_over_the_chat_and_goes_back_to_its_place
 /// have the pump's Esc close nothing.
 #[test]
 fn an_expanded_video_closes_every_way_and_hands_its_button_the_focus() {
-    let ways: [Way; 4] = [
-        ("Close", |m| m.press("Close")),
-        ("Esc", Mounted::escape),
-        ("Esc while Kumo speaks", |m| {
-            m.shell.chat.close_expanded();
-            m.tell(|conversation, _| conversation.changed());
-        }),
-        ("a press beside it", |m| {
-            let (behind, over) = (m.layers[m.layers.len() - 2], m.layers[m.layers.len() - 1]);
-            assert_eq!(m.named(AccessibilityRole::Dialog, "one.mp4"), Some(over));
-            let window = Size::new(Points(480.0), Points(600.0));
-            assert_eq!(m.core.measure(behind).unwrap().frame.size, window);
-            let press = EventPayload::Press(nsh_core::PressEvent::default());
-            assert!(m.core.component_event(behind, EventKind::Press, &press));
-            m.settle();
-        }),
-    ];
-    for (way, close) in ways {
+    for (way, close) in WAYS {
         let (mut m, _asked) = between();
         m.focused.clear();
         m.press("Expand");
@@ -715,26 +719,104 @@ fn what_stops_a_video_stops_an_expanded_one_and_uncovers_the_chat() {
 /// Mutations: look for the message, not the card; look only at a scroll.
 #[test]
 fn an_expanded_video_plays_on_as_the_chat_grows_and_stops_where_no_one_sees_it() {
-    let (mut m, asked) = chat(&[
-        (PageEventKind::AssistantText, &lines(0, 10)),
-        (PageEventKind::User, ONE),
-    ]);
-    play(&mut m, &asked);
-    loaded(&mut m);
-    m.press("Expand");
-    m.shell.chat.fixture_update(|_, runs| {
-        let run = RunId(7);
-        runs.apply_state(run, MAIN, Phase::Answering, None);
-        let delta = lines(0, 80).as_str().into();
-        runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
+    let end: Way = ("its end", |m| happens(m, EventKind::End, &[]));
+    let end_at_bar: Way = ("its end, on the seek bar", |m| {
+        let bar = m.named(AccessibilityRole::Adjustable, "Position in the video");
+        m.core.set_states(bar.expect("the seek bar"), FOCUSED);
+        m.settle();
+        happens(m, EventKind::End, &[]);
     });
-    m.tell(|conversation, _| conversation.changed());
-    m.look();
-    assert!(m.says("Line 79 "), "the list follows its end");
-    assert_eq!(paused(&m), [false]);
-    m.press("Close");
-    m.look();
-    assert!(m.videos.is_empty(), "its message is out of sight");
+    for (way, close) in WAYS.into_iter().chain([end, end_at_bar]) {
+        let (mut m, asked) = chat(&[
+            (PageEventKind::AssistantText, &lines(0, 10)),
+            (PageEventKind::User, ONE),
+        ]);
+        m.core.set_viewport(Size::new(Points(480.0), Points(600.0)));
+        m.settle();
+        play(&mut m, &asked);
+        loaded(&mut m);
+        let video = *m.videos.keys().next().unwrap();
+        m.press("Expand");
+        m.shell.chat.fixture_update(|_, runs| {
+            let run = RunId(7);
+            runs.apply_state(run, MAIN, Phase::Answering, None);
+            let delta = lines(0, 80).as_str().into();
+            runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
+        });
+        m.tell(|conversation, _| conversation.changed());
+        m.look();
+        assert!(m.says("Line 79 "), "the list follows its end");
+        assert_eq!(
+            (paused(&m), m.videos.contains_key(&video)),
+            (vec![false], true)
+        );
+        let line = m.top("Line 79 ");
+        m.focused.clear();
+        close(&mut m);
+        m.look();
+        assert!(m.videos.is_empty(), "{way}: its message is out of sight");
+        let message_box = m.named(AccessibilityRole::Group, "Message box");
+        assert_eq!(
+            m.focused,
+            [message_box.unwrap()],
+            "{way}: nothing scrolls to it"
+        );
+        assert_eq!(m.top("Line 79 "), line, "{way}: the chat stays where it is");
+    }
+}
+
+/// The history keeps the newest 200 messages, and starts anew where a page follows on from none of
+/// them. Mutations: tell it nothing as the video expands; tell it nothing as it goes back.
+#[test]
+fn an_expanded_videos_message_stays_while_newer_ones_take_the_place_of_others() {
+    let come = |m: &mut Mounted, from: u64| {
+        let page: Vec<_> = (from..from + 50)
+            .rev()
+            .map(|id| PageEvent {
+                id: EventId(id),
+                created_ms: 0,
+                run: None,
+                kind: PageEventKind::AssistantText,
+                text: format!("Row {id}."),
+                cut: false,
+                written: false,
+            })
+            .collect();
+        m.shell.chat.fixture_update(|threads, _| {
+            threads.run_state(MAIN);
+            assert_eq!(serve(threads, &page, Some(EventId(from))), 1);
+        });
+        m.tell(|conversation, _| conversation.changed());
+        m.look();
+        m.hear_list();
+    };
+    for (pages, starts) in [
+        ("that follow on", [2, 45, 90, 135, 180, 225]),
+        ("that don't", [100, 200, 300, 400, 500, 600]),
+    ] {
+        for expand in [true, false] {
+            let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+            play(&mut m, &asked);
+            loaded(&mut m);
+            let video = *m.videos.keys().next().unwrap();
+            m.press("Expand");
+            m.hear_list();
+            if !expand {
+                m.press("Close");
+                m.hear_list();
+            }
+            for from in starts {
+                come(&mut m, from);
+            }
+            assert_eq!(m.videos.contains_key(&video), expand, "{pages}");
+            assert_eq!(m.text_of("one.mp4").is_some(), expand, "{pages}");
+            if expand {
+                assert_eq!(paused(&m), [false], "{pages}");
+                m.press("Close");
+                assert!(!covered(&mut m), "{pages}");
+            }
+        }
+    }
 }
 
 /// Mutation: keep the controls on one line.

@@ -231,12 +231,18 @@ impl Conversation {
 
     #[cfg(test)]
     pub(crate) fn fixture_covered(self) {
-        self.clips.get().expect("videos are on").cover();
+        let clips = self.clips.get().expect("videos are on");
+        clips.cover(RowKey::Greeting);
     }
 
     /// Whether an expanded video covers the host the conversation shows in.
     pub(crate) fn covered(self) -> bool {
-        self.clips.get().is_some_and(clip::Clips::covered)
+        self.expanded().is_some()
+    }
+
+    /// The message whose video covers the host, if one does.
+    fn expanded(self) -> Option<RowKey> {
+        self.clips.get()?.expanded()
     }
 
     /// Whether a card says why Kumo can't answer now.
@@ -1109,6 +1115,7 @@ pub(crate) fn content(
     conversation.follow_today();
     list.observe_cursor();
     list.observe_layout(mapping);
+    list.observe_expanded();
     let recovery = computed(move || {
         active
             .get()

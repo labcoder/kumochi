@@ -5,7 +5,7 @@ use kumochi_shell_core::threads::{
     chat::{Edges, Mapping, Reading, Row, RowKey, Tail},
 };
 use nsh_core::element::{
-    ElementRef, ReaderScrollEvent, px, request_animation_frame, spawn, untracked,
+    ElementRef, ReaderScrollEvent, effect, px, request_animation_frame, spawn, stored, untracked,
 };
 use nsh_core::geometry::{Points, Size, percentage};
 use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
@@ -248,7 +248,7 @@ impl List {
             self.confirm_depth(self.height.get_untracked());
             c.reading.set(Reading::Following);
             c.passage.replace(None);
-            self.send(Input::Scrolled(mapping, Reading::Following, at));
+            self.tell(mapping, Reading::Following, at);
             return;
         }
         let index = event.row.as_deref().and_then(|tag| {
@@ -292,7 +292,7 @@ impl List {
             self.confirm_row(place);
             self.keep_row(anchor, place);
         }
-        self.send(Input::Scrolled(mapping, reading, at));
+        self.tell(mapping, reading, at);
         if anchor.is_none() {
             self.remeasure();
         }
@@ -329,7 +329,35 @@ impl List {
             if c.page
                 .with_untracked(|p| at.older && p.older || at.newer && p.newer)
             {
-                self.send(Input::Scrolled(mapping, c.reading.get_untracked(), at));
+                self.tell(mapping, c.reading.get_untracked(), at);
+            }
+        });
+    }
+
+    /// Tells the history where the reader is, so it keeps the message there as newer ones come. While
+    /// a video is expanded, a list that follows its end leaves the message, and the person doesn't.
+    /// A reader anywhere else is no further down than that message.
+    fn tell(self, mapping: Mapping, reading: Reading, at: Edges) {
+        let reading = match (untracked(|| self.conversation.expanded()), reading) {
+            (Some(RowKey::Event(event)), Reading::Following) => {
+                Reading::At(HistoryAnchor { event, offset: 0.0 })
+            }
+            _ => reading,
+        };
+        self.send(Input::Scrolled(mapping, reading, at));
+    }
+
+    /// Tells the history as a video expands and goes back, which moves no list.
+    pub(super) fn observe_expanded(self) {
+        let told = stored(None);
+        effect(move || {
+            let expanded = self.conversation.expanded();
+            if self.active.get()
+                && told.replace(expanded) != expanded
+                && let Some(mapping) = untracked(|| self.current_mapping())
+            {
+                let reading = self.conversation.reading.get_untracked();
+                self.tell(mapping, reading, Edges::default());
             }
         });
     }
@@ -438,7 +466,7 @@ impl List {
                 self.confirm_depth(self.height.get_untracked());
                 c.passage.replace(None);
                 c.reading.set(Reading::Following);
-                self.send(Input::Scrolled(mapping, Reading::Following, at));
+                self.tell(mapping, Reading::Following, at);
                 return;
             }
             let anchor = pos.and_then(|pos| {
@@ -464,9 +492,9 @@ impl List {
                     })
                 }));
                 c.reading.set(Reading::At(a));
-                self.send(Input::Scrolled(mapping, Reading::At(a), at));
+                self.tell(mapping, Reading::At(a), at);
             } else if at != Edges::default() {
-                self.send(Input::Scrolled(mapping, Reading::Paused, at));
+                self.tell(mapping, Reading::Paused, at);
             }
             if let Some(place) = pos.and_then(|pos| self.measured_place(pos)) {
                 self.confirm_row(place);
@@ -512,7 +540,7 @@ impl List {
 
     fn pause(self, mapping: Mapping) {
         self.keep_place();
-        self.send(Input::Scrolled(mapping, Reading::Paused, Edges::default()));
+        self.tell(mapping, Reading::Paused, Edges::default());
     }
 
     fn keep_place(self) {
@@ -656,7 +684,7 @@ impl List {
                 older: true,
                 newer: false,
             };
-            self.send(Input::Scrolled(mapping, reading, start));
+            self.tell(mapping, reading, start);
         });
     }
 

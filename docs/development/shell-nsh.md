@@ -4574,10 +4574,14 @@ flowchart LR
   expanded, and the host disables that content and hides it from screen readers
   (`Conversation::covered`), as a dialog's window would. The move takes the system's focus from the
   card, so Expand and Close hand it back to the button. As for a picture, the system scrolls that
-  button up to 16 points clear of the list's edge.
+  button up to 16 points clear of the list's edge. Where the button isn't wholly in view once the card
+  is back, the message box takes the focus instead, so the chat stays where it is.
 - **It goes back** on Close, Esc or a press beside it, with the visit it was opened in, and when its
   play ends. `Chat::expanded` tells the pump, as for a [picture](#diagram-pictures). The chat can move
   on under it, so going back is looked at as a scroll is, and a card out of sight then stops.
+- **Its message stays.** The list keeps the row that holds an open overlay, wherever it scrolls. The
+  history drops old messages as new ones come, but not the one a reader is at, so `List::tell` names
+  the expanded video's message as that one. The chat still follows its end meanwhile.
 - **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
 - **Controls.** One button through every state, so a press never takes the focus from under the
   keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
