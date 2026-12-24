@@ -870,6 +870,45 @@ fn a_turn_that_fell_back_is_read_by_the_server_it_went_to_and_no_other_model() {
     }
 }
 
+/// A task the user set to a cloud model of its own keeps it, at the same revision, when a message moves
+/// from it. Mutations: clear the task's model with the move; or set it to the local one.
+#[test]
+fn a_move_leaves_the_tasks_own_model_chosen() {
+    use super::{RunEnd, context::Snapshot};
+    use kumochi_protocol::message::{
+        ChoiceRead, ChoiceRev, ConnectionKind, Effort, ModelChoice, ModelSlug, SavedChoice,
+    };
+
+    let scratch = Scratch::new("local-fell-back-chosen");
+    let mut store = opened(&scratch);
+    let task = ThreadId(store.main_thread().expect("main").0 + 1);
+    let own = ModelChoice {
+        model: ModelSlug::new("own-model").expect("slug"),
+        effort: Effort::High,
+        connection: ConnectionKind::ChatGpt,
+    };
+    let kept = ChoiceRead::Found {
+        choice: SavedChoice::Chosen(own.clone()),
+        revision: ChoiceRev(1),
+    };
+    store
+        .begin_turn(task, Some("task"), RunId(1), "first")
+        .expect("turn");
+    store
+        .end_run(task, RunId(1), &[], RunEnd::Done)
+        .expect("ended");
+    assert_eq!(store.set_model(task, Some(&own)).expect("set"), kept);
+    store
+        .begin_turn(task, None, RunId(2), "second")
+        .expect("turn");
+    assert!(move_to(&mut store, task, 2, 7, "127.0.0.1:1"));
+    store
+        .end_run(task, RunId(2), &[], RunEnd::Done)
+        .expect("ended");
+    let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
+    assert_eq!(snapshot.model_choice(task).expect("read"), kept);
+}
+
 /// The line about the longest name a model can have reads back, one of 512 bytes does too, and one
 /// byte more fails its page.
 #[test]
