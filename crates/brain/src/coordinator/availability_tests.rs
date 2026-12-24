@@ -1288,7 +1288,7 @@ fn local_server() -> crate::coordinator::LocalArrival {
 }
 
 /// A turn sent on to a cloud model by name, or that arrived with a local server ready, keeps the model
-/// it was stored for until its first build is routed: a change of its thread's model waits for that,
+/// it was stored for until its first build has read it: a change of its thread's model waits for that,
 /// even through the wait for Claude Code, and any other turn's doesn't. Mutations: let the change
 /// through once the turn is in the store; or wait for the named one alone.
 #[test]
@@ -1335,6 +1335,61 @@ fn a_model_change_waits_for_a_turn_sent_on_by_name() {
         assert!(started(&routed));
         assert_eq!(at(routed), 1 - now, "{named}");
     }
+}
+
+/// Asking a local server its context size may load the model, for minutes. A change of the model waits
+/// only for the first build to read the turn's own, so it's stored before that question is answered, and
+/// the build after the answer keeps the model read. Mutation: wait for the request to be built.
+#[test]
+fn a_model_change_never_waits_for_a_local_model_to_load() {
+    use kumochi_protocol::message::ThreadOp;
+    let local = ConnectionKind::LocalChat;
+    let mut core = Coordinator::new(ThreadId(1), T, RunId(9), Vec::new());
+    core.handle(kind_ready(local, 7)).expect("current");
+    core.handle(claude_ready(5)).expect("current");
+    core.set_local_arrival(Some(crate::coordinator::LocalArrival {
+        served: None,
+        ..local_server()
+    }));
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: Some(T),
+        text: "hi".into(),
+    })
+    .expect("a turn");
+    core.handle(Input::TurnStored { run: R }).expect("current");
+    let picked = core.handle(Input::ThreadOp(ThreadOp::SetModel {
+        request: 1,
+        thread: T,
+        choice: None,
+    }));
+    assert_eq!(picked, Ok(Vec::new()), "the turn's model isn't read yet");
+    let Input::ContextBuilt(read) = built_on(local, "haiku") else {
+        unreachable!("a build result");
+    };
+    let (key, model) = (read.key, read.snapshot.clone());
+    let asked = core
+        .handle(Input::ContextBuilt(ContextBuilt {
+            result: Err(crate::coordinator::Unbuilt::Unsized),
+            ..read
+        }))
+        .expect("current");
+    let has = |wanted: fn(&Effect) -> bool| asked.iter().any(wanted);
+    assert!(has(|effect| matches!(effect, Effect::SizeLocal { .. })));
+    assert!(has(|effect| matches!(
+        effect,
+        Effect::Store(StoreOp::SetModel { .. })
+    )));
+    let rebuilt = core
+        .handle(Input::LocalSized {
+            key,
+            served: Ok(crate::coordinator::Served::plain("m:local")),
+        })
+        .expect("current");
+    let [Effect::Store(StoreOp::BuildContext(build))] = rebuilt.as_slice() else {
+        panic!("the request is built: {rebuilt:?}");
+    };
+    assert_eq!((build.first, &build.snapshot), (false, &model));
 }
 
 /// A held question never goes to the model its chat had before a change that was already waiting when

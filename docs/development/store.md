@@ -380,9 +380,9 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   and `first_ask`, `uncovered` and `span` make a title and a summary from the cloud's alone. Nothing
   ties a thread to a model: its next turn goes to whichever its choice names then.
 - **A turn keeps its model.** A change of the thread's choice doesn't touch a run under way, whose later
-  requests keep the model it started on. While a turn that arrived with a local server ready hasn't had
-  its first request built, the change waits for that (`Coordinator::turn_waits`), so the turn isn't
-  read as another model's.
+  requests keep the model it started on. While the first build of a turn that arrived with a local
+  server ready hasn't read its model, the change waits for that (`Coordinator::turn_waits`), so the turn
+  isn't read as another model's. It never waits for the server to load that model.
 - **What Kumo's cloud requests are told of a task**, by search, `read_history`, the task list and
   quoted results, is worked out from its cloud runs alone (`CLOUD_EVENT`, `CLOUD_USE`): the hits and
   whether there are more, the events and where a range goes on, the last use and so the list's order,
@@ -438,7 +438,7 @@ not an unset selection. This replaces the old unknown-effort-to-default-model fa
   written choice and revision, `Missing` for a hidden, missing or unrepresentable id, `Failed` for a
   failed write or an operation refused before the store. `Snapshot::model_choice` is the by-id read.
   A change waits for a turn of its thread that isn't in the store yet, and for one sent on to a cloud
-  model by name until its first build is routed.
+  model by name, or that arrived with a local server ready, until its first build has read its model.
   An unknown effort reads as `Unavailable` and a run refuses it, matching that read; a list row still
   shows it as Medium. Neither write touches ordering, activity or history. Write failures log only
   fixed text.

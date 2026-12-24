@@ -2434,13 +2434,13 @@ impl Coordinator {
     }
 
     /// Whether a change of `thread`'s model waits: for a turn held back from the store, or for one
-    /// whose first request isn't built yet and takes the model its turn was stored for. That one is
+    /// whose first build hasn't read its model yet, the one its turn was stored for. That one is
     /// waited for when the user sent it on to a cloud model by name, or when a local server was ready
-    /// as it arrived, since the change may then cross between the two.
+    /// as it arrived, since the change may then cross between the two. Later builds keep what was read.
     fn turn_waits(&self, thread: ThreadId) -> bool {
         (self.current.live()).is_some_and(|run| {
             run.thread == thread
-                && run.route.is_none()
+                && run.snapshot.is_none()
                 && (run.sent_on.is_some() || run.arrived.local().is_some())
         }) || self
             .ending
