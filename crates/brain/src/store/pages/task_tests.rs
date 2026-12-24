@@ -529,3 +529,31 @@ fn a_listed_task_carries_the_first_line_of_its_last_message() {
     assert!(lines.contains(&(main, String::new())));
     assert_eq!(lines.len(), 3);
 }
+
+/// The reader opens 32 quotes and list items in one another and reads the marks past them as
+/// words, however many come. Mutations: open one more; open them all; drop the marks past them.
+#[test]
+fn markers_past_the_nesting_limit_are_words() {
+    use markdown::mdast::{Node, Text};
+
+    for (marker, opens) in [("> ", 32), ("1. ", 32), ("- ", 32), ("> - ", 16)] {
+        for count in [opens, opens + 1, 8_000, 32_000] {
+            let source = format!("{}deep", marker.repeat(count));
+            let root = markdown::to_mdast(&source, &markdown::ParseOptions::gfm()).expect("GFM");
+            let (mut depth, mut node) = (0, &root);
+            while let Some([child, ..]) = node.children().map(Vec::as_slice) {
+                depth += usize::from(matches!(child, Node::Blockquote(_) | Node::ListItem(_)));
+                node = child;
+            }
+            assert_eq!(depth, 32, "{count} of {marker}");
+            let Node::Text(Text { value, .. }) = node else {
+                panic!("words after {count} of {marker}");
+            };
+            assert_eq!(
+                *value,
+                source[marker.len() * opens..],
+                "{count} of {marker}"
+            );
+        }
+    }
+}

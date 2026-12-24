@@ -2338,8 +2338,10 @@ leaves a row alone doesn't rebuild its text view.
 The workspace uses the vendored `markdown` 1.0.0 reader for NativeShell, GPUI Kit and brain
 task snippets. Its `patch.diff` keeps adjacent list items separate after an unclosed fence,
 and uses the moved opening event when a stray Setext underline becomes part of another heading.
-Both fixes keep the parsed text instead of dropping it or changing the saved answer. Remove the
-pin when a release contains both fixes and the answer regressions pass against it.
+Both fixes keep the parsed text instead of dropping it or changing the saved answer. It also opens
+at most 32 quotes and list items in one another and reads the marks past them as text: Chat draws no
+deeper, and the reader's time grows with the square of the depth. Remove the pin when a release
+contains both fixes and a nesting limit, and the answer regressions pass against it.
 
 ```mermaid
 flowchart LR
