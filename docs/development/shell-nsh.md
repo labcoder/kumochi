@@ -5410,6 +5410,10 @@ a fill counts as settled (`shader::host::tests`). The rest run with
 `cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
 
+A window of the app's own draws areas that lie close together as one box, when that adds at most
+256 × 256 pixels (`BOXED` in `render.rs`). Direct2D clips to several areas through a layer, which
+costs more time than it saves in a nearly empty window such as Kumo's puffs'.
+
 A window with a DirectComposition tree draws only what changed unless its last frame placed a
 composed item (a web view or a component's visual). Upstream draws such a window whole for as
 long as the composition lives, and a transparent window's composition lives as long as the window.
