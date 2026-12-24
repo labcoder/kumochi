@@ -1,9 +1,10 @@
-// Added for Kumochi: a scroll view whose height changes over the same content stays within it
-// (docs/development/shell-nsh.md).
+// Added for Kumochi: a scroll view whose height changes over the same content stays within it, and a
+// focus scroll ends on a target that moved while it ran (docs/development/shell-nsh.md).
 //! A page that hides gives its scroll view no height, so all of the content is
 //! range, and one scrolled to its end there is past its end once the page
 //! shows again. The view goes back to its end, and one whose offset is still
-//! within the content stays where it is. AppKit views live on the main thread,
+//! within the content stays where it is. A control that gets the focus and
+//! moves while the view scrolls to it ends in view too. AppKit views live on the main thread,
 //! so this test runs without libtest's harness, on the process's own, and it
 //! puts a window on the screen.
 
@@ -18,7 +19,7 @@ fn main() {}
 #[cfg(target_os = "macos")]
 mod macos {
     use std::{
-        sync::atomic::{AtomicU32, Ordering},
+        sync::atomic::{AtomicU8, AtomicU32, Ordering},
         time::{Duration, Instant},
     };
 
@@ -74,6 +75,44 @@ mod macos {
         )
     }
 
+    /// What [`Target`]'s interval does next: 1 scrolls past the target, 2
+    /// focuses it, 3 moves it down by 200 points.
+    static STEP: AtomicU8 = AtomicU8::new(0);
+
+    #[component]
+    fn Target() -> impl IntoElement {
+        let (list, target) = (element_ref(), element_ref());
+        let above = signal(300.0_f32);
+        set_interval(Duration::from_millis(5), move || {
+            match STEP.swap(0, Ordering::SeqCst) {
+                1 => list.scroll_to(point(px(0.0), px(600.0)), false),
+                2 => target.focus(),
+                3 => above.set(500.0),
+                _ => {}
+            }
+        });
+        let block = || view().w(px(200.0)).flex_shrink_0();
+        view().size_full().child(
+            scroll()
+                .element_ref(&list)
+                .test_id("list")
+                .w(px(200.0))
+                .h(px(100.0))
+                .on_scroll(|e: &ScrollEvent| {
+                    REPORTED.store(e.offset.y.0.round() as u32, Ordering::SeqCst);
+                })
+                .child(block().test_id("content").h(move || px(above.get())))
+                .child(
+                    block()
+                        .test_id("target")
+                        .h(px(24.0))
+                        .focusable(true)
+                        .element_ref(&target),
+                )
+                .child(block().h(px(900.0))),
+        )
+    }
+
     fn pump() {
         NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.02));
     }
@@ -99,7 +138,11 @@ mod macos {
 
     /// How far the content's top is above the scroll view's, on the screen.
     fn offset(root: &NSView) -> Option<f64> {
-        let (list, content) = (find(root, "list")?, find(root, "content")?);
+        above(root, "content")
+    }
+
+    fn above(root: &NSView, id: &str) -> Option<f64> {
+        let (list, content) = (find(root, "list")?, find(root, id)?);
         let top = |view: &NSView| {
             let rect = view.convertRect_toView(view.bounds(), None);
             rect.origin.y + rect.size.height
@@ -164,6 +207,37 @@ mod macos {
         assert_eq!(offset(&root), Some(179.0), "shown again");
         resize(&root, 150);
         assert_eq!(offset(&root), Some(129.0), "taller");
+
+        app.stop();
+
+        let app = AppView::new(
+            mtm,
+            AppOptions {
+                size: (240, 200),
+                ..AppOptions::default()
+            },
+        );
+        let root = app.view();
+        window.setContentView(Some(&root));
+        app.load(Root::of::<Target>().into());
+        until("the second mount", || {
+            above(&root, "target") == Some(-300.0)
+        });
+        STEP.store(1, Ordering::SeqCst);
+        until("the scroll past the target", || {
+            REPORTED.load(Ordering::SeqCst) == 600
+        });
+        STEP.store(2, Ordering::SeqCst);
+        until("the focus scroll", || REPORTED.load(Ordering::SeqCst) < 600);
+        STEP.store(3, Ordering::SeqCst);
+        for _ in 0..60 {
+            pump();
+        }
+        let start = -above(&root, "target").expect("the target");
+        assert!(
+            (0.0..=76.0).contains(&start),
+            "the focused target is {start} points down a view of 100"
+        );
 
         app.stop();
         window.close();

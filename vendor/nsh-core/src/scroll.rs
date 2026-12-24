@@ -1,4 +1,4 @@
-// Modified for Kumochi: reader scroll provenance; offsets kept in range as a viewport resizes (docs/development/shell-nsh.md).
+// Modified for Kumochi: reader scroll provenance; offsets kept in range as a viewport resizes; a focus scroll follows a target that moves (docs/development/shell-nsh.md).
 //! Scroll views without a toolkit: offsets, wheel / touchpad / touch /
 //! keyboard scrolling with momentum, snapping, paging, rubber banding,
 //! sticky cells, the indicator as a scroll bar, the refresh spinner's
@@ -173,7 +173,7 @@ enum Phase {
     Glide { velocity: Offset, last: f64 },
     /// An eased move from `from` to `to`, started at `start` (ms):
     /// `momentum` for snapping after a fling (momentum events), `end` to
-    /// send `onScrollEnd` when it arrives.
+    /// send `onScrollEnd` when it arrives, `target` what it brings into view.
     Animate {
         from: Offset,
         to: Offset,
@@ -182,6 +182,7 @@ enum Phase {
         motion: Motion,
         momentum: bool,
         end: bool,
+        target: Option<Target>,
     },
     /// An eased zoom from `from` to `to`, started at `start` (ms), the
     /// content point (unzoomed) at viewport point `at` moving from `from_c`
@@ -196,6 +197,16 @@ enum Phase {
         start: f64,
         duration: f64,
     },
+}
+
+/// What a [`reveal_target`] scrolls to: `area` of `view` (its coordinates),
+/// or all of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Target {
+    /// The view that got the focus.
+    pub view: NodeId,
+    /// The part of it to show, such as a focused link's characters.
+    pub area: Option<Bounds<Points>>,
 }
 
 /// The running state of a scroll view: input phase, the indicator and
@@ -316,6 +327,11 @@ pub trait ScrollHost {
     /// animation: a list follows its real end from End on.
     fn key_scrolled(&self, key_move: KeyMove) {
         let _ = key_move;
+    }
+    /// Calls [`reveal_again`] on the scroll views around `target`, innermost
+    /// first: each frame of the scroll that shows it asks.
+    fn reveal_again(&self, target: Target) {
+        let _ = target;
     }
     /// The offset or the zoom changed (`offset` is the one reported): the
     /// children move, the sticky cells pin to it, native scroll values
@@ -540,6 +556,7 @@ fn shifted(phase: Phase, d: Offset) -> Phase {
             motion,
             momentum,
             end,
+            target,
         } => Phase::Animate {
             from: from + d,
             to: to + d,
@@ -548,6 +565,7 @@ fn shifted(phase: Phase, d: Offset) -> Phase {
             motion,
             momentum,
             end,
+            target,
         },
         Phase::Wheel {
             last,
@@ -1446,6 +1464,7 @@ fn animate_to(
             motion,
             momentum,
             end,
+            target: None,
         },
     );
     ensure_ticking(host);
@@ -1732,6 +1751,13 @@ pub fn cancel_input(host: &impl ScrollHost) {
 }
 
 fn tick(host: &impl ScrollHost, now: f64) -> Left {
+    if let Phase::Animate {
+        target: Some(target),
+        ..
+    } = phase(host)
+    {
+        host.reveal_again(target);
+    }
     let Some((phase, pos, rate, (min, max))) =
         host.scroll(|s, size| (s.live.phase, s.pos(), rate(&s.behavior), s.range(size)))
     else {
@@ -1773,6 +1799,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
             motion,
             momentum,
             end,
+            ..
         } => {
             let t = (now - start) / duration;
             moved_to(host, from.lerp(to, ease_out(t)), motion);
@@ -2872,14 +2899,44 @@ fn reveal_focus_by(start: f32, end: f32, viewport: f32) -> f32 {
 
 /// Scrolls the view (animated) so that the span of `len` points at
 /// `start` along its main axis (viewport coordinates, as measured now)
-/// shows, as iOS and Android do for the focused field; how far it moves
-/// (0 when it shows already). Backends call it on each scroll view around
-/// the field, innermost first, less what the inner ones moved.
+/// shows, as iOS and Android do for the focused field; how far it still has
+/// to move, a scroll already running included (0 when it shows already).
+/// Backends call it on each scroll view around the field, innermost first,
+/// less what the inner ones still move.
 ///
 /// A view the user is holding (a content drag or a grabbed indicator)
 /// stays where they put it: a reveal then would end their gesture, and
 /// what they point at is in view anyway.
 pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+    reveal_span(host, None, start, len)
+}
+
+/// As [`reveal`], for `target`, whose span is `len` points at `start` now.
+/// Content may still be built or measured on the way, which moves the
+/// target: every frame looks for it again ([`ScrollHost::reveal_again`]),
+/// and the scroll ends with it in view.
+pub fn reveal_target(host: &impl ScrollHost, target: Target, start: Points, len: Points) -> Points {
+    reveal_span(host, Some(target), start, len)
+}
+
+/// As [`reveal_target`], but only while the view still scrolls to `target`: one
+/// the reader has scrolled since, or that never had to move, stays.
+pub fn reveal_again(host: &impl ScrollHost, target: Target, start: Points, len: Points) -> Points {
+    match phase(host) {
+        Phase::Animate {
+            target: Some(running),
+            ..
+        } if running == target => reveal_span(host, Some(target), start, len),
+        _ => Points(host.scroll(|s, _| s.goal() - s.offset()).unwrap_or(0.0)),
+    }
+}
+
+fn reveal_span(
+    host: &impl ScrollHost,
+    target: Option<Target>,
+    start: Points,
+    len: Points,
+) -> Points {
     if matches!(phase(host), Phase::Drag { .. } | Phase::Thumb { .. }) {
         return Points(0.0);
     }
@@ -2907,11 +2964,19 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
     let delta = reveal_focus_by(start, start + len, dim.0);
     let to = (base + delta).clamp(min, max.max(min));
     if (to - base).abs() < 0.5 {
-        return Points(0.0);
+        return Points(base - pos);
     }
     interrupt(host);
     animate_along(host, to, ANIMATION, motion, false, true);
-    Points(to - base)
+    host.scroll_mut(|s, _| {
+        if let Phase::Animate {
+            target: running, ..
+        } = &mut s.live.phase
+        {
+            *running = target;
+        }
+    });
+    Points(to - pos)
 }
 
 #[cfg(test)]
@@ -3193,6 +3258,7 @@ mod tests {
             motion: Motion::Reader,
             momentum: false,
             end: true,
+            target: None,
         };
         let Phase::Animate { from, to, .. } = shifted(anim, y(-20.0)) else {
             panic!()
@@ -3617,6 +3683,8 @@ mod tests {
         key_moves: std::cell::RefCell<Vec<KeyMove>>,
         events: std::cell::RefCell<Vec<EventKind>>,
         reader: std::cell::RefCell<Vec<(Point<Points>, Point<Points>)>>,
+        /// Where in the content a revealed target is.
+        target: std::cell::Cell<Points>,
     }
 
     impl TestHost {
@@ -3633,7 +3701,12 @@ mod tests {
                 key_moves: Default::default(),
                 events: Default::default(),
                 reader: Default::default(),
+                target: Default::default(),
             }
+        }
+
+        fn target_start(&self) -> Points {
+            self.target.get() - self.state.borrow().y
         }
 
         fn tick(&self, now: f64) -> bool {
@@ -3667,6 +3740,9 @@ mod tests {
         }
         fn key_scrolled(&self, key_move: KeyMove) {
             self.key_moves.borrow_mut().push(key_move);
+        }
+        fn reveal_again(&self, target: Target) {
+            reveal_again(self, target, self.target_start(), TARGET_LEN);
         }
         fn moved(&self, _: Point<Points>) {}
         fn reader_moved(&self, offset: Point<Points>, delta: Point<Points>) {
@@ -3796,6 +3872,58 @@ mod tests {
         assert_eq!(host.state.borrow().live.alpha, 0.0);
         hold_ended(&host);
         assert_eq!(host.ticks_started.get(), starts);
+    }
+
+    const TARGET: Target = Target {
+        view: 7,
+        area: None,
+    };
+    const TARGET_LEN: Points = Points(24.0);
+
+    /// A view at 2000 that starts to show a target at 1000, above it.
+    fn revealing() -> TestHost {
+        let mut s = scroll_state((300.0, 10_000.0), false);
+        s.y = Points(2000.0);
+        let host = TestHost::new(s);
+        host.target.set(Points(1000.0));
+        reveal_target(&host, TARGET, host.target_start(), TARGET_LEN);
+        host
+    }
+
+    #[test]
+    fn a_focus_scroll_ends_on_a_target_that_moved_while_it_ran() {
+        // Rows between it and the visible ones are measured, once or on every
+        // frame, and the visible ones stay in place.
+        for (moves, by) in [(1, -168.0), (1, 168.0), (18, -20.0)] {
+            let host = revealing();
+            for frame in 1..=60 {
+                host.tick(f64::from(frame) * 16.0);
+                if (4..4 + moves).contains(&frame) {
+                    scroll_by(&host, pt(0.0, by));
+                }
+            }
+            let start = host.target_start().0;
+            assert!((0.0..=476.0).contains(&start), "{moves} of {by}: {start}");
+            assert_eq!(host.state.borrow().live.phase, Phase::Idle);
+            let ends = host.events.borrow();
+            let ends = ends.iter().filter(|&&e| e == EventKind::ScrollEnd);
+            assert_eq!(ends.count(), 1, "{moves} of {by}");
+        }
+    }
+
+    #[test]
+    fn a_reader_who_scrolls_during_a_focus_scroll_is_not_pulled_back() {
+        let host = revealing();
+        host.tick(48.0);
+        key_scroll(&host, KeyMove::End, false);
+        host.tick(96.0);
+        scroll_by(&host, pt(0.0, -168.0));
+        host.tick(600.0);
+        assert_eq!(host.state.borrow().y, Points(9332.0));
+        // A scroll view inside this one may still scroll to the target.
+        host.reveal_again(TARGET);
+        host.tick(1200.0);
+        assert_eq!(host.state.borrow().y, Points(9332.0));
     }
 
     #[test]
@@ -4040,6 +4168,7 @@ mod tests {
                 motion: Motion::Other,
                 momentum: false,
                 end: true,
+                target: None,
             },
         ] {
             host.state.borrow_mut().y = Points(0.0);

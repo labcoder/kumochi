@@ -478,16 +478,7 @@ pub(crate) fn focus_link(surface: &std::rc::Rc<Surface>, view: &NshView, node: N
         crate::text::range_bounds(&state, link.start, link.end)
     };
     if let Some(area) = area {
-        crate::scroll::reveal_area(
-            surface,
-            view,
-            (
-                area.origin.x.0,
-                area.origin.y.0,
-                area.size.width.0,
-                area.size.height.0,
-            ),
-        );
+        crate::scroll::reveal_area(surface, view, area);
     }
     view.changed();
     true

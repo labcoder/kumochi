@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; a focus scroll follows a target that moves (docs/development/shell-nsh.md).
 //! Scroll views: offsets, wheel / trackpad / keyboard scrolling,
 //! snapping, sticky cells, zooming, the core's scroll requests, scroll
 //! events.
@@ -262,7 +262,7 @@ enum Phase {
     },
     /// An eased move from `from` to `to`, started at `start` (ms):
     /// `momentum` for snapping after a fling (momentum events), `end` to
-    /// send `onScrollEnd` when it arrives.
+    /// send `onScrollEnd` when it arrives, `target` what it brings into view.
     Animate {
         from: Offset,
         to: Offset,
@@ -271,6 +271,7 @@ enum Phase {
         cause: Cause,
         momentum: bool,
         end: bool,
+        target: Option<Target>,
     },
     /// An eased zoom from `from` to `to`, started at `start` (ms), the
     /// content point (unzoomed) at viewport point `at` moving from `from_c`
@@ -285,6 +286,14 @@ enum Phase {
         start: f64,
         duration: f64,
     },
+}
+
+/// What a [`reveal_with`] scrolls to: `rect` of `view` (its coordinates), or
+/// all of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Target {
+    view: nsh_core::NodeId,
+    rect: Option<CGRect>,
 }
 
 /// How one axis of a [`Phase::Coast`] moves (offsets along it, times from
@@ -1728,6 +1737,7 @@ fn animate_to(
             cause,
             momentum,
             end,
+            target: None,
         },
     );
     ensure_ticking(surface, view);
@@ -2017,6 +2027,13 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
     if let Some(pos) = sampled {
         moved_to(surface, view, pos, Cause::Reader);
     }
+    if let Phase::Animate {
+        target: Some(target),
+        ..
+    } = phase(view)
+    {
+        reveal_again(surface, target);
+    }
     let (phase, p, (min, max), bounces) = {
         let state = view.state();
         let Some(s) = &state.scroll else {
@@ -2033,6 +2050,7 @@ fn tick(surface: &Rc<Surface>, view: &NshView, now: f64) -> Tick {
             cause,
             momentum,
             end,
+            ..
         } => {
             let t = (now - start) / duration;
             moved_to(surface, view, from.lerp(to, ease_out(t)), cause);
@@ -2768,6 +2786,7 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
                 cause,
                 momentum,
                 end,
+                target,
             } => Phase::Animate {
                 from: from + d,
                 to: to + d,
@@ -2776,6 +2795,7 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
                 cause,
                 momentum,
                 end,
+                target,
             },
             Phase::Coast {
                 start,
@@ -3852,7 +3872,7 @@ fn key_scroll_view(view: &NshView, horizontal: bool, dx: f32, dy: f32) -> Option
 pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
     // The rectangles are AppKit's, which the bounds place.
     commit_ancestors(target);
-    reveal_with(surface, target, |view| {
+    reveal_with(surface, target, None, false, |view| {
         // In the scroll view's coordinates: zoomed, as AppKit converts.
         target
             .ns()
@@ -3866,7 +3886,28 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
 /// AppKit could convert through: `rect` goes up the views' tree instead
 /// ([`rect_in`]).
 pub(crate) fn reveal_rect(surface: &Rc<Surface>, target: &NshView, rect: CGRect) {
-    reveal_with(surface, target, |view| rect_in(target, rect, view));
+    reveal_with(surface, target, Some(rect), false, |view| {
+        rect_in(target, rect, view)
+    });
+}
+
+/// Content may be built or measured while a reveal scrolls to `target`, which
+/// moves the target: every frame looks for it again, and the scroll ends with
+/// it in view.
+fn reveal_again(surface: &Rc<Surface>, target: Target) {
+    let view = surface
+        .mounter
+        .try_borrow()
+        .ok()
+        .and_then(|m| m.views.get(&target.view).cloned());
+    if let Some(view) = view {
+        // Not AppKit's conversion: committing the bounds each frame walks the
+        // whole subtree.
+        let rect = target.rect.unwrap_or_else(|| view.ns().bounds());
+        reveal_with(surface, &view, target.rect, true, |scroll| {
+            rect_in(&view, rect, scroll)
+        });
+    }
 }
 
 /// `rect` of `target` in the viewport of `scroll`, a view around it: moved
@@ -3894,8 +3935,20 @@ fn rect_in(target: &NshView, rect: CGRect, scroll: &NshView) -> CGRect {
 }
 
 /// Scrolls the scroll views around `target` (animated) so that the
-/// rectangle `rect_in` gives in each one's viewport shows.
-fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshView) -> CGRect) {
+/// rectangle `rect_in` gives in each one's viewport shows: `rect` of it, or
+/// all of it. `again` moves only those that still scroll to it: one the reader
+/// has scrolled since, or that never had to move, stays.
+fn reveal_with(
+    surface: &Rc<Surface>,
+    target: &NshView,
+    rect: Option<CGRect>,
+    again: bool,
+    rect_in: impl Fn(&NshView) -> CGRect,
+) {
+    let aim = Some(Target {
+        view: target.id(),
+        rect,
+    });
     // Content moved by the scroll views inside, which rectangles measured
     // now do not show yet.
     let (mut moved_x, mut moved_y) = (0.0, 0.0);
@@ -3940,13 +3993,21 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
             ),
             lims,
         );
-        if base.distance(to) < 0.5 {
+        let aimed = matches!(phase(&view), Phase::Animate { target, .. } if target == aim);
+        let still = base.distance(to) < 0.5 || again && !aimed;
+        let end = if still { base } else { to };
+        moved_x += end.x - p.x;
+        moved_y += end.y - p.y;
+        if still {
             continue;
         }
-        moved_x += to.x - base.x;
-        moved_y += to.y - base.y;
         interrupt(surface, &view);
         animate_to(surface, &view, to, ANIMATION, cause, false, true);
+        if let Some(s) = view.state_mut().scroll.as_mut()
+            && let Phase::Animate { target, .. } = &mut s.live.phase
+        {
+            *target = aim;
+        }
     }
 }
 
@@ -4150,6 +4211,7 @@ mod tests {
             cause: Cause::Reader,
             momentum: false,
             end: true,
+            target: None,
         };
         assert_eq!(
             what_is_left(&gliding, false, Indicator::Fading, false),
