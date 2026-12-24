@@ -337,9 +337,11 @@ impl Expansion {
         });
         // The history can drop the message as newer ones come, and the card goes with it.
         cleanup(move || {
-            if let Some((_, during, _)) = opened.get_untracked()
-                && untracked(|| visit.try_get()) == Some(Some(during))
-            {
+            let Some((_, during, _)) = opened.get_untracked() else {
+                return;
+            };
+            list.conversation.pictures.video_closes(during);
+            if untracked(|| visit.try_get()) == Some(Some(during)) {
                 list.field.focus();
             }
         });
@@ -380,6 +382,7 @@ impl Expansion {
             .turn
             .get_untracked()
             .zip(self.list.get().visit.get_untracked())
+            .filter(|(_, visit)| self.list.get().conversation.pictures.video_opens(*visit))
         {
             self.opened.set(Some((turn, visit, self.height.get())));
             self.button.focus();
@@ -396,8 +399,10 @@ impl Expansion {
             return;
         };
         self.opened.set(None);
+        let list = self.list.get();
+        list.conversation.pictures.video_closes(during);
         self.returning.replace(true);
-        self.list.get().hand_back(Some(to), during, move || {
+        list.hand_back(Some(to), during, move || {
             self.returning.try_with(|returning| *returning = false);
         });
     }

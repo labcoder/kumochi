@@ -413,6 +413,11 @@ impl Mounted {
             .expect("a drawing on screen is asked for")
     }
 
+    pub(in super::super) fn draw_next(&mut self) {
+        let asked = self.next();
+        self.answer(asked, picture([440, 100], None));
+    }
+
     fn asks_nothing(&mut self) {
         self.look();
         let asked = self.asked.recv_timeout(Duration::from_millis(100));
@@ -615,7 +620,7 @@ impl Mounted {
     }
 
     /// The buttons reading `label`, highest first.
-    fn buttons(&self, label: &str) -> Vec<NodeId> {
+    pub(in super::super) fn buttons(&self, label: &str) -> Vec<NodeId> {
         let reading = self.text.iter().filter(|(_, text)| *text == label);
         let top = |id: &NodeId| self.core.measure(*id).map_or(f32::MAX, |at| at.page.y.0);
         let mut words: Vec<_> = reading.map(|(&id, _)| id).collect();

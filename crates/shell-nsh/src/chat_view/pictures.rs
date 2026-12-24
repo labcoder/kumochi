@@ -173,6 +173,8 @@ struct Store {
     opened: Option<Opened>,
     /// How many were opened so far, which numbers the one that is.
     openings: u64,
+    /// The visit a video is expanded in.
+    video: Option<u64>,
     /// This picture, or an expanded video, covers the host the conversation shows in.
     covered: Signal<bool>,
     /// The opened picture couldn't be drawn for its view, which goes on showing the message's.
@@ -191,6 +193,13 @@ struct Store {
 }
 
 impl Store {
+    /// Whether nothing is over the chat in `visit`. The first of two presses has the room, before
+    /// what it opens shows.
+    fn free(&self, visit: u64) -> bool {
+        let picture = self.opened.as_ref().map(|opened| opened.visit);
+        picture != Some(visit) && self.video != Some(visit)
+    }
+
     fn tick(&mut self) -> u64 {
         self.clock += 1;
         self.clock
@@ -281,6 +290,7 @@ impl Pictures {
             read: HashSet::new(),
             opened: None,
             openings: 0,
+            video: None,
             covered: signal(false),
             stuck: false,
             hasher: RandomState::new(),
@@ -365,9 +375,31 @@ impl Pictures {
         self.0.with(|store| store.stuck)
     }
 
+    /// Whether a video can be expanded in `visit`, which then has the room over the chat until
+    /// `video_closes`.
+    pub(super) fn video_opens(self, visit: u64) -> bool {
+        self.0.with(|store| {
+            let free = store.free(visit);
+            if free {
+                store.video = Some(visit);
+            }
+            free
+        })
+    }
+
+    pub(super) fn video_closes(self, visit: u64) {
+        // The conversation can be gone by the time its last card is.
+        self.0.try_with(|store| {
+            store.video.take_if(|video| *video == visit);
+        });
+    }
+
     /// Shows a picture over the chat, or none.
     pub(super) fn open(self, opened: Option<Opened>) {
         self.0.with(|store| {
+            if opened.as_ref().is_some_and(|new| !store.free(new.visit)) {
+                return;
+            }
             store.openings += u64::from(opened.is_some());
             store.opened = opened;
             store.stuck = false;

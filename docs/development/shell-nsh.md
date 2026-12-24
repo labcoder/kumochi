@@ -2447,6 +2447,9 @@ flowchart LR
   ends as the panel hides or a message is sent. `Chat::expanded` tells the pump one is open:
   Esc's press closes it before it stops Kumo or clears a drawing, though after a pending hold.
   Once its visit has ended or a message was sent, Esc passes it by, though the view may still show it.
+- **One at a time.** A visit has room for one picture or one expanded video. Two fingers can press two
+  Expand buttons before either shows, so the press itself takes the room (`Pictures::open`,
+  `Pictures::video_opens`) and the second does nothing.
 - **The focus goes back** to Expand, or to the message box after a press on the picture
   (`List::hand_back`). The system scrolls the chat to what takes the focus, so where the whole of
   Expand isn't in view, as when the chat moved on under the picture, the message box takes it and the
