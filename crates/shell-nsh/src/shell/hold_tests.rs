@@ -35,7 +35,7 @@ use super::super::{
 #[path = "stop_voice_tests.rs"]
 mod stop_voice;
 
-const G1: GestureId = GestureId(1);
+pub(in crate::platform::shell) const G1: GestureId = GestureId(1);
 const G2: GestureId = GestureId(2);
 
 pub(super) fn stamp(link: &LinkHandle) -> Stamp {
@@ -50,7 +50,7 @@ pub(super) fn stamp(link: &LinkHandle) -> Stamp {
 /// and the peek's visibility.
 type Drained = (Vec<GestureId>, Vec<PeekCopy>, Vec<Option<Visibility>>);
 
-fn drained(shell: &mut Shell) -> Drained {
+pub(in crate::platform::shell) fn drained(shell: &mut Shell) -> Drained {
     let mut drained = Drained::default();
     for owed in shell.owed.drain(..) {
         match owed {
@@ -680,7 +680,9 @@ fn an_ended_hold_leaves_kumo_s_heard_level_at_0() {
 }
 
 /// A connected shell whose dock rests placed, so the peek's changes are told.
-fn placed_ready(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
+pub(in crate::platform::shell) fn placed_ready(
+    now: Instant,
+) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     let (mut shell, heard) = ready(now, settings_at(1, DockPosition::Center));
     let area = [0, 0, 800, 600];
     let placed = DockGeometry::new(Position::TopCenter, area, 1.0, Some(Visibility::Rest));
@@ -741,7 +743,9 @@ pub(in crate::platform::shell) const ANSWER: RunId = RunId(2);
 
 /// [`placed_ready`], then G1 listens and is released: its device joins and its key-up goes, so
 /// the brain may answer it.
-fn released(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
+pub(in crate::platform::shell) fn released(
+    now: Instant,
+) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     released_on(placed_ready(now), now)
 }
 
@@ -872,10 +876,15 @@ pub(in crate::platform::shell) fn assert_chat_hold_retired(
 
 /// G1's run reaches `phase`.
 pub(in crate::platform::shell) fn answer(shell: &mut Shell, phase: Phase) {
+    answer_on(shell, ThreadId(1), phase);
+}
+
+/// The same with the run on `thread`.
+pub(in crate::platform::shell) fn answer_on(shell: &mut Shell, thread: ThreadId, phase: Phase) {
     shell.apply(LinkEvent::RunState {
         generation: 1,
         run: ANSWER,
-        thread: ThreadId(1),
+        thread,
         phase,
         error: None,
         origin: Some(RunOrigin::Hold { gesture: G1 }),
@@ -883,7 +892,7 @@ pub(in crate::platform::shell) fn answer(shell: &mut Shell, phase: Phase) {
 }
 
 /// G1's run tells `message` on the pair.
-fn tell(shell: &mut Shell, message: DataToShell) {
+pub(in crate::platform::shell) fn tell(shell: &mut Shell, message: DataToShell) {
     shell.apply(LinkEvent::Data {
         generation: 1,
         message,
@@ -932,7 +941,10 @@ const HEARD: Frontier = Frontier {
 };
 
 /// The peek's visibility as the pump told it at `at`, if it changed.
-fn peek_at(shell: &mut Shell, at: Instant) -> Vec<Option<Visibility>> {
+pub(in crate::platform::shell) fn peek_at(
+    shell: &mut Shell,
+    at: Instant,
+) -> Vec<Option<Visibility>> {
     shell.native(NativeEvent::Tick, at);
     drained(shell).2
 }
@@ -973,24 +985,15 @@ fn an_answered_hold_lingers_spoken_once_its_whole_answer_was_heard() {
     );
 }
 
-/// An answered hold whose speech can't end heard drops the turn with no linger: talk-back off, a
-/// reply that shows with no speech announced, a stop, another run taking the output, a run done
+/// An answered hold whose speech can't end heard drops the turn with no linger: a stop, another run taking the output, a run done
 /// before all of it played or failed or interrupted while it plays, or a lost pair. Mutations:
-/// linger `Spoken` without reading `heard`; keep waiting on a silenced frontier, an unannounced
-/// reply, another run's frontier or a failed run.
+/// linger `Spoken` without reading `heard`; keep waiting on a silenced frontier, another run's
+/// frontier or a failed run.
 #[test]
 fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
-    type Case = (
-        &'static str,
-        Option<Frontier>,
-        fn(&mut Shell, &dyn Fn(Frontier)),
-    );
-    let cases: [Case; 8] = [
-        ("talk-back off", Some(SILENCED), |_, _| {}),
-        ("not announced", Some(PLAYING), |shell, _| {
-            reply(shell);
-        }),
-        ("another run speaks", Some(PLAYING), |shell, _| {
+    type Case = (&'static str, fn(&mut Shell, &dyn Fn(Frontier)));
+    let cases: [Case; 6] = [
+        ("another run speaks", |shell, _| {
             let other = RunId(3);
             let session = shell.session.as_ref().expect("connected");
             session.speak_for_tests(other)(Frontier {
@@ -998,39 +1001,36 @@ fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
                 ..PLAYING
             });
         }),
-        ("failed", Some(PLAYING), |shell, _| {
+        ("failed", |shell, _| {
             answer(shell, Phase::Failed);
         }),
-        ("interrupted", Some(PLAYING), |shell, _| {
+        ("interrupted", |shell, _| {
             answer(shell, Phase::Interrupted);
         }),
-        ("stopped", Some(PLAYING), |_, speak| {
+        ("stopped", |_, speak| {
             speak(SILENCED);
         }),
-        ("done unheard", Some(PLAYING), |shell, _| {
+        ("done unheard", |shell, _| {
             answer(shell, Phase::Done);
         }),
         // The brain stores a held turn before it answers; an unstored one's loss says so.
-        ("pair lost", Some(PLAYING), |shell, _| {
+        ("pair lost", |shell, _| {
             tell(shell, DataToShell::HoldStored { gesture: G1 });
             shell.apply(LinkEvent::State(LinkState::Reconnecting));
         }),
     ];
-    for (name, bound, then) in cases {
+    for (name, then) in cases {
         let now = Instant::now();
         let (mut shell, _heard) = released(now);
         let speak = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
-        if let Some(level) = bound {
-            speak(level);
-        }
+        speak(PLAYING);
         answer(&mut shell, Phase::Answering);
-        if name != "talk-back off" {
-            assert_eq!(
-                peek_at(&mut shell, now),
-                [],
-                "{name}: the answer keeps the turn"
-            );
-        }
+        spoken_reply(&mut shell);
+        assert_eq!(
+            peek_at(&mut shell, now),
+            [],
+            "{name}: the answer keeps the turn"
+        );
         then(&mut shell, &speak);
         let at = Instant::now();
         let told = peek_at(&mut shell, at);

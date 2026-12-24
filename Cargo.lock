@@ -4417,6 +4417,7 @@ dependencies = [
  "async-channel",
  "atomic-waker",
  "concurrent-queue",
+ "dispatch2",
  "kumochi-process",
  "kumochi-protocol",
  "kumochi-render",

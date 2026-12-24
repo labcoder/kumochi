@@ -56,12 +56,11 @@ impl Aids for Mac {
                         answered.try_send(answer).ok();
                     });
                     match shown(reply.recv().await.unwrap_or(Some(None))) {
-                        Ok(Some(opening)) => {
-                            if speaks(&said, link.as_ref(), Some(opening)) {
+                        Ok(opening) => {
+                            if Instant::now() < due && speaks(&said, link.as_ref(), opening) {
                                 announce_for_accessibility(said.text());
                             }
                         }
-                        Ok(None) => {}
                         Err(Unread) => drop(blocking(|| {
                             tracing::warn!("can't announce the peek's status");
                         })),
@@ -114,9 +113,8 @@ fn access(permission: Permission) -> Access {
 #[derive(Debug, PartialEq, Eq)]
 struct Unread;
 
-/// The opening `answer`, `app::ask`'s, lets a status speak for: none when the deadline came
-/// first or no peek is open, which drops it silently as Windows does; `Unread` only when the UI
-/// thread never answered.
+/// The opening `answer`, `app::ask`'s, read back: none when the deadline came first or no peek is
+/// open, when only a hold's reply may still speak; `Unread` only when the UI thread never answered.
 #[expect(
     clippy::option_option,
     reason = "app::ask's answer: the deadline first, never answered, or the read"

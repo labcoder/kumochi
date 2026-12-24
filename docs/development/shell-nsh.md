@@ -1670,14 +1670,21 @@ geometry opens the peek (no Chat panel or drag preview), the pump owes one `Next
 While it stays open, a newly displayed completion or failure speaks. Completions and run
 failures use the connection and run identity, so two runs can both say “Done” or the same
 failure. A refresh, a change to the task title, model or Retry offer, or the return to an
-existing Needs you notice after a completion doesn't speak. The alert carries only the
-localized status, never the task title, and its `Debug` prints a length.
+existing Needs you notice after a completion doesn't speak. That alert carries only the
+localized status, never the task title.
+
+A hold's reply that nothing speaks is announced too, whole and once, when it's complete
+(`shell/reply.rs`): the peek's card shows only its newest lines. A reply that was stopped, came
+back empty, failed in a task or broke off is announced as that line. It names no opening, so it's
+said even after the peek closed, but not once Chat, a task or the window shows, a newer hold
+began or the shell is quitting. `Debug` prints an announcement's length, never its text.
 
 The adapter delivers in pump order and defers an alert during a nested native placement.
 On Windows, before raising it, the UI thread checks the opening read back as shown, the pump's live
 witness, and whether the link is quitting or restarting after an erase. Closing, replacing the
-peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued alert.
-This does not cancel speech Windows already accepted.
+peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued status.
+This does not cancel speech Windows already accepted, but an alert UI Automation still holds names
+nothing from then on.
 An announcement is polite where the platform has a polite level for a window without focus.
 There is no live region on the status sentence, where it would speak the title unasked. Chat
 takes focus as it opens, so Narrator reads its composer, whose accessible name is its placeholder.
@@ -4004,17 +4011,43 @@ applies each call's steps at once.
   there too.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
-  or `Done`) still releases its input there, but when its speech is bound on the open pair and
-  can sound, the turn stays with that run (`owner::answered_ending`): it ends `Spoken`, the
-  1.5 s linger, once the run is `Done` with its frontier `heard`; `Dropped` once its reply
-  shows with no speech announced before it (`Shown::speaks`, so a text- or drawing-only reply
-  ends the turn at its first text or step, as before), the run fails or stops, its speech stops
-  or can't sound, another run takes the pair's output, or the pair goes. A newer hold takes the turn
-  over without ending it. While Listening, Kumo listens and line one says
-  so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
+  or `Done`) still releases its input there, but the turn stays with that run
+  (`shell/reply.rs`). A reply announced as spoken (`Shown::speaks`) ends it as
+  `owner::answered_ending` says: `Spoken`, the 1.5 s linger, once the run is `Done` with its
+  frontier `heard`; `Dropped` once the run fails or stops, its speech stops or can't sound, another
+  run takes the pair's output, or the pair goes. A reply nothing speaks shows on the card in the
+  state's place, below. A newer hold takes the turn over without ending it. While Listening, Kumo
+  listens and line one says so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
   the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
   is failed and line one is the notice's sentence in the destructive colour. A cancel, or a hold
   refused because hold-to-talk is off, shows nothing more.
+- **An unspoken reply.** The card writes out the words after the run's last tool work, without
+  their Markdown, and shows the newest two lines, or one where large text leaves room for no
+  more. Once lines have rolled off, "Click for the rest in Chat" shows under them where it fits.
+  `voice::reply::Writing` keeps the pace and only a place in the reply's text: 35 letters a
+  second, eased faster when the reply is ahead, so the last word comes within about 10 seconds of
+  the reply's end. Words show whole; a run of more than 16 letters without a space shows as it's
+  written. It asks for a wake every 50 ms while letters wait and for none after. It lets go of old
+  text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
+  break or a space, where the lines can wrap anew once and the marks around the cut can show.
+  `ui/written.rs` is one wrapped text that eases up a line as each fills; with reduced motion
+  nothing eases and a line shows once it's whole. What the reply came to is its `Outcome`, which
+  names the line that takes the words' place and the time the card stays:
+
+  | Outcome | The card shows | It closes after |
+  | --- | --- | --- |
+  | `Said` in words | the newest words | 6 to 12 s from the last word written, by the reply's length |
+  | `Said` in drawings only | the state | at once |
+  | `Empty` | "No answer came back." | 6 s |
+  | `Stopped` | "Stopped" | 6 s |
+  | `Failed` | the failure's line, or "The reply failed." in a task | 6 s |
+  | `BrokeOff`: the pair went before the end | the connection's status over "The answer broke off." | 6 s |
+
+  The pointer keeps the card open past its time. Chat, Tasks, Settings or the window showing at any
+  time from the hold's start (`HoldOwner::covered`) keeps the reply off the card and unannounced
+  for good, and so does a newer hold. A reply that stops, fails or breaks off says so at once,
+  without waiting for the writing. The card takes no Esc: plain Esc stays with the app in front
+  unless a drawing or speech wants it. The text is never logged.
 - **Lost keys.** `KeysLost` cancels a pending hold, so its Esc goes back and its gate retires.
 
 ## Quit

@@ -124,6 +124,8 @@ texts! {
     PeekFailedStoreRetired => "peek-failed-store-retired",
     PeekFailedEraseOwed => "peek-failed-erase-owed",
     PeekReplyFailed => "peek-reply-failed",
+    PeekReplyEmpty => "peek-reply-empty",
+    PeekReplyMore => "peek-reply-more",
     PeekChatGptSignedOut => "peek-chatgpt-signed-out",
     PeekChatGptLimit => "peek-chatgpt-limit",
     PeekAnthropicKeyRejected => "peek-anthropic-key-rejected",

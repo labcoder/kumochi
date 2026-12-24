@@ -180,6 +180,8 @@ pub(crate) mod pointer;
 mod privacy;
 #[path = "shell/pull.rs"]
 pub(crate) mod pull;
+#[path = "shell/reply.rs"]
+mod reply;
 #[path = "shell/seat.rs"]
 pub(crate) mod seat;
 #[path = "shell/tray.rs"]
@@ -1989,7 +1991,8 @@ impl Shell {
             self.attention.working(),
         )
         .answered_by(local.as_deref())
-        .glance_line(self.peek_drawing_notice(), self.marks_line())
+        .answer(self.hold.answered.as_ref())
+        .glance_line(self.peek_drawing_notice(), self.answer_line())
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref());
         let event = match (key.status_word(), view.facts.run) {
