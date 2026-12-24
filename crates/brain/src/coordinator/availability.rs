@@ -268,7 +268,7 @@ impl Arrived {
         self.2 = local.map(Box::new);
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         KINDS.into_iter().all(|kind| self.0[kind].is_none())
     }
 
