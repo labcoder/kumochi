@@ -298,6 +298,14 @@ impl List {
             self.keep_row(anchor, place);
         }
         self.send(Input::Scrolled(mapping, reading, at));
+        self.near(event, mapping, reading);
+        if anchor.is_none() {
+            self.remeasure();
+        }
+    }
+
+    /// Tells the shell of an edge this sample brought the reader within [`AHEAD`] of.
+    fn near(self, event: &ReaderScrollEvent, mapping: Mapping, reading: Reading) {
         let came_near = |left: Points, moved: Points| left.0 <= AHEAD && (left + moved).0 > AHEAD;
         let (y, moved) = (event.offset.y, event.delta.y);
         let below = event.content_size.height - event.size.height - y;
@@ -307,9 +315,6 @@ impl List {
         };
         if near != Edges::default() {
             self.send(Input::Nearing(mapping, reading, near));
-        }
-        if anchor.is_none() {
-            self.remeasure();
         }
     }
 

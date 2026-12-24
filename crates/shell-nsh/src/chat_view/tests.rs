@@ -3952,7 +3952,7 @@ fn a_steady_wheel_carries_on(toward: f32) {
         m.change(Change::Publish);
         apply_reader_inputs(&mut m);
     }
-    assert!(asked.is_none());
+    assert!(asked.is_none(), "every page asked for has landed");
     no_page_is_asked_for(&m, "a reader who stops asks for no page after it");
 }
 
