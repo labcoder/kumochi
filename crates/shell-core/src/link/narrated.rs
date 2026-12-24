@@ -486,7 +486,8 @@ impl Narrated {
             .any(|e| e.assignment == assignment && (e.applied.is_some() || e.sent))
     }
 
-    #[cfg(all(debug_assertions, any(test, all(windows, feature = "test-support"))))]
+    #[cfg(debug_assertions)]
+    #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "only the crate's own tests call it")
