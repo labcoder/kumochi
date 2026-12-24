@@ -75,7 +75,8 @@ impl Sheet {
         let whole = |part: f64| ((part / step).ceil() * step + step) as i32;
         let room = label_room(f64::from(text));
         let [label, high, gap] = room.map(|part| part * largest);
-        let half = (across * unit).max(label / 2.0);
+        // Beside an edge all of the label is on one side of him, who can be half over that edge.
+        let half = (across * unit).max(label + widest / 2.0);
         let over = (rise * unit).max(HEAD * widest + gap + high);
         let reach = [half, over];
         let [left, top] =
@@ -383,8 +384,9 @@ fn fall(body: Body, seat: Body) -> f32 {
 
 /// Where the label is in his window around `body`: its left, top and size in points of that window,
 /// `here` pixels each. `scale` pixels make a point where the window it names is. It hangs under him,
-/// or over his head where `area` ends too soon below, and is cut to `area` at the sides, so it can
-/// always be read there. Last comes how much more of it is on his left than on his right.
+/// or over his head where `area` ends too soon below, and moves in from the sides of `area`, cut only
+/// if it is wider, so it can always be read there. Last comes how much more of it is on his left than
+/// on his right.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::as_conversions,
@@ -401,8 +403,8 @@ fn hung(sheet: Sheet, body: Body, area: PhysicalRect, [scale, here]: [f64; 2]) -
     } else {
         (floor - HEAD * body.width - gap - height).max(0.0)
     };
-    let left = left.max(foot - width / 2.0);
-    let width = (right.min(foot + width / 2.0) - left).max(0.0);
+    let width = width.min(right - left).max(0.0);
+    let left = (foot - width / 2.0).min(right - width).max(left);
     let lean = 2.0 * (foot - left) - width;
     [left, top, width, height, lean].map(|side| (side / here) as f32)
 }

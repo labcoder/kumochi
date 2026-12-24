@@ -646,6 +646,8 @@ fn the_label_is_centred_under_him_unless_the_display_ends_too_soon() {
             (140, 900, [-half, half]),
             (900, 80, [80.0 - 2.0 * half, 80.0]),
             (80, 900, [-80.0, 2.0 * half - 80.0]),
+            (900, 40, [40.0 - 2.0 * half, 40.0]),
+            (40, 900, [-40.0, 2.0 * half - 40.0]),
             (80, 100, [-80.0, 100.0]),
         ] {
             ENDS.set([left, right]);
