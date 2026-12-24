@@ -302,6 +302,14 @@ async fn a_model_is_sized_by_its_own_meta() {
 /// A server that answers each of `answers` in turn, then checks that nothing more is asked; and the
 /// requests it got.
 async fn answering(answers: Vec<Vec<u8>>) -> (LoopbackEndpoint, JoinHandle<Vec<String>>) {
+    answering_with(answers, None).await
+}
+
+/// As [`answering`], but it may then be asked to show a model, once, and gives `shown`.
+async fn answering_with(
+    answers: Vec<Vec<u8>>,
+    shown: Option<Vec<u8>>,
+) -> (LoopbackEndpoint, JoinHandle<Vec<String>>) {
     let (listener, endpoint) = listener().await;
     let server = tokio::spawn(async move {
         let mut asked = Vec::new();
@@ -311,7 +319,15 @@ async fn answering(answers: Vec<Vec<u8>>) -> (LoopbackEndpoint, JoinHandle<Vec<S
             stream.write_all(&answer).await.expect("write");
             asked.push(String::from_utf8(request).expect("utf-8"));
         }
-        let more = timeout(QUIET, listener.accept()).await;
+        let mut more = timeout(QUIET, listener.accept()).await;
+        if let (Some(shown), Ok(accepted)) = (shown, &mut more) {
+            let (stream, _) = accepted.as_mut().expect("accept");
+            let request = String::from_utf8(read_request(stream).await).expect("utf-8");
+            assert!(request.starts_with("POST /api/show "), "{request}");
+            stream.write_all(&shown).await.expect("write");
+            asked.push(request);
+            more = timeout(QUIET, listener.accept()).await;
+        }
         assert!(more.is_err(), "nothing more is asked");
         asked
     });
@@ -319,27 +335,33 @@ async fn answering(answers: Vec<Vec<u8>>) -> (LoopbackEndpoint, JoinHandle<Vec<S
 }
 
 /// Asks a server that answers each of `answers` in turn how large the context of `model` is, its list
-/// having said `listed`; and the requests it got.
+/// having said `listed`; and the requests it got, without the question on thinking that ends each
+/// check an Ollama passes.
 async fn asked_for(
     model: &str,
     listed: Option<u32>,
     answers: Vec<Vec<u8>>,
 ) -> (Result<Option<u32>, Failure>, Vec<String>) {
-    let (found, asked) = named_for(model, listed, answers).await;
+    let (found, mut asked) = named_for(model, listed, answers, status(404)).await;
+    if found.as_ref().is_ok_and(|(name, ..)| name != model) {
+        let last = asked.pop().expect("a question");
+        assert!(last.starts_with("POST /api/show "), "{last}");
+    }
     (found.map(|(_, size, _)| size), asked)
 }
 
 /// As [`asked_for`], with the name the server is to be asked for the model by and what it's told of
-/// thinking.
+/// thinking, once it has given `shown` for the model. Every request is kept.
 async fn named_for(
     model: &str,
     listed: Option<u32>,
     answers: Vec<Vec<u8>>,
+    shown: Vec<u8>,
 ) -> (
     Result<(String, Option<u32>, Thinking), Failure>,
     Vec<String>,
 ) {
-    let (endpoint, server) = answering(answers).await;
+    let (endpoint, server) = answering_with(answers, Some(shown)).await;
     let (fence, budget) = (Fence::default(), Budget::default());
     let found = sized(endpoint, &fence, &budget, &id(model), listed).await;
     let asked = timeout(BOUND, server).await.expect("served");
@@ -426,8 +448,9 @@ async fn a_model_on_ollamas_servers_is_refused_with_nothing_posted() {
 }
 
 /// A server that answers either of Ollama's paths is asked for the model by a name Ollama runs only on
-/// this computer, sized or not, and told that it isn't to think; any other is asked by the model's own
-/// id and told nothing. One that lists its models but doesn't answer `/api/ps` is still Ollama: what it doesn't list, or passes on by name, is refused.
+/// this computer, sized or not, and told not to think; any other is asked by the model's own id and
+/// told nothing. One that lists its models but doesn't answer `/api/ps` is still Ollama: what it
+/// doesn't list, or passes on by name, is refused.
 #[tokio::test]
 async fn ollama_is_asked_for_a_model_as_a_local_one() {
     use Thinking::{Off, Unsaid};
@@ -484,14 +507,58 @@ async fn ollama_is_asked_for_a_model_as_a_local_one() {
             Err(Failure::Remote),
         ),
     ] {
-        let (found, _) = named_for(model, listed, answers.to_vec()).await;
+        let (found, _) = named_for(model, listed, answers.to_vec(), can([false, true])).await;
         let expected =
             expected.map(|(name, size, thinking): (&str, _, _)| (name.to_owned(), size, thinking));
         assert_eq!(found, expected, "{model} {listed:?}");
     }
     let long = "m".repeat(MAX_LOCAL_MODEL_BYTES);
-    let (found, _) = named_for(&long, Some(9), vec![tags(&long, ""), unread()]).await;
+    let answers = vec![tags(&long, ""), unread()];
+    let (found, _) = named_for(&long, Some(9), answers, status(404)).await;
     assert_eq!(found, Err(Failure::Request));
+}
+
+/// `/api/show` for a model that can answer with its thinking at any of `values`.
+fn can(values: impl serde::Serialize) -> Vec<u8> {
+    let thinking = serde_json::json!({ "values": values, "default": true });
+    ok(&serde_json::json!({ "capabilities": ["thinking"], "thinking": thinking }).to_string())
+}
+
+/// Ollama is told that a model isn't to think only when it says that the model can answer without. One
+/// that can't may put its thoughts in the answer when told, and an older Ollama says nothing of either,
+/// so both are told nothing. No answer to that question fails the run, except none at all.
+#[tokio::test]
+async fn only_a_model_that_can_answer_without_thinking_is_told_not_to() {
+    use Thinking::{Off, Unsaid};
+
+    let levels = serde_json::json!([false, "low", "high"]);
+    for (shown, expected) in [
+        (can([false, true]), Ok(Off)),
+        (can([false]), Ok(Off)),
+        (can(levels), Ok(Off)),
+        (can([true]), Ok(Unsaid)),
+        (can(["low", "high"]), Ok(Unsaid)),
+        (can(["false"]), Ok(Unsaid)),
+        (can([(); 0]), Ok(Unsaid)),
+        (can(false), Ok(Unsaid)),
+        (ok(r#"{"capabilities":["thinking"]}"#), Ok(Unsaid)),
+        (ok(r#"{"thinking":null}"#), Ok(Unsaid)),
+        (ok("{"), Ok(Unsaid)),
+        (status(404), Ok(Unsaid)),
+        (status(500), Ok(Unsaid)),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{".to_vec(),
+            Err(Failure::Truncated),
+        ),
+    ] {
+        let case = String::from_utf8_lossy(&shown).into_owned();
+        let answers = vec![tags("m:8b", ""), ok(r#"{"models":[]}"#)];
+        let (found, asked) = named_for("m:8b", Some(9), answers, shown).await;
+        let expected = expected.map(|thinking| ("m:8b:local".to_owned(), Some(9), thinking));
+        assert_eq!(found, expected, "{case}");
+        let (_, body) = asked[2].split_once("\r\n\r\n").expect("a body");
+        assert_eq!(body, r#"{"model":"m:8b:local"}"#);
+    }
 }
 
 /// On a server that answers `/api/ps`, a model is loaded or used only once `/api/tags` has listed it.

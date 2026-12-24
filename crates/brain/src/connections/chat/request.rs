@@ -173,7 +173,7 @@ impl fmt::Debug for StoredCall {
 pub(crate) enum Thinking {
     /// Nothing, so the server decides.
     Unsaid,
-    /// Not to. Only Ollama is told: it takes this for every model, thinking or not.
+    /// Not to. Only Ollama is told, for a model it says can answer without.
     Off,
 }
 

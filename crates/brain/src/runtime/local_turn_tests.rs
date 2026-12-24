@@ -256,6 +256,9 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 ("application/json", format!(r#"{{"models":[{models}]}}"#))
             } else if request.starts_with("GET /api/version ") {
                 ("application/json", r#"{"version":"0.40.19"}"#.to_owned())
+            } else if request.starts_with("POST /api/show ") {
+                let shown = r#"{"thinking":{"values":[false,true],"default":true}}"#;
+                ("application/json", shown.to_owned())
             } else if request.starts_with("POST /api/chat ") {
                 if let Some(loading) = kept.loading.lock().expect("kept").take() {
                     kept.asked.lock().expect("kept").push(request);
@@ -364,7 +367,7 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
 
 /// The fields of the compact drawing tool, the only one a local model is offered.
 const COMPACT: [&str; 3] = ["alt", "links", "shapes"];
-/// What every request to Ollama says, so that no model thinks first.
+/// What every turn says to an Ollama whose model can answer without thinking first.
 const UNTHINKING: &str = r#""reasoning_effort":"none""#;
 
 fn names(fields: &[&str]) -> BTreeSet<String> {
@@ -422,9 +425,11 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
                 "GET /api/ps HTTP/1.1",
                 "POST /api/chat HTTP/1.1",
                 "GET /api/ps HTTP/1.1",
+                "POST /api/show HTTP/1.1",
                 "POST /v1/chat/completions HTTP/1.1",
                 "GET /api/tags HTTP/1.1",
                 "GET /api/ps HTTP/1.1",
+                "POST /api/show HTTP/1.1",
                 "POST /v1/chat/completions HTTP/1.1",
             ]
         );
@@ -544,7 +549,11 @@ async fn a_listed_size_is_the_one_a_turn_is_fitted_to() {
     answered(&mut brain, &scratch, 1, "words").await;
     let asked = server.asked.lock().expect("kept").clone();
     let posts = asked.iter().filter(|request| request.starts_with("POST "));
-    assert_eq!(posts.count(), 1, "only the turn");
+    assert_eq!(
+        posts.count(),
+        2,
+        "only the question on thinking and the turn"
+    );
     let turn = turns(&server).pop().expect("a turn");
     assert!(turn.contains(r#""max_tokens":2048"#), "{turn}");
     brain.close().await;
@@ -571,9 +580,11 @@ async fn a_server_that_reports_its_size_once_loaded_may_answer_at_length_from_th
             "GET /api/ps HTTP/1.1",
             "POST /api/chat HTTP/1.1",
             "GET /api/ps HTTP/1.1",
+            "POST /api/show HTTP/1.1",
             "POST /v1/chat/completions HTTP/1.1",
             "GET /api/tags HTTP/1.1",
             "GET /api/ps HTTP/1.1",
+            "POST /api/show HTTP/1.1",
             "POST /v1/chat/completions HTTP/1.1",
         ]
     );
@@ -662,7 +673,11 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
             .filter(|request| request.starts_with("POST "))
             .count()
     };
-    assert_eq!(posts(), 2, "the load and the turn");
+    assert_eq!(
+        posts(),
+        3,
+        "the load, the question on thinking and the turn"
+    );
     *server.entries[1].lock().expect("kept") = r#"{"model":"m","remote_model":"big"}"#.to_owned();
     brain.offline(Input::Turn {
         turn: 2,
@@ -677,7 +692,7 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
     })
     .await
     .expect("the second turn fails");
-    assert_eq!(posts(), 2, "nothing of the second is sent");
+    assert_eq!(posts(), 3, "nothing of the second is sent");
     brain.close().await;
 }
 
@@ -705,7 +720,11 @@ async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
         let asked = server.asked.lock().expect("kept").clone();
         let posts = asked.iter().filter(|request| request.starts_with("POST "));
         let posts: Vec<_> = posts.collect();
-        assert_eq!(posts.len(), 3, "the load and two rounds");
+        assert_eq!(
+            posts.len(),
+            4,
+            "the load, the question on thinking and two rounds"
+        );
         for post in posts {
             assert!(post.contains(r#""model":"m:local""#), "{post}");
         }

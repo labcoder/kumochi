@@ -2,8 +2,9 @@
 //! only to learn whether the saved model is listed, whether the list says it reads text alone and
 //! how large its context is, then `GET /api/version`, `GET /` and `POST /api/show` where it may be an
 //! Ollama too old to answer. Before each run also Ollama's `GET /api/tags`, which says whether a model
-//! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, and
-//! the empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer. Settings
+//! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, the
+//! empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer, and the
+//! `POST /api/show` that says whether it can answer without thinking first. Settings
 //! reads the first two lists for the user to pick from. No credential or word of the user's is sent,
 //! and no id, byte or status text is logged or kept. See docs/development/engines.md, "The local server's check".
 
@@ -178,9 +179,6 @@ pub(crate) async fn offers(
 /// The name a run asks the server at `endpoint` for `model` by, the context size it runs it with, and
 /// what the run says of thinking, asked before the run sends it anything.
 ///
-/// Ollama lets a model think unless told not to, and a small one can spend its whole answer on that,
-/// so Ollama is told. No other server is, since one may refuse a field it doesn't know.
-///
 /// Ollama can be told to pass a model on to its own servers at any time, so there the name is one it
 /// refuses to pass on, [`local_only`]; any other server gets the model's id. The size is the one its
 /// list gave, `listed`, or what Ollama's `/api/ps` says of the loaded model, once an empty chat has
@@ -228,7 +226,43 @@ pub(crate) async fn sized(
         }
         size = known(loaded(endpoint, fence, budget, by, model).await)?.flatten();
     }
-    Ok((name, size.filter(|&size| size > 0), Thinking::Off))
+    let thinking = thinking(endpoint, fence, budget, by, &name).await?;
+    Ok((name, size.filter(|&size| size > 0), thinking))
+}
+
+/// What a run says of thinking to the Ollama at `endpoint`, which runs the model as `name`.
+///
+/// Ollama lets a model think unless told not to, and a small one can spend its whole answer on that. So
+/// it's told, but only where its `/api/show` lists `false` among the model's thinking values: a model
+/// that can't stop, told to, can put its thoughts in the answer instead. A server that doesn't say, as
+/// Ollama before 0.34.3 doesn't, or refuses the question, is told nothing.
+async fn thinking(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    budget: &Budget,
+    by: Instant,
+    name: &LocalModelId,
+) -> Result<Thinking, Failure> {
+    let named = serde_json::json!({ "model": name.as_str() }).to_string();
+    match asked::<Shown>(endpoint, fence, budget, by, Ask::Post("/api/show", named)).await {
+        Ok(Shown {
+            thinking: Some(can),
+        }) if can.values.contains(&false.into()) => Ok(Thinking::Off),
+        Ok(_) | Err(Failure::Refused { .. } | Failure::Protocol) => Ok(Thinking::Unsaid),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Ollama's `/api/show`: `{ "thinking": { "values": [false, true], … }, … }`, every other member
+/// ignored.
+#[derive(Deserialize)]
+struct Shown {
+    thinking: Option<Values>,
+}
+
+#[derive(Deserialize)]
+struct Values {
+    values: Vec<serde_json::Value>,
 }
 
 /// The name Ollama runs `model` by only on this computer: it looks the model up again for each request,

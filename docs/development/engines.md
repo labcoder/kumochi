@@ -1230,18 +1230,23 @@ sequenceDiagram
     (March 2026). Older versions refuse any such name as invalid with a 400 before they look a model up,
     so local chat needs v0.18.0 or later. `Served::name` carries the name through the run. Any other
     server is asked by the model's own id.
-  - **No model thinks first on Ollama.** Every round of a run there says `"reasoning_effort":"none"`
-    (`Served::thinking`), in ordinary chat as much as before or after a drawing. Ollama lets a model
-    think unless told not to, and a round's thinking counts against its answer. On `llama-server` with
-    a 4,096-token context, Gemma 4 12B ended 14 of 50 made-up drawing requests with its 1,024 tokens
-    spent and nothing said. Told not to think, it ended none that way, and got 46 of the 50 right
-    against 35. Telling it only after a drawing's result didn't help. Known limits:
-    - What this costs an ordinary answer hasn't been measured.
-    - Read in every release from v0.18.0 to v0.40.25: `/v1/chat/completions` turns `none` into thinking
-      off and refuses it for no model. From v0.34.3 a model that can't stop gets its lowest level.
-    - A model Ollama runs by the template in its own file may ignore it and think anyway.
-    - No other server is told, since one may refuse a field it doesn't know. `llama-server` b12774 does
-      take it.
+  - **A model that can answer without thinking first is told to.** Ollama lets a model think unless
+    told not to, and a round's thinking counts against its answer. On `llama-server` with a 4,096-token
+    context, Gemma 4 12B ended 14 of 50 made-up drawing requests with its 1,024 tokens spent and
+    nothing said. Told not to think, it ended none that way, and got 46 of the 50 right against 35.
+    Telling it only after a drawing's result didn't help.
+    - Each run's last question is `POST /api/show`, whose `thinking.values` lists what the model takes.
+      When `false` is among them, every round of the run says `"reasoning_effort":"none"`
+      (`Served::thinking`), in ordinary chat as much as before or after a drawing.
+    - Otherwise nothing is said, and the model does as it would. `lfm2.5-thinking:1.2b` can't stop:
+      told to on v0.18.0, v0.20.3, v0.34.2 and v0.34.3, it answered with its thoughts in the text. An
+      answer to the question that is refused or can't be read counts as nothing said.
+    - Known limit: Ollama gives `thinking` from v0.34.3 on. On an older one Gemma still thinks first,
+      and so draws less well.
+    - Known limit: no other server is told, since one may refuse a field it doesn't know. `llama-server`
+      b12774 does take it.
+    - What it costs an ordinary answer: on 20 made-up questions, once each on v0.40.25, Ollama's own
+      `gemma4:12b` got 18 right told not to think and 19 left alone, at a median of 1.4 s and 4.3 s.
   - **The context size** is the one the server's list gave at its last check. Ollama's list has none, so
     it's the loaded model's `context_length` in [`GET /api/ps`](https://docs.ollama.com/api/ps).
   - Known limits: nothing here can tell what any other program on a loopback address passes on, or that
