@@ -652,6 +652,20 @@ impl super::Model {
         })
     }
 
+    /// Custody took back the name a run gave New's task, since no brain kept its turn: the tab that
+    /// has it open shows New, where its words went. A tab that shows moves input's target with it.
+    pub(super) fn task_unmade(&mut self, thread: ThreadId) {
+        if self.overview.open != Open::Task(thread) {
+            return;
+        }
+        self.overview.show(Open::New);
+        if self.tasks.is_some() && self.runs.target() == Target::Task(thread) {
+            self.intend(Tab::Tasks);
+        }
+        self.overview.named = true;
+        self.overview.dirty = true;
+    }
+
     /// Named, refused, unsent or dropped with the pair: input follows the tab's intent again,
     /// which compares the target first, so a move made meanwhile stays. Returns the open task's
     /// row while a completion it shows may still need acknowledging.

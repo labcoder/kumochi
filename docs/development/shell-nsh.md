@@ -3139,12 +3139,18 @@ intent with it, and Browse's `select` runs only when the open thread changes. Ne
 the target is lent (`Model::lent`: a card's reply, or Carry on from Kumo's chat); its release
 applies the intent.
 
+A task that no brain kept was never made. When custody takes its provisional name back (`Told::Moved`
+from the task to New: the pair was lost, or the brain turned the turn down), `Model::task_unmade`
+moves the intent to New too, whether or not the tab shows. So Tasks never opens a task id the store
+doesn't have, or one it gives to another task later.
+
 ```mermaid
 stateDiagram-v2
     Overview --> Task: a card, Open the task, Next
     Overview --> New: New task
     Task --> Overview: All tasks
     New --> Overview: All tasks, or the tab left while its first message is unnamed
+    Task --> New: the brain never kept its first message
     New --> Task: its first RunState names it
     Task --> Task: Next
 ```
