@@ -647,6 +647,8 @@ pub fn ending(text: Text) -> Option<Ending> {
         | Text::HoldUnconfirmed
         | Text::HoldFailed
         | Text::HoldNoConnection
+        | Text::HoldLocalNotAnswering
+        | Text::HoldLocalUnavailable
         | Text::HoldEmpty
         | Text::HoldLost
         | Text::HoldLostRestored

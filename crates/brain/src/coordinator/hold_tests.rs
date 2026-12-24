@@ -197,8 +197,10 @@ fn preparation_refuses_pending_delete_unavailable_or_cancelled_without_revival()
             }
             _ => unreachable!(),
         };
+        // A task may be on a local model, so only its read says why nothing can answer.
+        let thread = (failure != HoldFailure::NoConnection).then_some(T);
         assert_eq!(
-            core.prepare_hold(KEY, Some(T), 12, defaults(), Arc::clone(&cancel)),
+            core.prepare_hold(KEY, thread, 12, defaults(), Arc::clone(&cancel)),
             Err(failure)
         );
         core.availability[ConnectionKind::ChatGpt] = Availability::Ready(Ready::fixture());

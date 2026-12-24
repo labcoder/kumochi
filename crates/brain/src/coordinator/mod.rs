@@ -629,6 +629,11 @@ pub enum Input {
         /// The generation withdrawn.
         generation: OutputGeneration,
     },
+    /// The voice `run` speaks with is being removed: the run stops speaking, and its text goes on.
+    VoiceRemoved {
+        /// The run.
+        run: RunId,
+    },
     /// Whether spoken replies are loaded, and their language, changed; a run admitted while
     /// they're loaded, with an output device, speaks its whole answer in that language.
     SpokenReplies {
@@ -1900,6 +1905,7 @@ impl Coordinator {
             }
             input @ (Input::AudioOutput { .. }
             | Input::AudioOutputUnavailable { .. }
+            | Input::VoiceRemoved { .. }
             | Input::SpokenReplies { .. }
             | Input::Tts { .. }
             | Input::SpeechProgress { .. }

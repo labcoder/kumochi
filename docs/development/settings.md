@@ -688,14 +688,14 @@ is unknown, an explicit install can still try and report the brain's actual fail
 host can use OS reachability; it never probes a remote endpoint for this section.
 
 **Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
-present, so nowhere while [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) is switched
-off. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+present, which is where [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) can run: on
+Windows x64. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
 language.
 
-**Graphics card voice** shows only where `VoiceView.gpu` is present, so nowhere while
-[the GPU voice](voice.md#the-gpu-voice-worker) is switched off. It speaks only beside the voice of the
-saved language, so Install and Retry need that one installed and a card that can run it. Without both
+**Graphics card voice** shows only where `VoiceView.gpu` is present: on Windows x64 with a big
+enough card, or with files of [the GPU voice](voice.md#the-gpu-voice-worker) left to remove. It speaks
+only beside the voice of the saved language, so Install and Retry need that one installed and a card that can run it. Without both
 the row stays only while there's a setup to cancel or files to remove, and says "Can't run on this
 graphics card" if the card is the reason. A reply in a language without its own voice stays text. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
 and a failure "Installed · not in use", since answers go on in the other voice. While it's ready,
@@ -751,6 +751,9 @@ stateDiagram-v2
   neither does one while a server is being saved, whose list it would replace.
 - **One read of an address at a time.** A list read has its own place in the queue of settings
   answers, so a refused read ends the wait and never marks a setting as not saved.
+- **Pictures are asked for only where they can go.** While `LOCAL_PICTURES` is off, as in every
+  build now, the brain sends the server none, and the section has no switch for them
+  (`LocalSection::pictures`).
 - **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
   server and model the user saw, so it's dropped once another is saved. The yes is refused while the
   list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,

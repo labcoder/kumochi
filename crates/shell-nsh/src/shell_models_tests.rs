@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use kumochi_protocol::constants::LOCAL_PICTURES;
 use kumochi_protocol::local_tier::Memory;
 use kumochi_protocol::message::{
     ChoiceRead, ChoiceRev, ConnectionKind::ChatGpt, ControlToBrain, DataToShell, DockPosition,
@@ -211,6 +212,7 @@ fn a_local_server_is_found_and_saved_only_where_the_build_has_one() {
         shell.erase_screen();
         let shown = shell.screen.local.as_ref().expect("offered");
         assert_eq!(shown.rows.len(), rows, "connection {generation}");
+        assert_eq!(shown.pictures, LOCAL_PICTURES, "asks only what it can do");
     }
 
     let server = LocalServer {

@@ -49,6 +49,9 @@ const WINDOW: Duration = Duration::from_secs(60);
 const QUEUE: usize = 16;
 /// How long a terminated worker gets to show it exited [guess].
 const EXIT_CONFIRMATION: Duration = Duration::from_secs(2);
+/// How long a supervisor gets to be over once its job is shut down: past the longest it takes, a
+/// backoff of 5 s between two exits of [`EXIT_CONFIRMATION`] each.
+const ENDING: Duration = Duration::from_secs(10);
 
 /// One kind of worker: how it's started and what it's sent and answers.
 pub(crate) trait Kind: 'static {
@@ -105,6 +108,23 @@ type Answer<K> = oneshot::Sender<Result<(<K as Kind>::Reply, Generation), Worker
 pub(crate) struct Exit {
     pub(crate) generation: Generation,
     pub(crate) confirmed: bool,
+}
+
+/// The end of a supervisor, for whoever ends its workers' job.
+pub(crate) struct Ending {
+    retirement: Retirement,
+    fatal: Arc<AtomicBool>,
+}
+
+impl Ending {
+    /// Waits until the supervisor is over, which shutting its job down brings, and says whether
+    /// every worker was seen to exit. A job that reads empty isn't enough: Windows stops counting a
+    /// process before it closes the files the process holds. A worker whose pipes never close keeps
+    /// its supervisor waiting, so after [`ENDING`] it counts as not seen.
+    pub(crate) async fn confirmed(self) -> bool {
+        let over = tokio::time::timeout(ENDING, self.retirement.closed()).await;
+        over.is_ok() && !self.fatal.load(Ordering::Acquire)
+    }
 }
 
 /// Whether one command could have reached a worker, independent of its caller's deadline.
@@ -283,6 +303,13 @@ impl<K: Kind> Handle<K> {
 
     pub(crate) fn retirement(&self) -> Retirement {
         self.retirement.clone()
+    }
+
+    pub(crate) fn ending(&self) -> Ending {
+        Ending {
+            retirement: self.retirement(),
+            fatal: Arc::clone(&self.notices.fatal),
+        }
     }
 
     /// Subscribes before issuing work. Each lost generation's exit is reported once, just before
@@ -473,7 +500,7 @@ pub(crate) fn start<K: Kind>(
     jobs: Arc<Job>,
     container: Option<Arc<Container>>,
 ) -> io::Result<Handle<K>> {
-    start_with_limit(exe, jobs, container, None)
+    Ok(start_with_limit(exe, jobs, container, None)?)
 }
 
 /// [`start`] with `arg` in place of the kind's own argument, for a worker the brain starts in
@@ -487,35 +514,34 @@ pub(crate) fn start_as<K: Kind>(
     arg: &'static str,
     jobs: Arc<Job>,
 ) -> io::Result<Handle<K>> {
-    supervise(move || Worker::spawn_as(&exe, arg, &jobs, None, None))
+    Ok(supervise(move || {
+        Worker::spawn_as(&exe, arg, &jobs, None, None)
+    })?)
 }
 
+/// [`start`] in `limit` too, which says whether a failure left a process that may still run.
 pub(crate) fn start_with_limit<K: Kind>(
     exe: PathBuf,
     jobs: Arc<Job>,
     container: Option<Arc<Container>>,
     limit: Option<Arc<Job>>,
-) -> io::Result<Handle<K>> {
+) -> Result<Handle<K>, SpawnFailure> {
     supervise(move || Worker::spawn(&exe, &jobs, container.as_deref(), limit.clone()))
 }
 
 #[cfg(speech_leaf_fixture)]
 pub(crate) fn start_once<K: Kind>(exe: PathBuf, job: Arc<Job>) -> io::Result<Handle<K>> {
-    supervise(move || {
+    Ok(supervise(move || {
         let started = Worker::spawn(&exe, &job, None, None);
         job.refuse();
         started
-    })
+    })?)
 }
 
 fn supervise<K: Kind>(
     spawn: impl Fn() -> Result<Worker<K>, SpawnFailure> + Clone + Send + 'static,
-) -> io::Result<Handle<K>> {
-    let worker = spawn().map_err(|failure| match failure {
-        SpawnFailure::Failed(error) => error,
-        SpawnFailure::ExitUnconfirmed => io::Error::other("worker exit unconfirmed"),
-        SpawnFailure::ShutDown => io::Error::other("the job was shut down"),
-    })?;
+) -> Result<Handle<K>, SpawnFailure> {
+    let worker = spawn()?;
     let (commands, receive) = mpsc::channel(QUEUE);
     let (handle, intents) = Handle::new(commands);
     drop(tokio::spawn(run(
@@ -586,13 +612,26 @@ struct Worker<K: Kind> {
 type Chunk<K> = Frame<<<K as Kind>::Assembly as Reassembly>::Body>;
 
 /// Why a worker didn't start.
-enum SpawnFailure {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SpawnFailure {
     /// Nothing it started still runs.
-    Failed(io::Error),
+    #[error(transparent)]
+    Failed(#[from] io::Error),
     /// Its process started and wasn't seen to exit after termination.
+    #[error("worker exit unconfirmed")]
     ExitUnconfirmed,
     /// Its job was shut down, so nothing started.
+    #[error("the job was shut down")]
     ShutDown,
+}
+
+impl From<SpawnFailure> for io::Error {
+    fn from(failure: SpawnFailure) -> Self {
+        match failure {
+            SpawnFailure::Failed(error) => error,
+            unseen_or_refused => Self::other(unseen_or_refused),
+        }
+    }
 }
 
 impl<K: Kind> Worker<K> {

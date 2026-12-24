@@ -247,7 +247,7 @@ the two DLLs.
 
 ## The GPU runtime
 
-The dormant GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. Unlike the
+The GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. Unlike the
 CPU runtime it doesn't ship: the brain downloads it with the part's weights (see voice.md, "The
 natives archive").
 

@@ -23,7 +23,7 @@ use nsh_core::time::now;
 
 use super::away::Picture;
 use super::view::{LateFrame, cloud};
-use super::{BODY, Place, Words};
+use super::{BODY, NOBODY, Place, Words};
 use crate::platform::app::dock_window_attributes;
 use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::{ADOPTED, Dock as _, Os, PUFF_MARKER};
@@ -369,7 +369,7 @@ fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> V
         let mut place = Place {
             frame: [0.0, 0.0, width, height],
             // His body far out of sight, and a puff's unit one point to a body unit.
-            k: [-1e5, 0.0, 1.0, 0.0],
+            k: [NOBODY, 0.0, 1.0, 0.0],
             ..Place::default()
         };
         if let Some(Puff { cloud, alpha }) = puff.get() {

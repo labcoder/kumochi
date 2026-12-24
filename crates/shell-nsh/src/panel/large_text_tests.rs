@@ -245,6 +245,7 @@ fn local_server(status: Option<LocalStatus>) -> LocalSection {
         status,
         rows: local_rows(Some(0)),
         more: true,
+        pictures: true,
         ..LocalSection::default()
     }
 }
@@ -2358,6 +2359,7 @@ fn the_suggested_models_are_picked_by_name() {
 
 /// The screenshots switch asks of the server and model it was shown for. Another gets a switch of
 /// its own, and a press on the old one asks nothing. A yes can be taken back whatever the model reads.
+/// A build that sends the server no pictures has no switch and doesn't speak of screenshots.
 #[test]
 fn a_screenshots_switch_answers_only_for_its_own_model() {
     let mut page = Saving::open(Section::Models, 520.0, 1.0);
@@ -2409,6 +2411,15 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
         }
         old = mine;
     }
+    page.show(|s| {
+        s.local = Some(Arc::new(LocalSection {
+            pictures: false,
+            ..local_server(None)
+        }));
+    });
+    let words = page.words();
+    assert!(words.contains(&catalog().get(Text::LocalSwitching)));
+    assert!(!words.iter().any(|said| said.contains("creenshots")));
 }
 
 /// Someone who looks for a server stays where they pressed: Enter keeps the focus in the address, and

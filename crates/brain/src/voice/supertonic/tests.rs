@@ -108,7 +108,7 @@ impl Rig {
     }
 }
 
-fn spoken(rate: u32, samples: usize) -> SpeechReply {
+pub(crate) fn spoken(rate: u32, samples: usize) -> SpeechReply {
     let pcm = [0, 8].repeat(samples);
     SpeechReply::Spoken { rate, pcm }
 }

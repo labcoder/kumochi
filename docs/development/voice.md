@@ -6,8 +6,8 @@ Voice is optional. A user installs each part separately, and each runs locally i
 |---|---|---|---|
 | Speech input | Parakeet TDT 0.6B v3, int8, run through sherpa-onnx | 670 MB | CC-BY-4.0 |
 | Spoken replies | Phonon 31M (Q8) with the Juniper voice, run through `ptts` | 65 MB | Apache-2.0 |
-| Spoken replies on the GPU (dormant) | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
-| Spoken replies in Spanish, French and Brazilian Portuguese (dormant) | Supertonic 3, int8, run through sherpa-onnx | 145 MB | BigScience Open RAIL-M |
+| Spoken replies on the GPU | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
+| Spoken replies in Spanish, French and Brazilian Portuguese | Supertonic 3, int8, run through sherpa-onnx | 145 MB | BigScience Open RAIL-M |
 
 Sizes are decimal megabytes of the exact bytes installed.
 
@@ -264,12 +264,15 @@ Phonon speaks only English. `VoicePart::speaking` is the one place that says whi
 speaks a language, and a run speaks only while that part is ready. The person chooses the language in
 [Settings](settings.md), and a change applies from the next answer: the coordinator gives a run its
 language with its right to speak, before its first words. For the other three it's
-Supertonic 3. Its part is dormant: `SUPERTONIC_ENABLED` is off, so nothing can install or load it.
+Supertonic 3, which Settings offers on Windows x64.
 
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
 speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
 same way: one task loads the voice, shows it while it can speak, and reports it gone only once its
-job has ended.
+job is empty and the worker was seen to exit. Windows stops counting a process in a job before it closes
+the files the process holds, so an empty job alone let a removal start too early and fail. An exit
+nobody saw, even one from a start that failed, leaves the part `Unavailable` until a restart. That
+answer always comes: ending the job waits at most 5 s, and the supervisor gets 10 s after that.
 
 - **A Speak** still goes through the `voice-tts` thread, whether or not Phonon is loaded. Its numbers
   are spelled out in the reply's language, then it's cut into pieces of at most 160 bytes [guess], at a
@@ -590,7 +593,11 @@ can't put the part back in `installed`; one behind a refused intent is written a
    view, and runs still speak. A refused intent is the op's refused answer and changes nothing:
    what came for the part meanwhile (a fetch's end, a load's report or the Activate's result) is
    held, then applied in order.
-2. Once it commits, the part shows `NotInstalled` and drains: its fetch is cancelled and every
+2. Once it commits, the answer or Play sample that needs the part stops speaking, and an answer's
+   text goes on. It's the one that speaks with that voice, or in a language spoken only while that
+   voice is installed. The brain sends `SpeechRevoked`, as for an output device that goes away,
+   because the shell may already hold seconds of audio that unloading the model can't take back.
+   Then the part shows `NotInstalled` and drains: its fetch is cancelled and every
    load it started is unloaded. That includes work an earlier cancel or refused Activate already
    let go of, because a cancel changes the token, not what's running. The drain ends once the
    part's fetch has ended and each of those loads has its report that the model is gone
@@ -625,10 +632,8 @@ stateDiagram-v2
 The brain sends `ControlToShell::Voice` with the CPU parts' `PartState` once per connection, after
 `Account` and before `Scenes`, and again on each change. Reports that came while no shell was
 connected are applied first, so the view is current. Settings → Voice shows each part's state
-and routes explicit Install or Retry requests to this installer. The GPU part stays behind the
-disabled `GPU_VOICE_ENABLED` switch, so the view leaves it out and Settings has no row for it. With
-the switch on, `VoiceView.gpu` carries the part's state and two separate conditions: `setup`, Windows
-x64 with a card of at least 2 GiB plus 256 MiB, and `files`, whether anything of it is on disk. So a
+and routes explicit Install or Retry requests to this installer. `VoiceView.gpu` carries
+the GPU part's state and two separate conditions: `setup`, Windows x64 with a card of at least 2 GiB plus 256 MiB, and `files`, whether anything of it is on disk. So a
 card since taken out, or a cancelled first install, leaves files to remove but no download the computer
 can't use. It is empty when neither holds.
 
@@ -814,10 +819,9 @@ graph. Keep test artifacts in a separate target directory.
 ## The GPU voice worker
 
 LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared supervisor (see
-[processes.md](processes.md)). Spoken replies still use Phonon by default. With the dormant
-switch enabled on Windows x64, the installer can load the separately installed GPU part while
-replies continue on the CPU. The speech pump chooses at a reply's first Speak: GPU only if its
-install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
+[processes.md](processes.md)). Spoken replies use Phonon until the user installs this
+part, which Settings offers on Windows x64. The installer loads it while replies continue on the CPU.
+The speech pump chooses at a reply's first Speak: GPU only if its install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
 even if the GPU becomes ready between sentences, with one exception: if the GPU voice fails before
 any of the reply's audio was forwarded, the pump speaks that segment again on the CPU and stays
 there for the reply.
@@ -864,7 +868,7 @@ doesn't say which one it uses; match the card once it reports its LUID.
 One lock admits a Speak or retires the voice, so an unload never lands on a Speak that has started. A
 reply also keeps the spoken language it started with (`[voice] spoken_language`; see
 [settings.md](settings.md)), which is separate from the voice that speaks it. Phonon speaks only
-English, so for any other language the CPU route fails the reply's speech and it stays text. Only
+English, so for any other language the CPU route is Supertonic. Only
 `voice::gpu` keeps the voice alive: the pump holds it weakly between Speaks, so a stopped or
 finished reply never keeps a retired voice, or its container, from being deleted. Removing or
 repairing the part waits for the owning job to confirm the worker has exited. Elsewhere the worker
@@ -1160,11 +1164,15 @@ microphone or create a turn. Hold admission still waits for a ready model before
 the production capture and transcription flow can start. It also needs a ready connection:
 when no account is ready (signed out, still being checked or not enabled), the brain refuses the
 hold as `Failed(NoConnection)` before any microphone opens, and the shell points to Settings →
-Accounts. A hold for the model on this computer is refused before then too while its server isn't
-ready, as `ChoiceChanged` when another account is ready. If that server is still the saved one, the
-brain then checks it unless a check is already out, so a hold after the server has started goes on
-([engines](engines.md#the-local-servers-check)). Nothing of the refused hold is kept. A hold cancelled or
-aimed at a thread being deleted during preparation stays `ChoiceChanged`.
+Accounts. In a task, or while a local model is the default, it first reads which model the hold is
+for. A hold for the model on this computer is refused before then too while its server isn't ready,
+in the words a typed message gets. While the saved server isn't answering or is still being checked,
+`Failed(LocalNotAnswering)` says to start it. For any other reason, such as a model that server
+doesn't list or one from a server no longer saved, `Failed(LocalUnavailable)` says to start that
+model or choose another. If the model is the saved server's, the brain then checks that server
+unless a check is already out, so a hold after the server has started goes on
+([engines](engines.md#the-local-servers-check)). Nothing of the refused hold is kept. A hold
+cancelled or aimed at a thread being deleted during preparation stays `ChoiceChanged`.
 
 Both owners, speech input's and spoken replies', take `load(models, ask)` and `unload(ask)`, where
 the ask is the caller's own counter, and send one `LoadReport { ask, event }` per outcome:
