@@ -440,13 +440,16 @@ pub(super) fn referenced(tx: &rusqlite::Connection, tag: &[u8]) -> Result<bool, 
 
 /// Whether thread `t` is kept from every other thread's cloud requests whole, its title included:
 /// its choice is local, or it's a task whose first turn isn't the cloud's, since its title may be
-/// those words, or one holding words no run wrote. Any other turn that isn't the cloud's is left out
-/// by itself ([`CLOUD_EVENT`]). A search asks this of every hit, so both lookups have an index, and
-/// the first is skipped while no turn at all is anyone else's.
+/// those words, or one holding words no run wrote. A first turn that fell back was meant for a cloud
+/// model, so it hides its task only while the title is those words. Any other turn that isn't the
+/// cloud's is left out by itself ([`CLOUD_EVENT`]). A search asks this of every hit, so each lookup
+/// has an index, and the first is skipped while no turn at all is anyone else's.
 pub(super) const LOCAL_THREAD: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
     AND (EXISTS(SELECT 1 FROM runs WHERE cloud = 0)
          AND EXISTS(SELECT 1 FROM runs l WHERE l.cloud = 0
-                    AND l.id = (SELECT min(id) FROM runs WHERE thread = t.id))
+                    AND l.id = (SELECT min(id) FROM runs WHERE thread = t.id)
+                    AND (t.title_source = 'words' OR NOT EXISTS(
+                        SELECT 1 FROM events f WHERE f.run = l.id AND f.kind = 'fell_back')))
          OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
                    AND w.kind IN ('user', 'assistant_text'))))";
 
