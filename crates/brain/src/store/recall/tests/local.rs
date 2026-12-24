@@ -369,6 +369,28 @@ fn kumo_never_recalls_a_task_that_began_or_goes_on_locally() {
     }
 }
 
+/// Whether task 2 is in Kumo's list and in its search, then whether a read shows its later turn; none
+/// of them may hold a word of the turn that moved.
+fn told(store: &Store) -> ([bool; 2], Result<bool, Error>) {
+    let hits = [&Query::Tasks, &search("marker", None)].map(|query| {
+        let found = select(store, Origin::Kumo, query).unwrap();
+        let (text, sources) = render(store, Origin::Kumo, &found);
+        assert!(!text.to_string().contains("secret"), "{text}");
+        sources.contains(&ThreadId(2))
+    });
+    let read = Query::Read {
+        task: 2,
+        from: 1,
+        to: 99,
+    };
+    let known = select(store, Origin::Kumo, &read).map(|found| {
+        let (text, _) = render(store, Origin::Kumo, &found);
+        assert!(!text.to_string().contains("secret"), "{text}");
+        text.to_string().contains("marker later")
+    });
+    (hits, known)
+}
+
 /// A task whose first turn fell back was meant for a cloud model, so Kumo's told of it once its title
 /// isn't those first words any more, be that a cloud model's title or one the user typed. That turn
 /// stays out of all of it. One whose first turn was meant for this computer stays hidden, whatever its
@@ -395,25 +417,6 @@ fn kumo_is_told_of_a_task_whose_first_turn_fell_back_once_it_has_another_title()
             text: Some(text),
             body: None,
         }]
-    };
-    let read = Query::Read {
-        task: 2,
-        from: 1,
-        to: 99,
-    };
-    let told = |store: &Store| {
-        let hits = [&Query::Tasks, &search("marker", None)].map(|query| {
-            let found = select(store, Origin::Kumo, query).unwrap();
-            let (text, sources) = render(store, Origin::Kumo, &found);
-            assert!(!text.to_string().contains("secret"), "{text}");
-            sources.contains(&deck)
-        });
-        let known = select(store, Origin::Kumo, &read).map(|found| {
-            let (text, _) = render(store, Origin::Kumo, &found);
-            assert!(!text.to_string().contains("secret"), "{text}");
-            text.to_string().contains("marker later")
-        });
-        (hits, known)
     };
     let hidden = ([false, false], Err(Error::NoTask));
     for (fell_back, typed) in [(true, false), (true, true), (false, false), (false, true)] {
@@ -473,7 +476,7 @@ fn kumo_is_told_of_a_task_whose_first_turn_fell_back_once_it_has_another_title()
         let shown = if fell_back {
             ([true, true], Ok(true))
         } else {
-            hidden.clone()
+            hidden
         };
         assert_eq!(told(&store), shown, "{fell_back} {typed}");
 
