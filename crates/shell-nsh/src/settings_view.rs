@@ -278,6 +278,7 @@ pub(super) fn content(
                             };
                             general::content(
                                 screen,
+                                move || visible() && section() == Section::General,
                                 appearance,
                                 generation,
                                 preference.clone(),

@@ -9,10 +9,9 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, ElementTarget, Interactive, IntoElement, ParentElement, Signal, Styled, computed,
-    dynamic, input_modality, px, view, when,
+    Accessible, ElementTarget, Interactive, IntoElement, Memo, ParentElement, Signal, Styled,
+    computed, dynamic, effect, input_modality, px, signal, stored, view, when,
 };
-use nsh_core::geometry::relative;
 use nsh_core::platform::InputModality;
 
 use super::super::erase::Screen;
@@ -23,7 +22,7 @@ use crate::platform::{Login as _, LoginState, LoginWords, Os};
 use crate::ui::button::{Kind, action, action_with_focus};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
-use crate::ui::setting::{field_height, row, saving_notes, title, wrapping_row};
+use crate::ui::setting::{Placement, field_height, row, row_with_placement, saving_notes, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
 use crate::ui::theme::{LiveAppearance, text_input};
@@ -132,6 +131,8 @@ pub(crate) struct NameDisplay {
     pub(crate) status: Option<String>,
     /// Saved or Unsaved, once the settings are read.
     pub(crate) state: Option<Text>,
+    /// How many edits of the field were saved.
+    pub(crate) saves: u32,
 }
 
 impl GeneralDisplay {
@@ -152,6 +153,7 @@ impl GeneralDisplay {
                 saving: saving.is_some(),
                 status: saving.or(error),
                 state: state(prefs.editing(field)),
+                saves: prefs.field(field).saves,
             }
         };
         let (position, nearest_position) = match prefs.dock_position_picker() {
@@ -172,6 +174,7 @@ impl GeneralDisplay {
                 saving: help_saving.is_some(),
                 status: help_saving.or(help_error),
                 state: state(prefs.help_editing()),
+                saves: prefs.help_saves(),
             },
             position,
             nearest_position,
@@ -280,6 +283,7 @@ impl fmt::Debug for GeneralPress {
 /// General's rows, sending presses for the settings view `generation` they were made on.
 pub(super) fn content(
     screen: Signal<Screen>,
+    visible: impl Fn() -> bool + Copy + 'static,
     appearance: LiveAppearance,
     generation: Option<u64>,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
@@ -306,9 +310,9 @@ pub(super) fn content(
     view()
         .child(title(strings.get(Text::General)))
         .child(caption(strings.get(Text::SettingsSaveHelp)))
-        .child(name(screen, Field::Assistant, press.clone()))
-        .child(name(screen, Field::User, press.clone()))
-        .child(help(screen, press.clone()))
+        .child(name(screen, visible, Field::Assistant, press.clone()))
+        .child(name(screen, visible, Field::User, press.clone()))
+        .child(help(screen, visible, press.clone()))
         .child(language())
         .child(position(screen, press.clone()))
         .child(when(
@@ -352,6 +356,7 @@ pub(super) fn content(
 
 fn name(
     screen: Signal<Screen>,
+    visible: impl Fn() -> bool + 'static,
     field: Field,
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
@@ -364,9 +369,7 @@ fn name(
     let offline = move || screen.with(|s| s.appearance_generation.is_none());
     let notes = view()
         .children((field == Field::User).then(|| caption(strings.get(Text::SettingsUserNameHint))))
-        .child(super::line(move || {
-            shown.get().state.map(|text| catalog().get(text))
-        }));
+        .child(saved_line(shown, visible));
     let kept = [strings.get(Text::RenameNameTooLong)];
     let notes = saving_notes(notes, move || shown.get().status, kept);
     let change = press.clone();
@@ -395,9 +398,46 @@ fn name(
     })
 }
 
+/// Saved or Unsaved under a field. Once an edit made here is saved, a check and the text's own
+/// colour say so until the next edit, or until the section is no longer `visible`.
+fn saved_line(field: Memo<NameDisplay>, visible: impl Fn() -> bool + 'static) -> impl IntoElement {
+    let confirmed = signal(false);
+    let counted = stored(None::<u32>);
+    effect(move || {
+        let field = field.get();
+        let visible = visible();
+        let before = counted.replace(field.state.map(|_| field.saves));
+        if !visible || field.state != Some(Text::SettingsFieldSaved) {
+            confirmed.set(false);
+        } else if before.is_some_and(|before| before != field.saves) {
+            confirmed.set(true);
+        }
+    });
+    dynamic(move || {
+        let ink = if confirmed.get() {
+            theme().foreground
+        } else {
+            theme().muted_foreground
+        };
+        let words = field
+            .with(|field| field.state)
+            .map(|text| catalog().get(text));
+        view()
+            .flex_row()
+            .gap(px(4.0))
+            .children(confirmed.get().then(|| {
+                caption("✓")
+                    .text_color(ink)
+                    .accessibility_elements_hidden(true)
+            }))
+            .children(words.map(|words| caption(words).text_color(ink)))
+    })
+}
+
 /// The one free-text help box, saved like a name but several lines long and bounded.
 fn help(
     screen: Signal<Screen>,
+    visible: impl Fn() -> bool + 'static,
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
     let label = move || {
@@ -416,15 +456,13 @@ fn help(
             let text = &shown.get().value;
             catalog().help_count(text.chars().count(), MAX_HELP_CHARS)
         }))
-        .child(super::line(move || {
-            shown.get().state.map(|text| catalog().get(text))
-        }));
+        .child(saved_line(shown, visible));
     let kept = [HelpError::Empty, HelpError::TooLong, HelpError::Control];
     let kept = kept.map(|error| catalog().help_error(error));
     let notes = saving_notes(notes, move || shown.get().status, kept);
     let change = press.clone();
     let submit = press;
-    wrapping_row(label, notes, move |notes| {
+    row_with_placement(label, notes, Placement::Filling, move |notes| {
         text_input()
             .label(label)
             .multiline(true)
@@ -436,8 +474,7 @@ fn help(
             })
             .on_blur(move || submit(GeneralPress::Help(HelpInput::Save)))
             .accessibility_described_by(move || Some(notes))
-            .w(px(280.0))
-            .max_w(relative(1.0))
+            .flex_1()
             .h(px(88.0))
             .p(px(8.0))
             .rounded_md()
@@ -606,6 +643,12 @@ fn taskbar(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> im
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::collections::HashMap;
+
+    use nsh_core::element::{Component, NoEvent, Root, Scope, spawn};
+    use nsh_core::{ApproxTextEngine, Core, MountItem, Size};
+
     use super::*;
 
     /// The switch shows the entry read back: inert until it's read and while Startup apps holds
@@ -669,6 +712,82 @@ mod tests {
             (unread.choice, unread.read_only, unread.send_error),
             (None, true, Some(WORDS.unread))
         );
+    }
+
+    thread_local! {
+        static LINE: Cell<Option<async_channel::Receiver<(NameDisplay, bool)>>> =
+            const { Cell::new(None) };
+    }
+
+    struct SavedLine;
+
+    impl Component for SavedLine {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let shown = signal((NameDisplay::default(), true));
+            let changes = LINE.take().expect("the test's changes");
+            drop(spawn(async move {
+                while let Ok(change) = changes.recv().await {
+                    shown.set(change);
+                }
+            }));
+            let field = computed(move || shown.with(|(field, _)| field.clone()));
+            saved_line(field, move || shown.with(|(_, visible)| *visible))
+        }
+    }
+
+    /// A save is confirmed until the next edit or until Settings is left. Text put back unsaved, a
+    /// name changed from elsewhere, a refused save and one answered out of sight aren't. Mutations:
+    /// confirm any Saved; keep it through an edit; keep it out of sight.
+    #[test]
+    fn a_saved_edit_is_confirmed_until_the_next_one() {
+        use Text::{SettingsFieldSaved as Saved, SettingsFieldUnsaved as Unsaved};
+        let (send, changes) = async_channel::unbounded();
+        LINE.set(Some(changes));
+        let mut core = Core::new(ApproxTextEngine, Size::new(px(300.0), px(40.0)));
+        core.mount_root(&Root::new::<SavedLine>(|| ()));
+        core.commit();
+        core.run_component_tasks();
+        let mut words = HashMap::new();
+        for (step, value, state, saves, visible, confirmed) in [
+            ("read", "Sam", Saved, 3, true, false),
+            ("typed", "Max", Unsaved, 3, true, false),
+            ("put back", "Sam", Saved, 3, true, false),
+            ("typed again", "Max", Unsaved, 3, true, false),
+            ("refused, and the text kept", "Max", Saved, 3, true, false),
+            ("typed once more", "Maxi", Unsaved, 3, true, false),
+            ("saved", "Maxi", Saved, 4, true, true),
+            ("edited", "Maxim", Unsaved, 4, true, false),
+            ("saved again", "Maxim", Saved, 5, true, true),
+            ("left", "Maxim", Saved, 5, false, false),
+            ("back", "Maxim", Saved, 5, true, false),
+            ("changed elsewhere", "Sam", Saved, 5, true, false),
+            ("typed last", "Max", Unsaved, 5, true, false),
+            ("left while saving", "Max", Unsaved, 5, false, false),
+            ("saved out of sight", "Max", Saved, 6, false, false),
+            ("back again", "Max", Saved, 6, true, false),
+        ] {
+            let field = NameDisplay {
+                value: value.to_owned(),
+                state: Some(state),
+                saves,
+                ..NameDisplay::default()
+            };
+            send.try_send((field, visible)).expect("the line listens");
+            core.run_component_tasks();
+            let items = core.commit().map_or_default(|batch| batch.items);
+            for item in items {
+                if let MountItem::Text { id, text, .. } = item {
+                    words.insert(id, text.text.clone());
+                }
+            }
+            let shown = words
+                .iter()
+                .any(|(id, word)| *word == "✓" && core.measure(*id).is_some());
+            assert_eq!(shown, confirmed, "{step}");
+        }
     }
 
     #[test]

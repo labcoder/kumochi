@@ -24,7 +24,8 @@ richest one it can, or Solid when transparency is reduced or a Windows contrast 
 own window, from **Open as window**, is always solid. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
 save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc
-closes the panel. Under the label each says **Unsaved** or **Saved**. **How Kumo should help** is one box for anything you want Kumo to keep in
+closes the panel. Under the label each says **Unsaved** or **Saved**, with a check once
+your edit is saved. **How Kumo should help** is one box for anything you want Kumo to keep in
 mind, like a language or a tone: up to 2000 characters over several lines. It saves when you
 leave the box; if the save fails your text stays so you can try again, and Esc puts the saved
 text back. It joins each chat request to your chosen model, not the titles or summaries Kumo
@@ -66,8 +67,9 @@ Try again once that work is done.
 **Your data** group with **Clear Kumo's chat** and **Delete everything**
 ([Accounts](accounts.md#delete-everything)). While
 it's on, a hold to talk also sends the model you're using one screenshot of the screen your
-pointer is on, taken when you let go. The screenshot goes to the model service you connected and
-nowhere else, and Kumochi keeps no copy once the answer is done. With Claude Code it goes through
+pointer is on, taken when you let go. It's only for holds: a message you type sends your screen only
+when you [include it](chat.md#include-your-screen). A hold's screenshot goes to the model service you
+connected and nowhere else, and Kumochi keeps no copy once the answer is done. With Claude Code it goes through
 Claude Code's own process, which may keep a copy for a while
 ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). The setting starts on, unless
 you had turned off the earlier setting that shared one window.

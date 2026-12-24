@@ -8,7 +8,7 @@ use nsh_core::element::{AdaptiveColor, ParentElement, Percentage, Styled, View, 
 
 use crate::ui::theme::{Size, Tone, length};
 
-/// How many stripes Solid's picture draws: more than its widest card can show.
+/// How many stripes Solid's picture draws. They widen together to fill a wide card.
 const STRIPES: usize = 24;
 
 /// Theme `look`'s picture: Match system is Dusk beside Day.
@@ -45,7 +45,7 @@ pub(super) fn backdrop(backdrop: Backdrop) -> View {
                     .absolute()
                     .top(px(0.0))
                     .left(px(0.0))
-                    .h_full()
+                    .size_full()
                     .flex_row()
                     .children((0..STRIPES).map(|i| {
                         let stripe = if i % 2 == 0 {
@@ -53,7 +53,7 @@ pub(super) fn backdrop(backdrop: Backdrop) -> View {
                         } else {
                             Tone::PreviewStripeAlt
                         };
-                        view().w(px(10.0)).h_full().bg(tone(stripe))
+                        view().flex_1().min_w(px(10.0)).h_full().bg(tone(stripe))
                     })),
             )
             .child(panel(theme().background, theme().foreground)),

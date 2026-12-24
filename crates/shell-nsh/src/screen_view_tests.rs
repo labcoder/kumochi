@@ -1,5 +1,6 @@
 use kumochi_protocol::message::NoticeRevision;
 use kumochi_shell_core::presence::typing::ScreenCheck;
+use nsh_core::LiveRegion;
 
 use super::*;
 use crate::platform::shell::chat::screen_send::{ScreenShown, ScreenWhy};
@@ -118,6 +119,60 @@ fn the_screen_button_says_what_it_does_or_why_not_and_its_row_what_goes() {
         };
         assert_eq!(SCREENED.take(), asked, "{state}");
     }
+}
+
+/// Windows announces a live region's changed text, never a text that is new, so the line that the
+/// screen was removed waits mounted and empty, and its words come as a change. It's said once a
+/// conversation, and takes no room while there's nothing to say. Mutations: mount the line with its
+/// words; say it again when the box comes back; keep its height while it's empty.
+#[test]
+fn the_screens_removal_is_announced_as_a_change_and_once() {
+    let removed = catalog().get(Text::TypedScreenRemoved);
+    let on = |slot, gone| Composer {
+        slot: Some((slot, Custody::default().pane())),
+        ..boxed(Ok(OFFERED), None, gone)
+    };
+    let region = |mounted: &Mounted, node| {
+        (mounted.items.iter().rev()).find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == node => {
+                Some(props.accessibility.live_region)
+            }
+            _ => None,
+        })
+    };
+    let gone = Some(Text::TypedScreenRemoved);
+    let mut mounted = mounted(on(SlotKey::Kumo, None));
+    let texts: Vec<_> = (mounted.items.iter())
+        .filter_map(|item| match item {
+            MountItem::Text { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let height = |mounted: &Mounted, line| {
+        let mut path = Vec::new();
+        mounted.core.key_path(line, &mut path);
+        let around = path.iter().filter(|id| **id != line);
+        let heights = around
+            .filter_map(|id| mounted.core.measure(*id))
+            .map(|place| place.frame.size.height.0);
+        heights.fold(f32::INFINITY, f32::min)
+    };
+    mounted.step(move |shown, _| shown.set(on(SlotKey::Kumo, gone)));
+    let line = mounted.text_of(&removed).expect("the line shows");
+    assert!(texts.contains(&line), "its text was mounted before");
+    assert_eq!(region(&mounted, line), Some(LiveRegion::Polite));
+    assert!(height(&mounted, line) > 0.0, "the line has room");
+    let task = SlotKey::Task(kumochi_protocol::message::ThreadId(9));
+    mounted.step(move |shown, _| shown.set(on(task, None)));
+    assert!(
+        height(&mounted, line) < f32::EPSILON,
+        "and none while empty"
+    );
+    mounted.step(move |shown, _| shown.set(on(SlotKey::Kumo, gone)));
+    assert_eq!(region(&mounted, line), Some(LiveRegion::None), "not again");
+    mounted.step(move |shown, _| shown.set(on(SlotKey::Kumo, None)));
+    mounted.step(move |shown, _| shown.set(on(SlotKey::Kumo, gone)));
+    assert_eq!(region(&mounted, line), Some(LiveRegion::Polite), "news");
 }
 
 /// Mutations: draw the button whatever the pump offers; keep the row's height without a line.

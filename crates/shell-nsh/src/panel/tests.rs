@@ -1184,6 +1184,7 @@ impl<
                     saving: true,
                     status: Some("Saving…".to_owned()),
                     state: None,
+                    saves: 0,
                 },
                 quit_warning: Preference {
                     choice: if WARNING {
