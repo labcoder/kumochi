@@ -7,7 +7,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use kumochi_shell_core::platform::host::{self, HostFacts, HostId, HostWatch, Reading, WatchGen};
+use kumochi_shell_core::platform::host::{
+    self, HostChange, HostFacts, HostId, HostWatch, Reading, WatchGen,
+};
 use kumochi_shell_core::presence::kumo::{Body, PERCH_WIDTH};
 use nsh_core::time::now;
 
@@ -336,10 +338,7 @@ impl Hosts for System {
 
     fn watch(&self, id: HostId, w: WatchGen, heard: &Notices) -> Option<HostWatch> {
         let heard = heard.clone();
-        let heard = move |watch, change| {
-            heard.tell(watch, change);
-            SEAT.with(Seat::settle);
-        };
+        let heard = move |watch, change| SEAT.with(|seat| seat.heard(&heard, watch, change));
         host::watch_host(id, w, heard).ok()
     }
 
@@ -396,6 +395,12 @@ impl<H: Hosts> Seat<H> {
 
     fn ask(&self, ask: Ask) {
         self.asked.borrow_mut().push_back(ask);
+        self.settle();
+    }
+
+    /// Keeps the `change` that `watch` told of among `notices`, and serves it in its turn.
+    fn heard(&self, notices: &Notices, watch: WatchGen, change: HostChange) {
+        notices.tell(watch, change);
         self.settle();
     }
 

@@ -16,7 +16,7 @@ use nsh_core::desktop::{WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
 use nsh_core::element::{
     Accessible, FontWeight, Interactive, IntoElement, Memo, ParentElement, Signal, Styled, View,
-    cleanup, computed, effect, font_scale, native, next_frame, point, px, relative,
+    cleanup, computed, effect, font_scale, layout_rtl, native, next_frame, point, px, relative,
     run_on_main_thread, signal, size, spawn, text, untracked, view, when,
 };
 use nsh_core::geometry::Bounds;
@@ -323,7 +323,7 @@ fn content(
         .child(cloud)
         .child(label(off, (away, zoom), move || {
             let Off { body, offer, .. } = off.get();
-            offer.map_or([0.0; 4], |offer| {
+            offer.map_or([0.0; 5], |offer| {
                 hung(sheet, body, offer.area, [offer.scale(), here.get()])
             })
         }))
@@ -384,13 +384,13 @@ fn fall(body: Body, seat: Body) -> f32 {
 /// Where the label is in his window around `body`: its left, top and size in points of that window,
 /// `here` pixels each. `scale` pixels make a point where the window it names is. It hangs under him,
 /// or over his head where `area` ends too soon below, and is cut to `area` at the sides, so it can
-/// always be read there.
+/// always be read there. Last comes how much more of it is on his left than on his right.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::as_conversions,
     reason = "small whole sizes"
 )]
-fn hung(sheet: Sheet, body: Body, area: PhysicalRect, [scale, here]: [f64; 2]) -> [f32; 4] {
+fn hung(sheet: Sheet, body: Body, area: PhysicalRect, [scale, here]: [f64; 2]) -> [f32; 5] {
     let [width, height, gap] = sheet.label.map(|part| part * scale);
     let [x, y, ..] = sheet.frame(body);
     let [left, right, bottom] = [area.left - x, area.right - x, area.bottom - y].map(f64::from);
@@ -403,7 +403,8 @@ fn hung(sheet: Sheet, body: Body, area: PhysicalRect, [scale, here]: [f64; 2]) -
     };
     let left = left.max(foot - width / 2.0);
     let width = (right.min(foot + width / 2.0) - left).max(0.0);
-    [left, top, width, height].map(|side| (side / here) as f32)
+    let lean = 2.0 * (foot - left) - width;
+    [left, top, width, height, lean].map(|side| (side / here) as f32)
 }
 
 /// The label for the window he would be dropped on, at `frame` in his own. Once it has shown,
@@ -411,7 +412,7 @@ fn hung(sheet: Sheet, body: Body, area: PhysicalRect, [scale, here]: [f64; 2]) -
 fn label(
     off: Signal<Off>,
     (away, zoom): (Memo<bool>, Memo<f32>),
-    frame: impl Fn() -> [f32; 4] + Copy + 'static,
+    frame: impl Fn() -> [f32; 5] + Copy + 'static,
 ) -> impl IntoElement {
     let offer = computed(move || off.with(|off| off.offer).filter(|_| away.get()));
     effect(move || {
@@ -442,16 +443,21 @@ fn label(
             .text_size(move || px(length(Size::TextBody, 14.0) * zoom.get()))
             .line_height(move || px(length(Size::LeadingBody, 20.0) * zoom.get()))
             .text_color(|| theme().foreground);
-            row(name, zoom).style_with(move |style| {
-                let [left, top, width, height] = frame();
+            // A row starts on the right where the person reads from right to left.
+            let lean = computed(move || frame()[4] * if layout_rtl() { -1.0 } else { 1.0 });
+            row(name, zoom, lean).style_with(move |style| {
+                let [left, top, width, height, _] = frame();
                 style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
             })
         },
     )
 }
 
-/// `name` on its own ground, in the middle of its row.
-fn row(name: nsh_core::element::Text, zoom: Memo<f32>) -> View {
+/// `name` on its own ground, in the middle of its row without the `lean` before it, or after it if
+/// that is below nothing. A longer name takes that room too.
+fn row(name: nsh_core::element::Text, zoom: Memo<f32>, lean: Memo<f32>) -> View {
+    let room = move |way: f32| px((lean.get() * way).max(0.0));
+    let beside = |way| view().flex_shrink(1.0).w(move || room(way));
     let ground = view()
         .max_w(relative(1.0))
         .style_with(move |style| {
@@ -467,7 +473,9 @@ fn row(name: nsh_core::element::Text, zoom: Memo<f32>) -> View {
         .flex_row()
         .items_center()
         .justify_center()
+        .child(beside(1.0))
         .child(ground)
+        .child(beside(-1.0))
 }
 
 fn drop_on(words: &Strings, label: &Label) -> String {

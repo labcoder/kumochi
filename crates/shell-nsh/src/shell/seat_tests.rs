@@ -1,7 +1,6 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use kumochi_shell_core::platform::host::HostChange;
 use kumochi_shell_core::presence::perch::target_fixtures::{HOST, facts};
 
 use super::super::perch::tests::{AWAY, BAR, Fake, Own, System as Windows};
@@ -431,7 +430,7 @@ fn a_pull_off_his_seat_gives_it_back_or_ends_it_before_the_pull_is_told() {
 
 /// The pose that has him at rest waits for its frame. Mutations: serve it with whatever is asked
 /// meanwhile; let a press take him before a dock that opened meanwhile has ended the seat; hold back
-/// a dock with no pose waiting, or a moving pose.
+/// a dock or a window's notice with no pose waiting, or a moving pose.
 #[test]
 fn what_is_asked_while_his_still_pose_waits_for_its_frame_waits_behind_it() {
     let landed = || {
@@ -459,8 +458,7 @@ fn what_is_asked_while_his_still_pose_waits_for_its_frame_waits_behind_it() {
     assert_eq!(windows.own.take().len(), 1, "moved at once");
     assert_eq!(pose(&seat, true, perched.body, revision), 1);
     seat.ask(Ask::Shown(watch));
-    windows.notices.tell(watch, HostChange::Moved);
-    seat.settle();
+    seat.heard(&windows.notices, watch, HostChange::Moved);
     assert_eq!((windows.own.take(), windows.grip.get()), (vec![], None));
     seat.framed();
     assert_eq!(windows.grip.get(), Some((HOST, perched)));
@@ -477,6 +475,11 @@ fn what_is_asked_while_his_still_pose_waits_for_its_frame_waits_behind_it() {
     seat.ask(Ask::Dock([true, false]));
     assert_eq!(windows.watches.get(), 0, "at once");
     assert!(!seat.lift(7, perched.revision));
+
+    let (windows, seat, watch, _) = landed();
+    windows.reading.set(None);
+    seat.heard(&windows.notices, watch, HostChange::Gone);
+    assert_eq!(windows.watches.get(), 0, "a window's end, at once too");
 }
 
 /// Mutations: let a press take him as he settles; leave the grip on him in the hand, hidden, on the
