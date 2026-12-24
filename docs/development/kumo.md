@@ -493,11 +493,12 @@ transparent window, the size of the display he is on, which passes every click t
 focus and sits directly under his (`Dock::place_puffs`).
 
 - **When it is there.** It opens the frame after his own window first shows him, so opening two
-  windows isn't one frame's work, and the first puff is earned from then on. It stays while he is
-  held, since a window takes longer to show than a puff lives. Once he is let go it closes with the last puff, and at once as
-  he lands on another app's window, since his own drops to that app's level, or as the dock's scale
-  changes. While it is
-  open no capture runs, because nothing leaves it out of one.
+  windows isn't one frame's work, and the first puff is earned from then on. Taken again while the
+  sheet is still up, he earns none until his new window has shown him for a frame, and what is out
+  fades. It stays while he is held, since a window takes longer to show than a puff lives. Once he
+  is let go it closes with the last puff, and at once as he lands on another app's window, since
+  his own drops to that app's level, or as the dock's scale changes. While it is open no capture
+  runs, because nothing leaves it out of one.
 - **When it draws.** Nothing shows until the window is on screen and the system took the latest move, under his window once that shows.
   Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
   costs no shading, and one with no puff in it isn't drawn again. With nothing left to fade, no

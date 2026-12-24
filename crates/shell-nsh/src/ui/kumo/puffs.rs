@@ -64,8 +64,8 @@ struct Behind {
     pulls: KumoPull,
     picture: Picture,
     under: Memo<bool>,
-    /// His own window has shown him for a frame, so the sheet may open. Opening either is a long
-    /// frame's work, and the two together were a dropped one.
+    /// His own window has shown him for a frame, so the sheet may open and puffs be earned. Opening
+    /// either is a long frame's work, and the two together were a dropped one.
     clear: Signal<bool>,
     shown: Shown,
     trail: Trail,
@@ -92,6 +92,8 @@ impl Behind {
         let seated = !held && off.is_some_and(|off| off.seat.is_some());
         let cut = seated || self.pulls.rescaled();
         let held = held && !cut;
+        // While he waits for his window what is out fades and nothing is earned.
+        let earns = self.clear.get() && held;
         if off.is_none() || seated {
             self.refused = false;
         }
@@ -104,17 +106,16 @@ impl Behind {
                 self.cross(body);
             }
             if let Some(bounds) = self.follow(body)
-                && held
-                && self.window.is_some()
+                && earns
             {
-                self.trail.accept(now, self.body.centre, bounds);
+                self.open();
+                if self.window.is_some() {
+                    self.trail.accept(now, self.body.centre, bounds);
+                }
             }
         }
-        let clear = self.clear.get();
-        if !held {
+        if !earns {
             self.trail.end();
-        } else if clear {
-            self.open();
         }
         let look = if dark() { Look::Dusk } else { Look::Day };
         // Sampled with no sheet too, which is what ages them out.
@@ -237,6 +238,7 @@ pub(super) fn behind(
     let clear = signal(false);
     effect(move || {
         if under.get() {
+            // Ends at the effect's next run, so a window gone within the frame leaves nothing set.
             spawn(async move {
                 next_frame().await;
                 clear.set(true);

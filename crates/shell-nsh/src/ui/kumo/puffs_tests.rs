@@ -184,14 +184,23 @@ impl Desktop {
 
     /// The system reports the window `name` on screen, `width` points wide.
     fn shown(&mut self, name: &str, width: f32) {
+        let mut state = WindowState::default();
+        state.visible = true;
+        state.content_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(550.0)));
+        self.report(name, state);
+    }
+
+    /// The system reports it still open and no longer on screen.
+    fn hidden(&mut self, name: &str) {
+        self.report(name, WindowState::default());
+    }
+
+    fn report(&mut self, name: &str, state: WindowState) {
         let (_, id) = *self
             .windows
             .iter()
             .find(|(id, _)| id == name)
             .expect("an open window");
-        let mut state = WindowState::default();
-        state.visible = true;
-        state.content_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(550.0)));
         self.core.component_event(
             id,
             EventKind::Window,
@@ -315,6 +324,89 @@ fn the_sheet_opens_after_the_frame_that_shows_him_in_his_window() {
     held.sheet_shown();
     held.carry(at[0]);
     assert_ne!(held.desktop.puffs(), []);
+}
+
+/// Mutation: let the wait for the frame after go on once his window has gone.
+#[test]
+fn a_window_gone_before_the_sheet_opens_takes_the_sheet_s_turn_with_it() {
+    let mut waiting = 0;
+    for frames in 0..6 {
+        let mut held = Held::declaring(app_capabilities(), Motion::Full, &[DISPLAY]);
+        held.carry(300);
+        let shows_him = |held: &Held| {
+            let layers = held.desktop.layers.iter();
+            let mut his = layers.filter(|(_, words)| words[32] > -1e4);
+            his.next().map(|(id, _)| *id)
+        };
+        let peek = shows_him(&held);
+        held.desktop.shown("kumo", 400.0);
+        held.desktop.run(frames);
+        if held.desktop.open("kumo-puffs") == 1 {
+            break;
+        }
+        waiting += u32::from(shows_him(&held) != peek);
+        held.desktop.hidden("kumo");
+        held.desktop.run(10);
+        assert_eq!(held.desktop.open("kumo-puffs"), 0, "gone after {frames}");
+    }
+    assert_eq!(waiting, 1, "the one frame between the two windows");
+}
+
+/// Mutation: start the travel at the first move after the sheet opened.
+#[test]
+fn the_first_stride_after_the_sheet_opens_earns_a_puff() {
+    let mut held = Held::declaring(app_capabilities(), Motion::Full, &[DISPLAY]);
+    // At rest in the hand by then, so nothing but the opening itself can start it.
+    held.desktop.run(60);
+    held.desktop.shown("kumo", 400.0);
+    held.desktop.run(4);
+    held.sheet_shown();
+    held.desktop.run(30);
+    assert_eq!(held.desktop.puffs(), []);
+    held.step(PullInput::Move([800, 60]), 4);
+    assert_eq!(held.desktop.puffs().len(), 1);
+}
+
+/// Taken again while the sheet is still up, he gets a new window, and shows in the peek till it is
+/// there. Mutations: earn puffs meanwhile; count the way he went meanwhile once it is.
+#[test]
+fn no_puff_is_earned_while_his_window_is_not_up() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.sheet_shown();
+    held.carry(300);
+    assert_ne!(held.desktop.puffs(), []);
+    held.step(PullInput::Aborted, 5);
+    held.tell
+        .try_send(|pulls, at| assert!(pulls.grab(8, Origin::Dock, [720, 60], at)))
+        .expect("pumped");
+    held.desktop.run(1);
+    let mut left = held.desktop.puffs().len();
+    assert!(left > 0, "what is out still fades");
+    let mut x = 300;
+    for _ in 0..32 {
+        x += 60;
+        held.step(PullInput::Move([x.min(1500), 400]), 1);
+        let now = held.desktop.puffs().len();
+        assert!(now <= left, "{now} after {left}");
+        left = now;
+    }
+    assert_eq!(left, 0);
+    assert_eq!(held.desktop.open("kumo-puffs"), 1, "kept for this pull");
+    held.desktop.shown("kumo", 400.0);
+    held.desktop.run(4);
+    assert_eq!(held.desktop.puffs(), [], "he has not moved since");
+    let [x, y] = held.carry(300);
+    assert_ne!(held.desktop.puffs(), []);
+
+    // Nor for how far he went while it was out of sight in the middle of a pull.
+    held.desktop.hidden("kumo");
+    held.step(PullInput::Move([x + 300, y]), 30);
+    assert_eq!(held.desktop.puffs(), []);
+    held.desktop.shown("kumo", 400.0);
+    for _ in 0..6 {
+        held.desktop.run(1);
+        assert_eq!(held.desktop.puffs(), [], "he has not moved since");
+    }
 }
 
 /// Mutations: leave the display's origin or scale out of a puff's place; size the sheet to his
@@ -484,13 +576,22 @@ fn an_answer_for_an_earlier_move_does_not_stand_for_a_refused_one() {
 /// which leaves frames owed for good.
 #[test]
 fn a_sheet_that_cannot_open_asks_for_no_frame_once_he_is_home() {
-    let mut held = Held::declaring(Capabilities::default(), Motion::Full, &[DISPLAY]);
-    let at = held.carry(300);
-    assert_eq!(held.desktop.open("kumo-puffs"), 0, "refused");
-    held.desktop.run(2);
-    assert!(!held.desktop.core.wants_frame(), "nowhere to draw them");
-    held.step(PullInput::Up(at), 90);
-    assert!(!held.desktop.core.wants_frame(), "nothing left to step");
+    for (declared, his) in [(Capabilities::default(), 0), (app_capabilities(), 1)] {
+        let mut held = Held::declaring(declared, Motion::Full, &[DISPLAY]);
+        assert_eq!(held.desktop.open("kumo"), his);
+        if his == 1 {
+            // Refused from here on, so only the sheet is.
+            held.desktop.core.set_access(Arc::new(Access::default()));
+            held.desktop.shown("kumo", 400.0);
+            held.desktop.run(4);
+        }
+        let at = held.carry(300);
+        assert_eq!(held.desktop.open("kumo-puffs"), 0, "refused");
+        held.desktop.run(2);
+        assert!(!held.desktop.core.wants_frame(), "nowhere to draw them");
+        held.step(PullInput::Up(at), 90);
+        assert!(!held.desktop.core.wants_frame(), "nothing left to step");
+    }
 }
 
 /// Mutation: leave the sheet up as he sits, above the app he landed on.
