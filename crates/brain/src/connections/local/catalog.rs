@@ -248,7 +248,9 @@ async fn thinking(
         Ok(Shown {
             thinking: Some(can),
         }) if can.values.contains(&false.into()) => Ok(Thinking::Off),
-        Ok(_) | Err(Failure::Refused { .. } | Failure::Protocol) => Ok(Thinking::Unsaid),
+        Ok(_) | Err(Failure::Refused { .. } | Failure::AuthRequired | Failure::Protocol) => {
+            Ok(Thinking::Unsaid)
+        }
         Err(failure) => Err(failure),
     }
 }

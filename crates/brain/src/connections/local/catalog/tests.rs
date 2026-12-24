@@ -544,6 +544,8 @@ async fn only_a_model_that_can_answer_without_thinking_is_told_not_to() {
         (ok(r#"{"capabilities":["thinking"]}"#), Ok(Unsaid)),
         (ok(r#"{"thinking":null}"#), Ok(Unsaid)),
         (ok("{"), Ok(Unsaid)),
+        (status(401), Ok(Unsaid)),
+        (status(403), Ok(Unsaid)),
         (status(404), Ok(Unsaid)),
         (status(500), Ok(Unsaid)),
         (
