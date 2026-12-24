@@ -3,7 +3,8 @@
 use kumochi_protocol::message::{
     AssistantName, ConnectionKind, ControlToShell, DataToShell, DeliveryProof, Effort, ErrorKey,
     EventId, FallbackReason, GestureId, HistoryFailure, HistoryFailureCause, LocalModelId,
-    ModelChoice, ModelInfo, ModelName, ModelSlug, Phase, RunId, ThreadId, ThreadOp, UserError,
+    ModelChoice, ModelInfo, ModelName, ModelSlug, Phase, RepeatHow, RunId, ThreadId, ThreadOp,
+    UserError,
 };
 
 use super::super::fallback::{Proof, why};
@@ -499,6 +500,53 @@ fn anything_short_of_the_whole_rule_ends_the_run_as_it_does_with_no_local_model(
             today,
             "a server that came after the message, saved before it: {saved}"
         );
+    }
+}
+
+/// A message repeated behind another task's answer moves only to a server that was ready as it was
+/// repeated, not to one that was only saved then and came up before the task gave way. Mutation: take
+/// the saved server for a ready one at promotion.
+#[test]
+fn a_repeat_behind_a_task_moves_only_to_a_server_that_was_ready_as_it_came() {
+    let other = RunId(R.0 - 1);
+    for was_ready in [true, false] {
+        let mut core = Coordinator::new(MAIN, ThreadId(3), RunId(other.0 - 1), Vec::new());
+        core.handle(ready(KEY, 5, info("sonnet", "Sonnet")))
+            .expect("never stale");
+        serve(&mut core, "m");
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: Some(ThreadId(2)),
+            text: "hi".into(),
+        })
+        .expect("a turn is never stale");
+        core.handle(Input::TurnStored { run: other })
+            .expect("current");
+        if !was_ready {
+            stop_serving(&mut core);
+        }
+        let working = core.working_task();
+        assert!(working.is_some());
+        core.handle(Input::Repeat {
+            turn: 2,
+            thread: MAIN,
+            event: EventId(5),
+            how: RepeatHow::TryAgain,
+            working,
+            sent_on: None,
+        })
+        .expect("admitted");
+        serve(&mut core, "m");
+        core.handle(Input::TurnStored { run: R }).expect("promoted");
+        let built = build(&core, Ok(()));
+        core.handle(built).expect("current");
+        grant(&mut core);
+        let effects = finish(&mut core, overloaded());
+        if was_ready {
+            assert_eq!(effects, moves(FallbackReason::Outage));
+        } else {
+            assert!(end_of(&effects).is_some(), "{effects:?}");
+        }
     }
 }
 

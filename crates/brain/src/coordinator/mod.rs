@@ -2009,7 +2009,7 @@ impl Coordinator {
             (*self.claude_code() == Availability::Finding).then_some(availability::Finding::Due);
         let mut arrived = self.arrived_now();
         // The store bound the thread to the tag the begin carried, so the run reads that one.
-        arrived.set_local(repeat.local.clone());
+        arrived.set_local(repeat.local.clone(), repeat.local_ready);
         let run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
@@ -2037,7 +2037,7 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) {
         let mut arrived = self.arrived_now();
-        arrived.set_local(repeat.local.clone());
+        arrived.set_local(repeat.local.clone(), repeat.local_ready);
         let mut run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,

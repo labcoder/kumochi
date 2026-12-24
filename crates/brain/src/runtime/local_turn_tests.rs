@@ -20,6 +20,7 @@ use crate::connections::local::named;
 use crate::connections::local::tests::read_request;
 use crate::coordinator::{Availability, EraseKey, Input};
 use crate::runtime::account::Event;
+use crate::runtime::local::SavedServer;
 use crate::runtime::{Brain, Ended};
 use crate::store::{Failure, RunEnd, Store};
 use crate::tap::Tap;
@@ -1043,27 +1044,36 @@ async fn a_server_started_after_the_brain_answers_the_next_message() {
     }
 }
 
-/// A turn that waits for its server's check ends as moved when that server is removed, and goes no
-/// further. Mutation: leave it waiting.
+/// A turn that waits for its server's check ends as moved once that server is removed or replaced, and
+/// never waits for the other one's answer. Mutations: leave it waiting; drop it only on a removal.
 #[tokio::test]
 async fn a_turn_waiting_for_a_check_ends_with_its_server() {
-    let scratch = Scratch::new("local-turn-check-removed");
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let port = listener.local_addr().expect("address").port();
-    let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
-    let mut brain = started(&scratch, server, ["m", "m"], "");
-    brain.local.endpoint = LoopbackEndpoint::switched_on;
-    brain.check_saved_server(None).expect("checking");
-    brain.offline(Input::Turn {
-        turn: 1,
-        thread: Some(TASK),
-        text: "words".into(),
-    });
-    waits(&mut brain).await;
-    brain.check_local_server(None, None).expect("removed");
-    ends(&mut brain, &scratch, "failed", 1).await;
-    assert_eq!(saved_reason(&scratch), "connection/local_moved/not_sent");
-    brain.close().await;
+    for replaced in [false, true] {
+        let scratch = Scratch::new(&format!("local-turn-check-ended-{replaced}"));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+        let mut brain = started(&scratch, server, ["m", "m"], "");
+        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        brain.check_saved_server(None).expect("checking");
+        brain.offline(Input::Turn {
+            turn: 1,
+            thread: Some(TASK),
+            text: "words".into(),
+        });
+        waits(&mut brain).await;
+        let other = replaced.then(|| SavedServer {
+            endpoint: server,
+            model: id("other"),
+            pictures: false,
+        });
+        brain.check_local_server(other, None).expect("changed");
+        ends(&mut brain, &scratch, "failed", 1).await;
+        assert_eq!(saved_reason(&scratch), "connection/local_moved/not_sent");
+        let now = brain.coordinator.availability_of(ConnectionKind::LocalChat);
+        assert_eq!(*now == Availability::Finding, replaced, "{now:?}");
+        brain.close().await;
+    }
 }
 
 /// A message to a cloud model neither waits for a server that is down nor asks it anything.

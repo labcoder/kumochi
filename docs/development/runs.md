@@ -558,7 +558,9 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   so a later sign-in never answers it: `SignInNeeded` for `ChatGPT`, and `ModelUnavailable` with
   Open Settings for another kind, since a notice's Sign in starts `ChatGPT`'s. Before the
   binding, a change to a kind takes that kind out of the arrival, and the run fails once no kind
-  is left. The local kind's arrival tag stays, since only the first build's choice says whether
+  is left and no local server was saved as it arrived. A turn also records that saved server, ready
+  or not: a local choice [waits for its check](engines.md#the-local-servers-check) instead of
+  failing. The local kind's arrival tag stays, since only the first build's choice says whether
   the run was local: a local choice whose server is gone or replaced fails `LocalMoved`, and a
   run pinned elsewhere is never told it was local. After the binding, only a change to the
   route's own kind matters. A catalog-only change keeps

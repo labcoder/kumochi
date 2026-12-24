@@ -419,9 +419,15 @@ impl Brain {
             .map(|saved| named(saved.endpoint, &saved.model).slug);
         let now = saved.as_ref();
         let now = now.map(|saved| arrival(saved.endpoint, &saved.model));
+        // A turn waits only for its own server.
+        self.local.waiting.take_if(|waiting| {
+            let same = now
+                .as_ref()
+                .is_some_and(|now| now.same_server(&waiting.local));
+            !same
+        });
         self.coordinator.set_local_arrival(now);
         let Some(saved) = saved else {
-            self.local.waiting = None;
             self.local.retire();
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), link);
         };

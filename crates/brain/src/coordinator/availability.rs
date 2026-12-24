@@ -257,10 +257,14 @@ impl Arrived {
             .unwrap_or(ConnectionTag(0))
     }
 
-    /// Replaces the local arrival, so a run built later reads the tag and identity its stored
-    /// turn was written with.
-    pub(crate) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
-        self.0[ConnectionKind::LocalChat] = local.as_ref().map(|local| ConnectionTag(local.tag));
+    /// Replaces the local arrival, so a run built later reads the identity its stored turn was written
+    /// with, and the tag that server was `ready` under then, if it was.
+    pub(crate) fn set_local(
+        &mut self,
+        local: Option<super::store_op::LocalArrival>,
+        ready: Option<ConnectionTag>,
+    ) {
+        self.0[ConnectionKind::LocalChat] = ready;
         self.2 = local.map(Box::new);
     }
 
@@ -548,7 +552,8 @@ impl Coordinator {
                 if kind == ConnectionKind::LocalChat {
                     current.arrived.2 = None;
                 }
-                current.arrived.is_empty().then_some(reason)
+                // A saved local server may still answer it, once it's checked.
+                (current.arrived.is_empty() && current.arrived.2.is_none()).then_some(reason)
             }
         };
         if let Some(reason) = reason {
