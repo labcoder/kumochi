@@ -140,7 +140,7 @@ impl Mount {
                                 )
                                 .into_element();
                             }
-                            provider_row(row, manage, press).into_element()
+                            provider_row(row, mode, press).into_element()
                         })
                     }),
             )
@@ -217,7 +217,7 @@ impl Mount {
 /// The words are made again as they change, and the buttons aren't (see [`actions`]).
 fn provider_row(
     row: Memo<Row>,
-    manage: bool,
+    mode: Mode,
     press: impl Fn(Provider, Action) + Clone + 'static,
 ) -> impl IntoElement {
     let provider = row.with_untracked(|row| row.provider);
@@ -226,7 +226,7 @@ fn provider_row(
         computed(move || row.with(|row| (row.heading, row.lines.clone(), row.saved, row.notice)));
     let offered = move || {
         let mut offered = row.with(|row| row.actions.clone());
-        offered.retain(|action| manage || action.kind() != ActionKind::Disconnect);
+        offered.retain(|action| mode == Mode::Settings || action.kind() != ActionKind::Disconnect);
         offered
     };
     view()

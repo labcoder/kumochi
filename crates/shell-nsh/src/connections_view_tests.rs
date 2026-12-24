@@ -462,7 +462,7 @@ impl Component for LiveRows {
             .on_press(move |(): &()| {
                 settings
                     .connections
-                    .set(NEXT.take().expect("the next rows"))
+                    .set(NEXT.take().expect("the next rows"));
             })
             .child(Mount::new(|| true, |_| {}).section(settings, || true, send, Mode::Settings))
     }
