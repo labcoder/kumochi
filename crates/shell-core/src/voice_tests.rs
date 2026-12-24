@@ -350,6 +350,8 @@ fn a_hold_nothing_can_answer_ends_by_saying_what_to_do() {
             Text::VoiceUnloaded
         });
         assert_eq!(failed, StatusStep::Failed(reason, text));
+        let ending = crate::voice::owner::ending(text);
+        assert_eq!(ending, Some(crate::presence::wanted::Ending::Failed));
     }
 }
 

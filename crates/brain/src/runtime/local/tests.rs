@@ -472,6 +472,7 @@ async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
             LocalNotAnswering,
         ),
         ("replaced", local, "older-model", false, LocalUnavailable),
+        ("removed", local, "local-model", false, LocalUnavailable),
         (
             "cloud",
             ConnectionKind::ChatGpt,
@@ -480,7 +481,7 @@ async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
             NoConnection,
         ),
     ] {
-        let saved = model == "local-model";
+        let saved = matches!(name, "alone" | "beside-cloud");
         let scratch = Scratch::new(&format!("local-hold-{name}"));
         let (held, endpoint) = crate::connections::local::tests::unheard();
         with_saved(&scratch, endpoint).close().await;
@@ -504,6 +505,9 @@ async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
         brain.local.endpoint = LoopbackEndpoint::switched_on;
         brain.check_saved_server(None).expect("checking");
         settle(&mut brain).await;
+        if name == "removed" {
+            brain.check_local_server(None, None).expect("removed");
+        }
         if !others {
             brain.offline(Input::Engines(
                 ConnectionKind::ChatGpt,

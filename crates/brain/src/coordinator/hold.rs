@@ -362,7 +362,7 @@ impl Coordinator {
     }
 
     /// Captures the sign-in each kind has ready, without allocating a run or a new thread. With none
-    /// ready but a local server saved, the read goes on to say whose hold it is.
+    /// ready, a hold that may be for a local model still reads whose it is, to say what's wrong.
     pub(crate) fn prepare_hold(
         &self,
         key: HoldKey,
@@ -374,7 +374,9 @@ impl Coordinator {
         let arrived = self.arrived_now();
         let stale = cancel.load(Ordering::SeqCst)
             || thread.is_some_and(|thread| self.deleting_thread(thread));
-        if stale || (arrived.is_empty() && arrived.local().is_none()) {
+        let local = defaults.choice.as_ref();
+        let local = local.is_some_and(|choice| choice.connection == ConnectionKind::LocalChat);
+        if stale || (arrived.is_empty() && thread.is_none() && !local) {
             cancel.store(true, Ordering::SeqCst);
             return Err(if stale {
                 HoldFailure::ChoiceChanged
