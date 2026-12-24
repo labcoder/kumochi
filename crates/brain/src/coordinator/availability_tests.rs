@@ -2101,6 +2101,54 @@ async fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_contex
     );
 }
 
+/// A turn to a saved server that is down outlives the only cloud connection there was, lost before its
+/// first build or while it waits for the server. Mutation: end it once no kind it arrived with is ready.
+#[test]
+fn a_turn_waiting_for_its_local_server_outlives_an_unrelated_connection() {
+    use kumochi_protocol::message::ConnectionKind::{AnthropicKey, LocalChat};
+    for waiting in [false, true] {
+        let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+        note_local(&mut core, &kind_ready(LocalChat, 5));
+        core.handle(kind_ready(AnthropicKey, 6))
+            .expect("never stale");
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: None,
+            text: "hi".into(),
+        })
+        .expect("a turn is never stale");
+        core.handle(Input::TurnStored { run: R }).expect("current");
+        let Input::ContextBuilt(read) = built_on(LocalChat, "haiku") else {
+            unreachable!("a build result");
+        };
+        let key = read.key;
+        let asks = Input::ContextBuilt(ContextBuilt {
+            result: Err(crate::coordinator::Unbuilt::Unsized),
+            ..read
+        });
+        let gone = Input::Engines(
+            AnthropicKey,
+            Availability::Unavailable(ErrorKey::ModelUnavailable.into()),
+        );
+        let (first, second) = if waiting { (asks, gone) } else { (gone, asks) };
+        core.handle(first).expect("current");
+        core.handle(second).expect("the turn goes on");
+        let rebuilt = core
+            .handle(Input::LocalSized {
+                key,
+                served: Ok(crate::coordinator::Served::plain("m:local")),
+            })
+            .expect("the turn still waits");
+        assert!(
+            matches!(
+                rebuilt.as_slice(),
+                [Effect::Store(StoreOp::BuildContext(_))]
+            ),
+            "{rebuilt:?}"
+        );
+    }
+}
+
 /// A turn pinned to `ChatGPT` arrived while only the local server was ready. Retiring it before
 /// the first build must not claim the run was local: the build refuses the `ChatGPT` choice.
 #[test]

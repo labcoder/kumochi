@@ -326,14 +326,15 @@ rows read as `thread` and `words` with no model:
 |---|---|
 | `kind` | `main` for Kumo's thread, `thread` for a task. A unique partial index allows one `main`. It keeps these two values for good: changing a `CHECK` rebuilds the table, so later facts (origin, parent, archive) get their own nullable columns |
 | `title_source` | Who wrote the title: `words` (the first turn's first line, from `BeginTurn`), `model` or `user` |
-| `model`, `effort`, `connection` | The saved route, model and effort. Version 9 adds `connection` and backfills selected older rows as ChatGPT. Only three unset fields mean no choice; a partial row, invalid slug or unknown connection fails the read rather than falling back to another model. Pages retain the saved route/model independently of sign-in and catalogs; an unknown effort displays Medium without changing the saved row. An unknown connection fails the whole thread list and search read, so a new connection kind needs a schema version that older builds refuse. The spellings `chatgpt`, `anthropic_key`, `claude_code` and `local_chat` come from the kind's [facts](runs.md#connection-facts), which round bodies' `kind` shares. A shipped build writes no `local_chat` yet, since the choice of a local model is saved only while its server is ready and serves it, and none is while `LOCAL_CHAT` is off. A turn whose route is local and that arrived with no local server ready fails with the reason none was (`LocalOff` while the switch is off) before its text, title or thread is stored. So does one in a thread with no saved route while the default may name a local model but can't be used (an unreadable settings file, or a malformed local default), as `ConfigUnreadable`. These refusals keep nothing, so the shell returns the typed text to an empty composer. A thread with no saved route follows the default the settings hold as the turn is written; with none saved and no ChatGPT account, that's the model of the saved local server. Any live thread's choice may change, whatever turns it holds. A task that follows a local default is set to that model by its first local turn, so a later cloud default, such as after a sign-in, never moves it to a cloud model by itself; only the person's own change does. Kumo's chat keeps following the default. |
+| `model`, `effort`, `connection` | The saved route, model and effort. Version 9 adds `connection` and backfills selected older rows as ChatGPT. Only three unset fields mean no choice; a partial row, invalid slug or unknown connection fails the read rather than falling back to another model. Pages retain the saved route/model independently of sign-in and catalogs; an unknown effort displays Medium without changing the saved row. An unknown connection fails the whole thread list and search read, so a new connection kind needs a schema version that older builds refuse. The spellings `chatgpt`, `anthropic_key`, `claude_code` and `local_chat` come from the kind's [facts](runs.md#connection-facts), which round bodies' `kind` shares. A shipped build writes no `local_chat` yet, since the choice of a local model is saved only while its server is ready and serves it, and none is while `LOCAL_CHAT` is off. A turn whose route is local and that arrived with no local server saved fails as `LocalOff` before its text, title or thread is stored; while the switch is off, none counts as saved. One to a saved server that isn't ready is stored, then [waits for its check](engines.md#the-local-servers-check). So does one in a thread with no saved route while the default may name a local model but can't be used (an unreadable settings file, or a malformed local default), as `ConfigUnreadable`. These refusals keep nothing, so the shell returns the typed text to an empty composer. A thread with no saved route follows the default the settings hold as the turn is written; with none saved and no ChatGPT account, that's the model of the saved local server. Any live thread's choice may change, whatever turns it holds. A task that follows a local default is set to that model by its first local turn, so a later cloud default, such as after a sign-in, never moves it to a cloud model by itself; only the person's own change does. Kumo's chat keeps following the default. |
 | `local_tag` | Version 15. No longer written or read: it named the one local server a task was tied to. Version 21 gave each of that task's runs the tag, and the run is what says who a turn is for |
 
 A turn for a local server (`Store::begin_routed_turn`) needs a live thread whose choice, its own or the
 default's, is `local_chat` with an effort this build can run and the arriving server's own name. It's
 refused with nothing written for the zero tag, for another server than the choice names, for a screen
-the coordinator didn't take for that server while it takes pictures, or when no local server was ready
-as it arrived. A screen it did take goes in the run's row as a held turn's does.
+the coordinator didn't take for that server while it takes pictures, or when no local server was saved
+as it arrived. That server needn't be ready. A screen it did take goes in the run's row as a held
+turn's does.
 
 `local_tags` (version 20) records each local tag's identity: `tag`, the eight bytes a run's
 `local_tag` holds, with the `endpoint` and `model` it named. `bind_local` reads it in the turn's
@@ -381,7 +382,7 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   ties a thread to a model: its next turn goes to whichever its choice names then.
 - **A turn keeps its model.** A change of the thread's choice doesn't touch a run under way, whose later
   requests keep the model it started on. While the first build of a turn that arrived with a local
-  server ready hasn't read its model, the change waits for that (`Coordinator::turn_waits`), so the turn
+  server saved hasn't read its model, the change waits for that (`Coordinator::turn_waits`), so the turn
   isn't read as another model's. It never waits for the server to load that model. A turn sent after the
   change is stored after it, so it goes to the new model. A picture already on its way when the change is
   asked for goes to the model it was sent to, or to none: its message is refused when the change is stored
@@ -442,7 +443,7 @@ not an unset selection. This replaces the old unknown-effort-to-default-model fa
   written choice and revision, `Missing` for a hidden, missing or unrepresentable id, `Failed` for a
   failed write or an operation refused before the store. `Snapshot::model_choice` is the by-id read.
   A change waits for a turn of its thread that isn't in the store yet, and for one sent on to a cloud
-  model by name, or that arrived with a local server ready, until its first build has read its model.
+  model by name, or that arrived with a local server saved, until its first build has read its model.
   An unknown effort reads as `Unavailable` and a run refuses it, matching that read; a list row still
   shows it as Medium. Neither write touches ordering, activity or history. Write failures log only
   fixed text.

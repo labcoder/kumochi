@@ -3685,6 +3685,28 @@ fn an_older_page_keeps_the_reader_while_the_wheel_still_moves() {
     }
 }
 
+/// The loading line can come in while a wheel's sample is on its way. The engine then refuses the
+/// sample, which says nothing of where the reader is, at the top or not.
+#[test]
+fn an_older_page_keeps_a_reader_whose_last_sample_was_refused() {
+    for y in [0.0, 75.0] {
+        let mut m = notched_to_the_top(102.0, 250);
+        m.change(Change::Publish);
+        if y > 0.0 {
+            m.scroll(y);
+            apply_reader_inputs(&mut m);
+        }
+        let before = seen_at(&m, FIRST_ROW);
+        let mut late = m.physical_sample();
+        assert_eq!(late.offset.y, px(y));
+        late.delta.y = px(-0.75);
+        late.host.push_str(" before");
+        m.native_reader(late);
+        older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+        assert_kept(&m, FIRST_ROW, before);
+    }
+}
+
 #[test]
 fn the_last_older_page_keeps_the_reader_as_the_older_button_goes() {
     let mut m = notched_to_the_top(102.0, 250);
