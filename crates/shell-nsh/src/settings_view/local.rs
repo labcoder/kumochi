@@ -81,6 +81,7 @@ pub(super) fn section(
         }
     });
     let more = shown(screen, |local| local.more);
+    let offered = shown(screen, |local| local.pictures);
     let (server, screenshots) = (press.clone(), press.clone());
     view()
         .gap(px(4.0))
@@ -100,12 +101,13 @@ pub(super) fn section(
             (more.get() == Some(true)).then(|| catalog().get(Text::LocalMore))
         }))
         .child(dynamic(move || {
+            let offered = offered.get() == Some(true);
             asked.get().flatten().map(|server| {
                 view()
                     .gap(px(4.0))
                     .child(caption(catalog().get(Text::LocalSwitching)))
                     .child(caption(catalog().get(Text::LocalUse)))
-                    .child(pictures(screen, server, screenshots.clone()))
+                    .children(offered.then(|| pictures(screen, server, screenshots.clone())))
             })
         }))
         .child(caption(strings.with_app(Text::LocalTrust)))

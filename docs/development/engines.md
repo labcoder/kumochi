@@ -996,7 +996,7 @@ hold's or typed turn's picture is frozen with one recipient, the run's own route
 tag) and model, and admission adds it only while that route takes pictures for that model
 (`Coordinator::pictured`). The local route takes them only while both are true:
 
-- its row in `PictureRoutes` is on. Every build ships it off (`facts::of(LocalChat).pictures`),
+- its row in `PictureRoutes` is on. Every build ships it off (`LOCAL_PICTURES`),
   and only tests turn it on, so no setting, message or flag reaches a server yet;
 - the server is Ready with its model in `Ready.images`, which it is only while its saver said the
   model takes pictures and its model list didn't say it reads text alone (see the
@@ -1319,8 +1319,9 @@ the saved yes count again. The store can't stand in for that: it refuses a tag u
 or model only once a chat has stored a turn under that tag. A build that doesn't know the table
 ignores it and keeps it.
 
-**Before it can be switched on.** The Settings view, with the note and the separate yes above.
-Pictures also need:
+**Before pictures can be switched on.** `LOCAL_PICTURES` turns them on, apart from `LOCAL_CHAT`:
+the brain's route and the question in Settings follow it together. Until then local chat is text
+alone and Settings doesn't ask. They need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
   got its head in 0.25 s (`llama-server`) and 1.8 s (Ollama), its first token in 1.4 to 1.8 s,
@@ -1329,9 +1330,8 @@ Pictures also need:
 - **Ollama's cloud lookup.** Ollama 0.40.x's `serve` fetches model recommendations from
   ollama.com at startup, even on an isolated loopback instance, unless `OLLAMA_NO_CLOUD=1` is
   set. A server Kumochi launches itself must set it.
-- **The flips together:** `LOCAL_CHAT`, `facts::of(LocalChat).pictures`, the schema version, and
-  deleting the test-only `PictureRoutes::local`. The test that `PictureRoutes::SHIPPED` agrees
-  with every facts row keeps them in step.
+- **One flip:** `LOCAL_PICTURES`, and deleting the test-only `PictureRoutes::local`. The test that
+  `PictureRoutes::SHIPPED` agrees with every facts row keeps them in step.
 - **The separate yes for pictures**, asked on its own and saved as `pictures`.
 - **The user-facing side:** the screen-sharing notice and Settings copy for a local recipient
   (the Privacy help's "It sends it nowhere else" doesn't hold for a server the user configured),
