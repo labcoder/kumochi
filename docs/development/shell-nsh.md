@@ -5337,9 +5337,9 @@ host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
 good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
 rows (`scroll::tests::reader`, below), its file requests and its backdrop placement reuse
-(`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D). The
-rest run with `cargo test -p nsh-platform-windows --lib`,
-with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
+(`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D), and when
+a fill counts as settled (`shader::host::tests`). The rest run with
+`cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
 
 A window with a DirectComposition tree draws only what changed unless its last frame placed a
@@ -5354,7 +5354,8 @@ frame that drew it. Shader views on their own visual (OSC-1683) build on this.
 
 A fill shader in a see-through window of the app's own, such as Kumo's cloud in the dock, can
 present its frames to a DirectComposition visual of its own (`shader/host.rs`). It does so once
-it has shown two new frames in a row without moving. The window composes the visual where the
+it has stayed put for 500 ms (`SETTLED`) and shown two new frames there: hosting makes a swap chain
+and a move ends it, so a fill that only pauses is drawn all the way. The window composes the visual where the
 view is, as it would a web view, and a frame where only the shader changed draws nothing of the
 window: no Direct2D pass, `EndDraw` or `Present1`. The window's pass decides, from what it
 already knows: the fill draws nothing else (no content, children, border or overflow), its
