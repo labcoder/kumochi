@@ -711,8 +711,9 @@ sequenceDiagram
 - **The shell hears who answers.** Once the move is stored, `MovedToLocal` names the model the run
   moved to, whatever the local server serves by then, and the peek says so until the run ends.
 - **A task moves as Kumo's chat does.** Its turn is the local server's from then on, so Kumo's cloud
-  requests leave it out, and a task whose first turn moved is hidden whole
-  ([store.md](store.md#who-a-run-is-for)). `EventsChanged` names the run's own conversation.
+  requests leave it out, and a task whose first turn moved is hidden whole until it has a title that
+  isn't those words ([store.md](store.md#who-a-run-is-for)). `EventsChanged` names the run's own
+  conversation.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.
