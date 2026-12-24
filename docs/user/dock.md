@@ -43,11 +43,12 @@ To move him, press on him where he sits and drag him to another window. If you l
 nothing, he goes back to the dock. Esc puts him back where he was sitting, and a plain click leaves
 him there. A click beside him goes to the app, as usual.
 
-He comes back to the dock by himself when you open the peek or a panel, or when his window is
-closed or minimized, or hidden on a Mac. While another window covers his, he is covered too.
+He comes back to the dock by himself when you open the peek or a panel, when you hold to talk, or
+when his window is closed or minimized, or hidden on a Mac. While another window covers his, he is
+covered too.
 
-He isn't in the screenshots Kumochi sends to your model while he sits on a window. A screenshot
-isn't taken while you're carrying him.
+He is never in the screenshots Kumochi sends to your model. If you hold to talk while he sits on a
+window and let go before he is back at the dock, your words go without a screenshot.
 
 While he sits on an app, a double tap of the [shortcut](shortcut.md) starts a
 [task linked to that app](tasks.md#a-task-linked-to-an-app).
