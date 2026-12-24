@@ -438,27 +438,72 @@ fn a_video_stops_when_its_host_hides_even_before_its_file_opens() {
     assert!(m.videos.is_empty());
 }
 
+/// The system says whether the window shows and has the focus.
+fn window(m: &mut Mounted, [visible, focused]: [bool; 2]) {
+    let mut state = WindowState::default();
+    (state.visible, state.focused) = (visible, focused);
+    m.core.set_environment(Environment {
+        window: Size::new(Points(480.0), Points(300.0)),
+        window_state: Some(state),
+        ..Environment::default()
+    });
+    m.settle();
+}
+
+/// The panel and the window each hold the conversation, and the one that is left keeps its rows and
+/// hides late. This is that one, while the other plays the same message's video.
+/// Mutations: have a card show another's play; have it end one.
+#[test]
+fn the_host_that_is_left_neither_mounts_nor_ends_the_play_of_the_one_that_shows() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    let row = RowKey::Event(EventId(1));
+    let plays = |m: &mut Mounted| {
+        m.ask(move |conversation| {
+            let player = conversation.clips.get().expect("videos are on").player();
+            player.with_untracked(|player| player.at(row).map(|(turn, ..)| turn))
+        })
+    };
+    window(&mut m, [true, true]);
+    for _ in 0..2 {
+        play(&mut m, &asked);
+        m.tell(|_, active| active.set(false));
+        assert!(plays(&mut m).is_none(), "leaving it ends its own play");
+        let turn = m.ask(move |conversation| {
+            let clips = conversation.clips.get().expect("videos are on");
+            clips.play(row, ClipPath::in_message(ONE).expect("a video"))
+        });
+        assert!(turn.is_some());
+        window(&mut m, [false, false]);
+        assert_eq!(plays(&mut m), turn, "while its file opens");
+        let (_, answer) = asked.try_recv().expect("the other host asks for the file");
+        answer.try_send(Ok(mp4())).expect("it waits");
+        m.settle();
+        assert!(m.videos.is_empty(), "the other host has the player");
+        window(&mut m, [true, true]);
+        window(&mut m, [false, false]);
+        m.look();
+        assert_eq!(plays(&mut m), turn, "while it plays");
+        window(&mut m, [true, true]);
+        m.tell(|_, active| active.set(true));
+        assert_eq!(
+            plays(&mut m),
+            turn,
+            "the other's play is the other's to end"
+        );
+    }
+}
+
 /// The Mac's Hide leaves the host active. Mutations: don't look at the window; ask for the focus.
 #[test]
 fn a_video_stops_when_its_window_hides_though_its_host_stays() {
-    let report = |m: &mut Mounted, visible, focused| {
-        let mut state = WindowState::default();
-        (state.visible, state.focused) = (visible, focused);
-        m.core.set_environment(Environment {
-            window: Size::new(Points(480.0), Points(300.0)),
-            window_state: Some(state),
-            ..Environment::default()
-        });
-        m.settle();
-    };
     let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
-    report(&mut m, true, true);
+    window(&mut m, [true, true]);
     play(&mut m, &asked);
-    report(&mut m, true, false);
+    window(&mut m, [true, false]);
     assert_eq!(paused(&m), [false], "without the focus it plays on");
-    report(&mut m, false, false);
+    window(&mut m, [false, false]);
     assert!(m.videos.is_empty());
-    report(&mut m, true, true);
+    window(&mut m, [true, true]);
     assert!(m.videos.is_empty(), "it waits for a new press");
     play(&mut m, &asked);
 }

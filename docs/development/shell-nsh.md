@@ -4571,6 +4571,9 @@ flowchart LR
   file or an event that comes late for an ended play is dropped. The view mounts the video only while
   its play lasts, so ending the play closes the file. Until then
   Windows won't let the file be deleted, renamed or saved over.
+- **In one host.** The panel and the window share the player, and the one that is left keeps its rows
+  and hides late. So a card mounts and ends only the play it started (`clip::Own`). Otherwise the sound
+  came twice, and a window's late hiding could stop the video just started in the other.
 - **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
   scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
   isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
