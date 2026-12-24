@@ -1277,7 +1277,7 @@ fn a_choice_changed_during_the_wait_routes_as_the_new_choice() {
     );
 }
 
-fn local_server() -> crate::coordinator::LocalArrival {
+pub(super) fn local_server() -> crate::coordinator::LocalArrival {
     crate::coordinator::LocalArrival {
         tag: 7,
         endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:1"),
