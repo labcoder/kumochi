@@ -281,7 +281,7 @@ jobs:
             richedit::tests::try_selection_and_try_set_selection keymap::tests:: \
             render::tests::backdrop_placements_reuse render::tests::areas_close_ \
             shader::host::tests:: surface::tests::compositor_ decor::tests::an_outline_takes_ native::video:: \
-            app_window::tests::a_dialog_the_app_closes_ keyboard::tests::a_modal_
+            window_state::tests::a_frameless_window_ app_window::tests::a_dialog_the_app_closes_ keyboard::tests::a_modal_
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
