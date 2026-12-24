@@ -102,7 +102,7 @@ enum Held {
 enum ActivatingModel {
     Live,
     Lost,
-    LostWhileOff,
+    Unloaded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +163,8 @@ struct Entry {
     token: u64,
     /// Automatic reloads left after a loss: one per install or session.
     retry_left: u8,
+    /// The ask of the latest automatic reload, whose refusal for want of room gives it back.
+    retried: Option<u64>,
     /// The part's handle started; without it the part can't load until restart.
     available: bool,
     /// An install waiting for a removal to finish.
@@ -236,6 +238,7 @@ impl Installer {
                 phase: Phase::Idle,
                 token: 0,
                 retry_left: 1,
+                retried: None,
                 available: available[index],
                 install_after: false,
                 intent: None,
@@ -325,6 +328,16 @@ impl Installer {
             return self.take();
         }
         self.load_installed(VoicePart::SpeechInput)
+    }
+
+    /// A new reply asks again for a GPU voice that's unloaded because the card had no room.
+    pub(crate) fn reload_gpu(&mut self) -> Vec<Effect> {
+        let part = VoicePart::SpokenRepliesGpu;
+        let entry = &self.parts[index(part)];
+        if self.quitting || !entry.available || entry.phase != Phase::Unloaded {
+            return self.take();
+        }
+        self.load_installed(part)
     }
 
     #[expect(
@@ -623,27 +636,28 @@ impl Installer {
                 LoadEvent::Unloaded
                 | LoadEvent::Discarded
                 | LoadEvent::Failed
+                | LoadEvent::NoRoom
                 | LoadEvent::Lost
                 | LoadEvent::ModelPath,
-            ) if current == ask => entry.phase = Phase::Unloaded,
+            )
+            | (Phase::Ready { ask: current }, LoadEvent::NoRoom)
+                if current == ask =>
+            {
+                entry.phase = Phase::Unloaded;
+            }
+            (Phase::Loading { ask: current, .. }, LoadEvent::NoRoom) if current == ask => {
+                if entry.retried == Some(ask) {
+                    entry.retry_left += 1;
+                }
+                self.settle(part, ask, ActivatingModel::Unloaded);
+            }
             (Phase::Ready { ask: current }, LoadEvent::Unloaded)
                 if part == VoicePart::SpeechInput && current == ask =>
             {
                 entry.phase = Phase::Unloaded;
             }
             (Phase::Loading { ask: current, .. }, LoadEvent::Loaded) if current == ask => {
-                if entry.durable == Durable::Installed {
-                    entry.phase = Phase::Ready { ask };
-                } else {
-                    entry.phase = Phase::Committing {
-                        ask,
-                        model: ActivatingModel::Live,
-                    };
-                    self.effects.push(Effect::Activate {
-                        part,
-                        token: entry.token,
-                    });
-                }
+                self.settle(part, ask, ActivatingModel::Live);
             }
             (
                 Phase::Committing {
@@ -655,7 +669,7 @@ impl Installer {
                 entry.phase = Phase::Committing {
                     ask,
                     model: if part == VoicePart::SpeechInput && !self.input_enabled {
-                        ActivatingModel::LostWhileOff
+                        ActivatingModel::Unloaded
                     } else {
                         ActivatingModel::Lost
                     },
@@ -682,6 +696,23 @@ impl Installer {
             self.advance();
         }
         self.take()
+    }
+
+    /// A finished load's `model`, live or refused for want of room. An install not yet on record
+    /// commits first.
+    fn settle(&mut self, part: VoicePart, ask: u64, model: ActivatingModel) {
+        let entry = &mut self.parts[index(part)];
+        entry.phase = match (entry.durable, model) {
+            (Durable::Installed, ActivatingModel::Live) => Phase::Ready { ask },
+            (Durable::Installed, _) => Phase::Unloaded,
+            _ => {
+                self.effects.push(Effect::Activate {
+                    part,
+                    token: entry.token,
+                });
+                Phase::Committing { ask, model }
+            }
+        };
     }
 
     /// The Activate write's result. What's on disk is mirrored whatever the token; the phase
@@ -712,7 +743,7 @@ impl Installer {
         match (result, model) {
             (Ok(()), ActivatingModel::Live) => entry.phase = Phase::Ready { ask },
             (Ok(()), ActivatingModel::Lost) => self.lost(part),
-            (Ok(()), ActivatingModel::LostWhileOff) => entry.phase = Phase::Unloaded,
+            (Ok(()), ActivatingModel::Unloaded) => entry.phase = Phase::Unloaded,
             (Err(key), _) => {
                 let fresh = self.token();
                 let entry = &mut self.parts[index(part)];
@@ -908,6 +939,7 @@ impl Installer {
             return;
         }
         entry.retry_left -= 1;
+        entry.retried = Some(token);
         entry.models.push(token);
         entry.phase = Phase::Loading { prior, ask: token };
         self.effects.push(Effect::Load { part, ask: token });

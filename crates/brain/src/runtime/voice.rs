@@ -566,6 +566,14 @@ impl Brain {
         self.voice_apply(before, effects, link)
     }
 
+    /// Asks again for a GPU voice the card had no room for. The reply that asks doesn't wait for it.
+    pub(super) fn reload_gpu_voice(&mut self) {
+        if let Some(voice) = &mut self.voice {
+            let effects = voice.installer.reload_gpu();
+            self.run(effects);
+        }
+    }
+
     /// A model download is out.
     pub(super) fn voice_fetching(&self) -> bool {
         self.voice
