@@ -1,13 +1,17 @@
 //! Settings in the dock and the window at larger text: nothing is cut and nothing overlaps.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
+use kumochi_protocol::local_tier::{LocalTier, Memory};
 use kumochi_protocol::message::{
     AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
-    DataToShell, DeliveryProof, Effort, EventId, GitHubView, HistoryFailure, HistoryFailureCause,
-    KeyView, PageEvent, PageEventKind, PageOf, ThreadId,
+    DataToShell, DeliveryProof, DockEdge, DockPosition, Effort, ErrorKey, EventId, GitHubView,
+    HistoryFailure, HistoryFailureCause, KeyView, LocalModelId, LocalServer, LoopbackAddress,
+    MicrophoneId, ModelName, PageEvent, PageEventKind, PageOf, Permille, SettingsView, SttUnload,
+    ThreadId, UserError,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
@@ -18,16 +22,20 @@ use kumochi_shell_core::presence::navigation::{
     Focus, Intent, Navigation, Section, SettingsTarget,
 };
 use kumochi_shell_core::runs::EraseStatus;
-use kumochi_shell_core::settings::TaskbarChoice;
+use kumochi_shell_core::settings::{
+    Field, LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion, MicrophoneAccess,
+    MicrophoneDevice, Settings as Prefs, TaskbarChoice, Update,
+};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{Group, List, Pending};
 use nsh_core::element::AnyElement;
 
 use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowKind, WindowOptions};
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
+use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
-    AccessibilityRole, Bounds, Command, Core, EdgeInsets, EventKind, MountItem, NodeId, Points,
-    Size, ViewKind,
+    Accessibility, AccessibilityRole, Bounds, Checked, Command, Core, EdgeInsets, EventKind,
+    EventPayload, MountItem, NodeId, Points, Size, ViewKind,
 };
 
 use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
@@ -37,9 +45,10 @@ use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::quit_question::QuitQuestion;
 use crate::platform::settings_view::{
-    AboutDisplay, GeneralDisplay, LoginDisplay, NameDisplay, Preference, PrivacyDisplay,
-    TaskbarDisplay, VoiceDisplay,
+    AboutDisplay, Document, GeneralDisplay, LoginBusy, LoginDisplay, NameDisplay, Preference,
+    PrivacyDisplay, TaskbarDisplay, TaskbarSaveNotice, VoiceDisplay,
 };
+use crate::platform::shell::SettingsPress;
 use crate::platform::shell::chat::compose::{Asking, Composer};
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, ModelShown, PickerShown};
 use crate::platform::shell::chat::tasks::{Card, CardQuestion, Cards, Opened};
@@ -47,8 +56,10 @@ use crate::platform::shell::chat::{Chat, Input};
 use crate::platform::shell::connections::{Inline, Projection};
 use crate::platform::tasks_view::{self, TasksState};
 
-use crate::platform::shell::tray::{Ask, Ticket};
-use crate::platform::{DockGeometry, TextEngine};
+use crate::platform::shell::tests::settings_at;
+use crate::platform::shell::tray::{Ask, QuitAction, Ticket};
+use crate::platform::shell::voice_settings::Observation;
+use crate::platform::{DockGeometry, Login as _, LoginState, Os, TextEngine};
 use crate::ui::control::RING_REACH;
 use crate::ui::motion::ComposerFrame;
 use crate::words::catalog;
@@ -66,11 +77,17 @@ const SECTIONS: [(Section, &str); 8] = [
 
 thread_local! {
     /// The section shown, and whether it takes its other form: the key's own entry, the model
-    /// picker open, no voice models.
+    /// picker open, no voice models, the licenses open.
     static SHOWN: Cell<(Section, bool)> = const { Cell::new((Section::General, false)) };
     /// Whether the next Settings mounted has a stored key, whose row offers Disconnect.
     static KEYED: Cell<bool> = const { Cell::new(false) };
+    /// What the test changes in the next Settings mounted, as the shell would.
+    static CHANGES: Cell<Option<async_channel::Receiver<Change>>> = const { Cell::new(None) };
+    /// What the last panel mounted sends the shell.
+    static SENT: Cell<Option<async_channel::Receiver<NativeEvent>>> = const { Cell::new(None) };
 }
+
+type Change = Box<dyn FnOnce(&mut Screen)>;
 
 /// The panel open on one Settings section with every row that section can show.
 struct FullSettings;
@@ -101,7 +118,8 @@ impl Component for FullSettings {
 
 /// The bodies of a panel opened on `state` where `to` goes.
 fn opened(state: ViewState, to: impl FnOnce(&mut Navigation) -> Focus) -> impl IntoElement {
-    let (send, _reports) = async_channel::unbounded();
+    let (send, heard) = async_channel::unbounded();
+    SENT.set(Some(heard));
     let panel = Panel::make(send, Owner::current(), None, None, Some(settings()), state);
     panel.window_life.set(Some(1));
     let field = element_ref();
@@ -150,6 +168,11 @@ fn settings() -> Settings {
             picker: other.then(open_picker),
             ..ChipShown::default()
         }),
+        local: Some(Arc::new(if other {
+            local_server(Some(LocalStatus::Text(Text::LocalReady)))
+        } else {
+            LocalSection::default()
+        })),
         assistant: "Kumo".to_owned(),
         general: Arc::new(GeneralDisplay {
             assistant: name("Kumo"),
@@ -177,7 +200,7 @@ fn settings() -> Settings {
             ..PrivacyDisplay::default()
         }),
         about: AboutDisplay {
-            shipped: [true; 2],
+            shipped: [true; Document::ALL.len()],
             failed: false,
         },
         grants: Arc::new(GrantsDisplay {
@@ -199,7 +222,57 @@ fn settings() -> Settings {
         }),
         ..Screen::default()
     });
+    if let Some(changes) = CHANGES.take() {
+        let screen = settings.screen;
+        nsh_core::element::spawn(async move {
+            while let Ok(change) = changes.recv().await {
+                screen.update(change);
+            }
+        });
+    }
     settings
+}
+
+/// A saved server that lists every kind of model, and more than fit.
+fn local_server(status: Option<LocalStatus>) -> LocalSection {
+    LocalSection {
+        saved: Some(LocalServer {
+            address: local_address(),
+            model: LocalModelId::new("gemma4:12b").expect("an id"),
+            pictures: false,
+        }),
+        status,
+        rows: local_rows(Some(0)),
+        more: true,
+        ..LocalSection::default()
+    }
+}
+
+fn local_address() -> LoopbackAddress {
+    LoopbackAddress::new("127.0.0.1:11434").expect("an address")
+}
+
+fn local_rows(chosen: Option<usize>) -> Vec<LocalRow> {
+    let kinds = [
+        ("gemma4:12b", None),
+        (
+            "inkling-2-mini-UD-Q2_K_XL-00001-of-00002.gguf",
+            Some(Text::LocalTextOnly),
+        ),
+        ("gpt-oss:120b-cloud", Some(Text::LocalRemote)),
+    ];
+    let rows = kinds.into_iter().enumerate();
+    rows.map(|(place, (name, note))| LocalRow {
+        address: local_address(),
+        model: LocalModelId::new(name).expect("an id"),
+        name: ModelName::new(name).expect("a name"),
+        chosen: chosen == Some(place),
+        blocked: note == Some(Text::LocalRemote),
+        missing: false,
+        tier: None,
+        notes: note.into_iter().collect(),
+    })
+    .collect()
 }
 
 /// The model picker open on a model with every level.
@@ -273,7 +346,11 @@ impl Page {
     )]
     fn mount(shown: (Section, bool), width: f32, scale: f32, rtl: bool) -> Self {
         SHOWN.set(shown);
-        Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl)
+        let mut page = Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl);
+        if shown == (Section::About, true) {
+            page.press("Licenses and notices");
+        }
+        page
     }
 
     #[expect(
@@ -355,15 +432,36 @@ impl Page {
         self.scrolls()[1]
     }
 
-    /// Every text that shows words, where it is, and its words.
+    /// Every text that shows words, where it is, and its words. One laid out but invisible, as the
+    /// room a row keeps for its save, isn't shown.
     fn texts(&self) -> Vec<(NodeId, Bounds<Points>, String)> {
         let mut seen = BTreeSet::new();
+        let hidden = self.invisible();
         self.items
             .iter()
             .rev()
             .filter_map(|item| match item {
                 MountItem::Text { id, text, .. } if seen.insert(*id) && !text.text.is_empty() => {
+                    let path = path_from_root(&self.items, *id);
+                    if path.iter().any(|around| hidden.contains(around)) {
+                        return None;
+                    }
                     Some((*id, self.bounds(*id)?, text.text.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The views and texts laid out but not shown.
+    fn invisible(&self) -> BTreeSet<NodeId> {
+        let mut seen = BTreeSet::new();
+        self.items
+            .iter()
+            .rev()
+            .filter_map(|item| match item {
+                MountItem::ViewStyle { id, style } => {
+                    (seen.insert(*id) && (style.hidden || style.opacity == 0.0)).then_some(*id)
                 }
                 _ => None,
             })
@@ -409,10 +507,12 @@ impl Page {
             .rev()
             .find_map(|item| match item {
                 MountItem::ViewProps { id: of, props } if *of == id => Some(
-                    matches!(
-                        props.accessibility.role,
-                        AccessibilityRole::Radio | AccessibilityRole::Tab
-                    ) || props.focus_stop(self.core.listens(id, EventKind::Press)),
+                    !props.accessibility.state.disabled
+                        && matches!(
+                            props.accessibility.role,
+                            AccessibilityRole::Radio | AccessibilityRole::Tab
+                        )
+                        || props.focus_stop(self.core.listens(id, EventKind::Press)),
                 ),
                 MountItem::Input { id: of, .. } if *of == id => Some(true),
                 _ => None,
@@ -671,7 +771,7 @@ const WIDTHS: [f32; 3] = [426.0, 520.0, 920.0];
 fn no_settings_section_is_cut_or_overlaps_at_any_text_size() {
     let mut found = Vec::new();
     for width in WIDTHS {
-        for scale in [1.25, 1.5, 1.75, 2.0, 2.25] {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
             for rtl in [false, true] {
                 for (section, name) in SECTIONS {
                     for other in [false, true] {
@@ -789,6 +889,7 @@ fn chat(kind: PageEventKind) -> ViewState {
             kind,
             text: "What changed?".into(),
             cut: false,
+            written: false,
         };
         threads.receive(
             DataToShell::Page {
@@ -1327,4 +1428,834 @@ fn the_talk_keys_stay_clear_of_the_model_chip_at_any_text_size() {
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// Settings on one section at the text size `scale`, with what the shell shows changed under it.
+struct Saving {
+    page: Page,
+    send: async_channel::Sender<Change>,
+    prefs: Prefs,
+    kept: SettingsView,
+    /// Where each text and control was when the section opened.
+    rest: BTreeMap<NodeId, (Points, String)>,
+    faults: Vec<String>,
+    at: String,
+    clock: Clock,
+    _time: ClockGuard,
+}
+
+impl Saving {
+    fn open(section: Section, width: f32, scale: f32) -> Self {
+        let custom = DockPosition::Along {
+            edge: DockEdge::Top,
+            permille: Permille::new(175).expect("within the span"),
+        };
+        let LinkEvent::Settings { view: kept, .. } = settings_at(1, custom) else {
+            unreachable!("settings_at makes a settings event")
+        };
+        let mut prefs = Prefs::default();
+        prefs.set_view(kept.clone(), Update::Unsolicited);
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let time = clock.enter();
+        let (send, changes) = async_channel::unbounded();
+        CHANGES.set(Some(changes));
+        let mut saving = Self {
+            page: Page::mount((section, false), width, scale, false),
+            send,
+            prefs,
+            kept,
+            rest: BTreeMap::new(),
+            faults: Vec::new(),
+            at: format!("{section:?} in {width} at {scale}×"),
+            clock,
+            _time: time,
+        };
+        saving.show_prefs();
+        saving.rest = saving.places();
+        saving
+    }
+
+    /// Every text and control on the page by where its top is, and the words of a text.
+    fn places(&self) -> BTreeMap<NodeId, (Points, String)> {
+        let controls = self.page.controls().into_iter();
+        controls
+            .map(|(id, at)| (id, (at.origin.y, "a control".to_owned())))
+            .chain(
+                self.page
+                    .texts()
+                    .into_iter()
+                    .map(|(id, at, words)| (id, (at.origin.y, words))),
+            )
+            .collect()
+    }
+
+    fn show(&mut self, change: impl FnOnce(&mut Screen) + 'static) {
+        self.send
+            .try_send(Box::new(change))
+            .expect("the page listens");
+        self.page.settle();
+    }
+
+    fn show_prefs(&mut self) {
+        let shown = GeneralDisplay::new(&self.prefs, &catalog(), QuitAction::Quit);
+        self.show(move |screen| {
+            let general = Arc::make_mut(&mut screen.general);
+            *general = GeneralDisplay {
+                login: general.login,
+                taskbar: general.taskbar.take(),
+                quit_warning: std::mem::take(&mut general.quit_warning),
+                ..shown
+            };
+        });
+    }
+
+    /// Notes what is somewhere else than when the section opened. Words that changed, as a
+    /// dropdown's pick does, may sit elsewhere in their control, which is checked itself.
+    fn check(&mut self, when: &str) {
+        let now = self.places();
+        for (id, (was, words)) in &self.rest {
+            if let Some((is, said)) = now.get(id)
+                && said == words
+                && (is.0 - was.0).abs() > SLACK.0
+            {
+                self.faults.push(format!(
+                    "{}, {when}: {words:?} went from {} to {}",
+                    self.at, was.0, is.0
+                ));
+            }
+        }
+    }
+
+    fn wait(&mut self, ms: u64) {
+        self.clock
+            .advance_to(self.clock.now() + Duration::from_millis(ms));
+        self.page.settle();
+    }
+
+    /// What the page says.
+    fn words(&self) -> Vec<String> {
+        let texts = self.page.texts().into_iter();
+        texts.map(|(.., text)| text).collect()
+    }
+
+    /// The newest control of this role and name, and what screen readers hear of it.
+    fn named(&self, role: AccessibilityRole, name: &str) -> (NodeId, &Accessibility) {
+        let mut props = self.page.items.iter().rev().filter_map(|item| match item {
+            MountItem::ViewProps { id, props } => Some((*id, &props.accessibility)),
+            _ => None,
+        });
+        let found = props.find(|(_, a)| a.role == role && a.label.as_deref() == Some(name));
+        found.unwrap_or_else(|| panic!("no {name:?}"))
+    }
+
+    /// Presses the control `id`, and gives what that asks of the model server.
+    fn press_local(&mut self, id: NodeId) -> Vec<LocalPress> {
+        let sent = SENT.take().expect("a mounted panel");
+        while sent.try_recv().is_ok() {}
+        self.page
+            .core
+            .component_event(id, EventKind::Press, &EventPayload::None);
+        self.page.settle();
+        let presses = std::iter::from_fn(|| sent.try_recv().ok())
+            .filter_map(|event| match event {
+                NativeEvent::Typing(TypingEvent::Settings(
+                    _,
+                    SettingsPress::Local { press, .. },
+                )) => Some(press),
+                _ => None,
+            })
+            .collect();
+        SENT.set(Some(sent));
+        presses
+    }
+
+    /// What screen readers hear of the control named `label` after its name.
+    fn description(&self, label: &str) -> Option<String> {
+        let mut props = self.page.items.iter().rev().filter_map(|item| match item {
+            MountItem::ViewProps { props, .. } => Some(&props.accessibility),
+            _ => None,
+        });
+        let control = props.find(|a| a.label.as_deref() == Some(label) && a.described_by.is_some());
+        let control = control.unwrap_or_else(|| panic!("no {label:?}"));
+        control.description.as_deref().map(str::to_owned)
+    }
+
+    /// Notes a page that doesn't say `words`, which for a save it does only once 200 ms are over.
+    fn says(&mut self, words: &str) {
+        if words == SAVING {
+            self.wait(199);
+            if self.words().iter().any(|text| text == SAVING) {
+                self.faults.push(format!("{} says it early", self.at));
+            }
+            self.wait(1);
+        }
+        if !self.words().iter().any(|text| text == words) {
+            self.faults
+                .push(format!("{} doesn't say {words:?}", self.at));
+        }
+        self.check(words);
+    }
+
+    /// Makes `change`, which has the page say `words`.
+    fn check_said(&mut self, words: &str, change: impl FnOnce(&mut Screen) + 'static) {
+        self.show(change);
+        self.says(words);
+    }
+}
+
+const REFUSED: &str = "Not saved. Try again.";
+const SAVING: &str = "Saving…";
+const LONG_DEVICE: &str = "Microphone (2- Logitech StreamCam Pro Studio)";
+
+/// Types, saves and refuses each text field of General.
+fn fields_save(page: &mut Saving) {
+    let inputs: Vec<_> = page
+        .page
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Input { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let unsaved = |page: &Saving| {
+        page.words()
+            .iter()
+            .filter(|text| *text == "Unsaved")
+            .count()
+    };
+    page.says("Saved");
+    assert_eq!(unsaved(page), 0);
+    for field in [Field::Assistant, Field::User] {
+        page.prefs.change(field, "Momo");
+        page.show_prefs();
+        assert_eq!(unsaved(page), 1);
+        page.check("a name typed");
+        for input in &inputs {
+            page.page
+                .core
+                .component_event(*input, EventKind::Blur, &EventPayload::None);
+        }
+        page.page.settle();
+        page.check("the focus gone");
+        assert!(page.prefs.save(field, |_| true));
+        page.show_prefs();
+        page.says(SAVING);
+        page.check("a name saving");
+        page.prefs.error(ErrorKey::SettingsRefused.into());
+        page.prefs.set_view(page.kept.clone(), Update::Answer);
+        page.show_prefs();
+        page.says(REFUSED);
+        assert_ne!(page.prefs.value(field), "Momo", "the saved name is back");
+        page.check("a name refused");
+        page.prefs
+            .change(field, "A name of more than 24 characters");
+        page.prefs.save(field, |_| true);
+        page.show_prefs();
+        page.says("Use 24 characters or fewer.");
+        page.check("a name too long");
+        page.prefs.cancel(field);
+    }
+    page.prefs.change_help("Be brief.");
+    assert!(page.prefs.save_help(|_| true));
+    page.show_prefs();
+    page.check("the help text saving");
+    page.prefs.error(ErrorKey::SettingsRefused.into());
+    page.prefs.set_view(page.kept.clone(), Update::Answer);
+    page.show_prefs();
+    page.check("the help text refused");
+    page.prefs.cancel_help();
+}
+
+/// Puts the bar at a custom place with the longest hint, at a preset, and back.
+fn bar_moves(page: &mut Saving) {
+    for (place, hint) in [(None, Some(Text::BottomCenter)), (Some(0), None)] {
+        page.show(move |s| {
+            let general = Arc::make_mut(&mut s.general);
+            (general.position, general.nearest_position) = (place, hint);
+        });
+        page.check("the bar at another place");
+    }
+    page.show_prefs();
+}
+
+/// Picks each microphone there is: a short name, one too long for the row, and the system's own.
+fn microphone_moves(page: &mut Saving) {
+    for (place, words) in [
+        (Some(0), "USB"),
+        (Some(1), LONG_DEVICE),
+        (None, "System default"),
+    ] {
+        page.show(move |s| {
+            let mic = &mut Arc::make_mut(s.voice.as_mut().expect("offered")).microphone;
+            let name = |id: &str, name: &str| MicrophoneDevice {
+                id: MicrophoneId::new(id).expect("a valid id"),
+                name: name.to_owned(),
+            };
+            let devices = [name("usb", "USB"), name("long", LONG_DEVICE)];
+            mic.selected = place.map(|place: usize| devices[place].id.clone());
+            mic.observed = Observation::Available {
+                devices: Arc::new(devices),
+                access: MicrophoneAccess::Allowed,
+            };
+        });
+        page.says(words);
+    }
+}
+
+/// Saves and refuses every setting of Voice, on the page with the other languages' rows if given.
+fn voice_saves(page: &mut Saving, with_languages: Option<VoiceDisplay>) {
+    let languages = with_languages.is_some();
+    if let Some(voice) = with_languages {
+        page.show(|s| s.voice = Some(Arc::new(voice)));
+        page.rest = page.places();
+    }
+    for (words, pending, error, idle) in [
+        (SAVING, true, None, SttUnload::Kept),
+        (
+            REFUSED,
+            false,
+            Some(ErrorKey::SettingsRefused.into()),
+            SttUnload::Kept,
+        ),
+        ("After 15 minutes", false, None, SttUnload::After15Min),
+    ] {
+        page.check_said(words, move |s| {
+            let voice = Arc::make_mut(s.voice.as_mut().expect("offered"));
+            voice.saves(Preference {
+                choice: Some(idle),
+                pending,
+                error,
+                ..Preference::default()
+            });
+        });
+        let saving = page.words().iter().filter(|text| *text == SAVING).count();
+        let rows = 4 + usize::from(languages);
+        assert_eq!(saving, if pending { rows } else { 0 }, "every row of Voice");
+    }
+    microphone_moves(page);
+    if languages {
+        page.check_said(&catalog().get(Text::VoiceLanguageHelp), |s| {
+            let voice = Arc::make_mut(s.voice.as_mut().expect("offered"));
+            voice.languages.as_mut().expect("offered").voice_missing = false;
+        });
+    }
+}
+
+/// A save answered within 200 ms never shows, neither over the help nor over an earlier refusal,
+/// which goes only with the answer. A refusal shows at once.
+#[test]
+fn a_quick_save_changes_no_words() {
+    let warning = |pending, refused: bool| {
+        move |s: &mut Screen| {
+            let warning = &mut Arc::make_mut(&mut s.general).quit_warning;
+            warning.pending = pending;
+            warning.error = refused.then(|| ErrorKey::SettingsRefused.into());
+        }
+    };
+    let mut page = Saving::open(Section::General, 520.0, 1.0);
+    let rest = page.words();
+    page.show(warning(true, false));
+    page.wait(199);
+    assert_eq!(page.words(), rest, "a save's first moments");
+    page.show(warning(false, false));
+    page.wait(1000);
+    assert_eq!(page.words(), rest, "its answer drops the wait");
+    page.show(warning(false, true));
+    let refused = page.words();
+    assert!(refused.iter().any(|text| text == REFUSED));
+    let help = catalog().get(Text::SettingsWorkingQuitWarningHelp);
+    assert!(
+        !refused.contains(&help),
+        "the refusal takes the help's place"
+    );
+    page.show(warning(true, false));
+    page.wait(199);
+    assert_eq!(page.words(), refused, "the next save's first moments");
+    page.show(warning(false, false));
+    assert_eq!(page.words(), rest, "the help is back");
+}
+
+/// What screen readers hear of a control after its name is what its row shows, without the help the
+/// status stands in for, and a refusal is the setting's own reason, whole.
+#[test]
+fn a_control_is_described_by_its_status_alone() {
+    let error = || Some(UserError::from(ErrorKey::ConfigUnreadable));
+    let whole = catalog().error(&error().expect("a reason"));
+    let mut page = Saving::open(Section::General, 520.0, 1.0);
+    let warning = catalog().get(Text::SettingsWorkingQuitWarning);
+    let help = catalog().get(Text::SettingsWorkingQuitWarningHelp);
+    assert_eq!(page.description(&warning), Some(help.clone()));
+    page.show(|s| Arc::make_mut(&mut s.general).quit_warning.pending = true);
+    page.says(SAVING);
+    assert_eq!(page.description(&warning).as_deref(), Some(SAVING));
+    page.show(move |s| {
+        let general = Arc::make_mut(&mut s.general);
+        (general.quit_warning.pending, general.quit_warning.error) = (false, error());
+        general.rate_error = error();
+    });
+    assert_eq!(page.description(&warning), Some(whole.clone()));
+    let rate = catalog().get(Text::AppearanceKumoRate);
+    assert_eq!(page.description(&rate), Some(whole.clone()));
+    page.show(|s| Arc::make_mut(&mut s.general).quit_warning.error = None);
+    assert_eq!(page.description(&warning), Some(help));
+
+    let mut page = Saving::open(Section::Voice, 520.0, 1.0);
+    page.show(move |s| {
+        let voice = Arc::make_mut(s.voice.as_mut().expect("offered"));
+        voice.microphone.refused = error();
+    });
+    let microphone = catalog().get(Text::VoiceMicrophone);
+    assert_eq!(page.description(&microphone), Some(whole));
+}
+
+/// What the taskbar last did stays said until the next save shows, so its row doesn't change
+/// height for a save's first moments.
+#[test]
+fn a_taskbar_notice_stays_until_a_save_shows() {
+    const NOTICE: &str = "Couldn't confirm the taskbar change.";
+    for (width, scale) in [(426.0, 2.25), (520.0, 2.25), (520.0, 1.0)] {
+        let taskbar = |change: fn(&mut TaskbarDisplay)| {
+            move |s: &mut Screen| {
+                let general = Arc::make_mut(&mut s.general);
+                change(general.taskbar.as_mut().expect("offered"));
+            }
+        };
+        let mut page = Saving::open(Section::General, width, scale);
+        page.show(taskbar(|t| t.notice = Some(Text::TaskbarUnconfirmed)));
+        page.says(NOTICE);
+        page.faults.clear();
+        page.rest = page.places();
+        page.show(taskbar(|t| t.saving = true));
+        page.says(NOTICE);
+        page.says(SAVING);
+        page.show(taskbar(|t| t.saving = false));
+        page.says(NOTICE);
+        assert_eq!(page.faults, [""; 0]);
+    }
+}
+
+/// A refusal shows in a few words, with the reason whole for screen readers.
+#[test]
+fn a_refusal_shows_short_and_reads_whole() {
+    for error in [ErrorKey::SettingsRefused, ErrorKey::ConfigUnreadable] {
+        let error = error.into();
+        let whole = catalog().error(&error);
+        let mut page = Saving::open(Section::General, 426.0, 2.25);
+        page.show(move |s| Arc::make_mut(&mut s.general).quit_warning.error = Some(error));
+        page.says(REFUSED);
+        assert_eq!(page.faults, [""; 0]);
+        assert!(!page.words().contains(&whole));
+        assert!(page.page.items.iter().any(|item| matches!(
+            item,
+            MountItem::Text { text, .. } if text.text == whole
+        )));
+    }
+}
+
+/// At the usual text size the room a row keeps for its save is no taller than what it says at
+/// rest, so nothing on the page shows an empty line. The tests' letters are wider than the app's,
+/// so 560 stands for the panel's usual 520.
+#[test]
+fn no_row_keeps_an_empty_line_at_rest() {
+    let mut found = Vec::new();
+    for width in [560.0, 920.0] {
+        for section in [Section::General, Section::Privacy, Section::Voice] {
+            let page = Saving::open(section, width, 1.0).page;
+            let (hidden, texts) = (page.invisible(), page.texts());
+            let mut rows = BTreeSet::new();
+            for item in &page.items {
+                let MountItem::Text { id, text, .. } = item else {
+                    continue;
+                };
+                if !hidden.contains(id) || text.text != REFUSED {
+                    continue;
+                }
+                let path = path_from_root(&page.items, *id);
+                let row = path[path.len() - 2];
+                rows.insert(row);
+                let bottom = |at: Bounds<Points>| at.origin.y.0 + at.size.height.0;
+                let said = texts
+                    .iter()
+                    .filter(|(id, ..)| path_from_root(&page.items, *id).contains(&row));
+                let words = said.clone().map(|(_, at, _)| bottom(*at));
+                let empty = bottom(page.bounds(row).expect("laid out")) - words.fold(0.0, f32::max);
+                if empty > SLACK.0 {
+                    let said: Vec<_> = said.map(|(.., words)| words).collect();
+                    found.push(format!("{section:?} in {width}: {empty} under {said:?}"));
+                }
+            }
+            let expected = match section {
+                Section::General => 8,
+                Section::Voice => 4,
+                _ => 1,
+            };
+            assert_eq!(rows.len(), expected, "{section:?} rows that save");
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The sign-in and taskbar rows say what they do, or in the same line what the system says of
+/// them, whole: only a save's own refusal is shortened.
+#[test]
+fn the_system_s_own_state_takes_the_description_s_line() {
+    let help = catalog().with_app(Text::SettingsOpenAtLoginHelp);
+    let taskbar = catalog().get(Text::SettingsTaskbarHelp);
+    let mut page = Saving::open(Section::General, 920.0, 1.0);
+    page.says(&help);
+    page.says(&taskbar);
+    page.show(|s| {
+        let general = Arc::make_mut(&mut s.general);
+        general.login.state = Some(LoginState::OffInStartupApps);
+        general.taskbar.as_mut().expect("offered").notice = Some(Text::TaskbarAddFailed);
+    });
+    page.says(&catalog().get(Os::WORDS.held));
+    page.says("Couldn't add to the taskbar.");
+    let words = page.words();
+    for gone in [help.as_str(), &taskbar, REFUSED] {
+        assert!(!words.iter().any(|text| text == gone), "{gone}");
+    }
+    assert_eq!(page.faults, [""; 0]);
+}
+
+/// Whatever a save is doing, no row of Settings moves: not while it waits, not once it is kept or
+/// refused, and not when a field loses the focus.
+#[test]
+fn no_row_moves_while_a_setting_saves_or_is_refused() {
+    let refused = || Some(ErrorKey::SettingsRefused.into());
+    let mut found = Vec::new();
+    for (width, scale) in [
+        (426.0, 1.0),
+        (426.0, 2.25),
+        (520.0, 1.0),
+        (520.0, 2.25),
+        (920.0, 1.0),
+    ] {
+        let mut page = Saving::open(Section::General, width, scale);
+        bar_moves(&mut page);
+        fields_save(&mut page);
+        assert!(
+            page.prefs
+                .send_dock_position(DockPosition::TopLeft, |_| true)
+        );
+        page.show_prefs();
+        page.check("a bar position saving");
+        page.says(SAVING);
+        page.prefs.error(ErrorKey::SettingsRefused.into());
+        page.prefs.set_view(page.kept.clone(), Update::Answer);
+        page.show_prefs();
+        page.says("Custom position");
+        page.says(REFUSED);
+        page.check("a bar position refused");
+        page.prefs.clear_notice();
+        page.show_prefs();
+        page.check_said(SAVING, |s| s.appearance_saving.kumo_rate = true);
+        page.check_said(REFUSED, |s| {
+            s.appearance_saving.kumo_rate = false;
+            s.appearance_error.kumo_rate = true;
+        });
+        page.show(|s| s.appearance_error.kumo_rate = false);
+        page.check_said(SAVING, |s| {
+            Arc::make_mut(&mut s.general).quit_warning.pending = true;
+        });
+        page.check_said(REFUSED, move |s| {
+            let general = Arc::make_mut(&mut s.general);
+            general.quit_warning.pending = false;
+            general.quit_warning.error = refused();
+        });
+        page.show(|s| Arc::make_mut(&mut s.general).quit_warning.error = None);
+        page.check_said(REFUSED, move |s| {
+            let taskbar = Arc::make_mut(&mut s.general)
+                .taskbar
+                .as_mut()
+                .expect("offered");
+            taskbar.save_notice = refused().map(TaskbarSaveNotice::Refused);
+        });
+        page.show(|s| {
+            let general = Arc::make_mut(&mut s.general);
+            general.taskbar.as_mut().expect("offered").save_notice = None;
+            general.login.busy = Some(LoginBusy::Changing);
+        });
+        page.says(SAVING);
+        page.check("the sign-in entry changing");
+        page.check_said(&catalog().get(Os::WORDS.refused), |s| {
+            let login = &mut Arc::make_mut(&mut s.general).login;
+            (login.busy, login.refused) = (None, true);
+        });
+        found.append(&mut page.faults);
+
+        let mut page = Saving::open(Section::Privacy, width, scale);
+        page.check_said(SAVING, |s| {
+            Arc::make_mut(&mut s.privacy).show_screen.pending = true;
+        });
+        page.check_said(REFUSED, move |s| {
+            let screen = &mut Arc::make_mut(&mut s.privacy).show_screen;
+            screen.pending = false;
+            screen.error = refused();
+        });
+        found.append(&mut page.faults);
+
+        for shown in [None, Some(VoiceDisplay::with_languages())] {
+            let mut page = Saving::open(Section::Voice, width, scale);
+            voice_saves(&mut page, shown);
+            found.append(&mut page.faults);
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// Each model says what is written under it, which for one that can't be picked is why.
+#[test]
+fn a_screen_reader_hears_the_notes_under_a_local_model() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    page.show(|s| s.local = Some(Arc::new(local_server(None))));
+    for (row, notes) in
+        local_rows(None)
+            .iter()
+            .zip([None, Some(Text::LocalTextOnly), Some(Text::LocalRemote)])
+    {
+        let (_, radio) = page.named(AccessibilityRole::Radio, row.name.as_str());
+        assert_eq!(
+            radio.description.as_deref().map(str::to_owned),
+            notes.map(|text| catalog().get(text))
+        );
+        assert_eq!(radio.state.disabled, row.blocked);
+    }
+}
+
+/// A model keeps its radio, and so the focus, when it's picked, when the list changes order and when
+/// a saved model that was no longer listed goes.
+#[test]
+fn a_local_model_keeps_its_radio_while_it_is_listed() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    let gone = LocalModelId::new("gone:1b").expect("an id");
+    let mut before = local_server(None);
+    let mut missing = before.rows[0].clone();
+    (missing.model, missing.name) = (gone.clone(), gone.shown());
+    before.rows[0].chosen = false;
+    before.rows.insert(0, missing);
+    before.saved.as_mut().expect("saved").model = gone;
+    page.show(move |s| s.local = Some(Arc::new(before)));
+    let (radio, _) = page.named(AccessibilityRole::Radio, "gemma4:12b");
+    let model = LocalModelId::new("gemma4:12b").expect("an id");
+    let pick = LocalPress::Pick(local_address(), model);
+    assert_eq!(page.press_local(radio), [pick]);
+    let mut after = local_server(None);
+    after.rows.reverse();
+    page.show(move |s| s.local = Some(Arc::new(after)));
+    let (same, now) = page.named(AccessibilityRole::Radio, "gemma4:12b");
+    assert_eq!((same, now.state.checked), (radio, Some(Checked::True)));
+}
+
+/// The suggested models come first by their own names, the best one marked, and each says what is
+/// written under it. One the server doesn't list can't be picked, and a pick keeps every radio.
+#[test]
+fn the_suggested_models_are_picked_by_name() {
+    let row = |chosen| {
+        let mut rows = local_rows(chosen);
+        rows.truncate(1);
+        rows.pop()
+    };
+    let section = move |chosen| {
+        let suggestion = |tier, best, row| LocalSuggestion {
+            tier,
+            best,
+            memory: Memory::Graphics(11 << 30),
+            row,
+        };
+        LocalSection {
+            suggested: vec![
+                suggestion(LocalTier::Balanced, true, row(chosen)),
+                suggestion(LocalTier::Light, false, None),
+            ],
+            rows: local_rows(None).split_off(1),
+            ..local_server(None)
+        }
+    };
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    page.show(move |s| s.local = Some(Arc::new(section(None))));
+    let best = "Gemma 4 12B · Recommended";
+    let (radio, now) = page.named(AccessibilityRole::Radio, best);
+    let notes = "Used about 8.3 GB of graphics memory in our test. It fits on paper, but \
+                 Kumochi hasn’t tried it on a graphics card this size.";
+    assert_eq!(now.description.as_deref(), Some(notes));
+    assert!(!now.state.disabled);
+    let (_, lighter) = page.named(AccessibilityRole::Radio, "LFM3-VL 2B · Lighter");
+    let notes = "Used about 2.7 GB of memory in our test. Not on your model server. Add it there to \
+                 use it here.";
+    assert_eq!(lighter.description.as_deref(), Some(notes));
+    assert!(lighter.state.disabled);
+    let words = page.words();
+    for text in [Text::LocalFits, Text::LocalAlso, Text::LocalSwitching] {
+        assert!(words.contains(&catalog().get(text)), "{text:?}");
+    }
+    let model = LocalModelId::new("gemma4:12b").expect("an id");
+    let pick = LocalPress::Pick(local_address(), model);
+    assert_eq!(page.press_local(radio), [pick]);
+    page.show(move |s| s.local = Some(Arc::new(section(Some(0)))));
+    let (same, now) = page.named(AccessibilityRole::Radio, best);
+    assert_eq!((same, now.state.checked), (radio, Some(Checked::True)));
+
+    page.show(move |s| {
+        let mut local = section(None);
+        local.suggested.remove(0);
+        local.suggested[0].memory = Memory::Unknown;
+        s.local = Some(Arc::new(local));
+    });
+    let unknown = catalog().with_app(Text::LocalMemoryUnknown);
+    let words = page.words();
+    assert!(words.contains(&unknown) && !words.contains(&catalog().get(Text::LocalFits)));
+}
+
+/// The screenshots switch asks of the server and model it was shown for. Another gets a switch of
+/// its own, and a press on the old one asks nothing. A yes can be taken back whatever the model reads.
+#[test]
+fn a_screenshots_switch_answers_only_for_its_own_model() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    let name = catalog().get(Text::LocalPictures);
+    let elsewhere = LoopbackAddress::new("127.0.0.1:8080").expect("an address");
+    let other = LocalModelId::new("other:1b").expect("an id");
+    let mut old = None;
+    for (address, model) in [
+        (local_address(), "gemma4:12b"),
+        (local_address(), other.as_str()),
+        (elsewhere, other.as_str()),
+    ] {
+        let model = LocalModelId::new(model).expect("an id");
+        let mut mine = None;
+        for (pictures, text_only, disabled) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (false, true, true),
+        ] {
+            let saved = LocalServer {
+                address,
+                model: model.clone(),
+                pictures,
+            };
+            let shown = saved.clone();
+            page.show(move |s| {
+                s.local = Some(Arc::new(LocalSection {
+                    saved: Some(shown),
+                    text_only,
+                    ..local_server(None)
+                }));
+            });
+            let (switch, now) = page.named(AccessibilityRole::Switch, &name);
+            assert_eq!(now.state.checked == Some(Checked::True), pictures);
+            assert_eq!(now.state.disabled, disabled);
+            assert_eq!(*mine.get_or_insert(switch), switch, "its own answer");
+            if let Some(old) = old.take() {
+                assert_eq!(page.press_local(old), [], "asked of the model before");
+            }
+            // An event sent straight to it passes over its disabled state, which the page keeps.
+            if !disabled {
+                let asks = LocalPress::Pictures(LocalServer {
+                    pictures: !pictures,
+                    ..saved
+                });
+                assert_eq!(page.press_local(switch), [asks]);
+            }
+        }
+        old = mine;
+    }
+}
+
+/// Whatever the server on this computer answers, its address and buttons stay where they were, and
+/// so does everything under them until a list of models opens.
+#[test]
+fn a_local_server_s_status_moves_nothing() {
+    use ErrorKey::{
+        LocalNotAnswering, LocalOff, LocalOllamaOld, LocalRefused, LocalUnfinished, LocalUnreadable,
+    };
+    let finding = [
+        Text::LocalFinding,
+        Text::LocalAddressWrong,
+        Text::LocalNoModels,
+        Text::LocalPick,
+    ];
+    let kept = [
+        Text::LocalChecking,
+        Text::LocalReady,
+        Text::LocalGone,
+        Text::LocalRemote,
+    ];
+    let reasons = [
+        LocalOff,
+        LocalNotAnswering,
+        LocalUnfinished,
+        LocalRefused,
+        LocalUnreadable,
+    ];
+    let mut found = Vec::new();
+    for (width, scale) in [
+        (426.0, 1.0),
+        (426.0, 2.25),
+        (520.0, 1.0),
+        (520.0, 2.25),
+        (920.0, 1.0),
+    ] {
+        for saved in [false, true] {
+            let mut page = Saving::open(Section::Models, width, scale);
+            let show = move |status| {
+                Some(Arc::new(if saved {
+                    local_server(status)
+                } else {
+                    LocalSection {
+                        typed: "127.0.0.1:11434".to_owned(),
+                        status,
+                        ..LocalSection::default()
+                    }
+                }))
+            };
+            page.show(move |s| s.local = show(None));
+            page.rest = page.places();
+            let texts = if saved { &kept[..] } else { &finding };
+            let old = saved.then_some(LocalOllamaOld);
+            let reasons = reasons.into_iter().chain(old);
+            let statuses = texts.iter().map(|text| LocalStatus::Text(*text));
+            for status in statuses.chain(reasons.map(|key| LocalStatus::Error(key.into()))) {
+                let words = match &status {
+                    LocalStatus::Text(text) => catalog().get(*text),
+                    LocalStatus::Error(error) => catalog().error(error),
+                };
+                page.check_said(&words, move |s| s.local = show(Some(status)));
+                assert!(
+                    !page.words().iter().any(|text| text == REFUSED),
+                    "{words:?} isn't a save"
+                );
+            }
+            page.check_said(SAVING, move |s| {
+                s.local = show(Some(LocalStatus::Text(Text::SettingsSaving)));
+            });
+            page.check_said(REFUSED, move |s| {
+                s.local = show(Some(LocalStatus::Error(ErrorKey::SettingsRefused.into())));
+            });
+            if !saved {
+                page.rest.retain(|_, (_, what)| what == "a control");
+                assert!(page.rest.len() > 2, "the address and its button");
+                page.check_said("gemma4:12b", |s| {
+                    s.local = Some(Arc::new(LocalSection {
+                        rows: local_rows(None),
+                        status: Some(LocalStatus::Text(Text::LocalPick)),
+                        ..LocalSection::default()
+                    }));
+                });
+            }
+            found.append(&mut page.faults);
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
 }

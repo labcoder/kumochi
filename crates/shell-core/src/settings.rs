@@ -6,7 +6,7 @@ use std::fmt;
 use kumochi_protocol::message::{
     AssistantName, ConnectionKind, DockPosition, ErrorKey, HelpError, HelpInstructions,
     MaxFrameRate, MicrophoneId, ModelChoice, ModelInfo, ModelSlug, NameError, OnboardingStep,
-    SettingsOp, SettingsView, SttUnload, UserError, UserName, VoiceView,
+    SettingsOp, SettingsView, SpokenLanguage, SttUnload, UserError, UserName, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -15,11 +15,13 @@ use crate::input::shortcut::binding::{Binding, Listener, Write as ShortcutWrite}
 use crate::strings::{Strings, Text};
 
 mod dock;
+mod local;
 mod model;
 mod options;
 mod saves;
 mod voice;
 mod voice_section;
+pub use local::{LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion};
 pub use options::DockPositionPicker;
 pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 
@@ -43,7 +45,7 @@ impl AppearanceFields {
     }
 }
 use voice::VoiceFeedback;
-pub use voice::{STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
+pub use voice::{SPOKEN_LANGUAGE_OPTIONS, STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
 pub use voice_section::{
     Microphone, MicrophoneAccess, MicrophoneDevice, VoiceHost, VoiceModel, VoiceModels,
     VoicePlatformAction, VoicePreference, VoiceSection,
@@ -148,6 +150,7 @@ enum Slot {
     Shortcut(ShortcutWrite),
     Microphone,
     SttUnload(SttUnload),
+    SpokenLanguage(SpokenLanguage),
     HoldToTalk(bool),
     TalkBack(bool),
     ShowScreen(bool),
@@ -161,6 +164,10 @@ enum Slot {
     OnboardingStep,
     /// The help box, which has a draft of its own rather than a name [`Field`].
     Help,
+    /// The model server on this computer, saved or removed.
+    LocalServer,
+    /// A check of that server or a read of its list, which saves nothing.
+    LocalRead,
 }
 
 impl Slot {
@@ -175,6 +182,7 @@ impl Slot {
             | (Self::Shortcut(_), Self::Shortcut(_))
             | (Self::Microphone, Self::Microphone)
             | (Self::SttUnload(_), Self::SttUnload(_))
+            | (Self::SpokenLanguage(_), Self::SpokenLanguage(_))
             | (Self::HoldToTalk(_), Self::HoldToTalk(_))
             | (Self::TalkBack(_), Self::TalkBack(_))
             | (Self::ShowScreen(_), Self::ShowScreen(_))
@@ -182,7 +190,8 @@ impl Slot {
             | (Self::Model, Self::Model)
             | (Self::Onboarding, Self::Onboarding)
             | (Self::OnboardingStep, Self::OnboardingStep)
-            | (Self::Help, Self::Help) => true,
+            | (Self::Help, Self::Help)
+            | (Self::LocalServer, Self::LocalServer) => true,
             _ => false,
         }
     }
@@ -197,6 +206,7 @@ impl Slot {
             | Self::Shortcut(_)
             | Self::Microphone
             | Self::SttUnload(_)
+            | Self::SpokenLanguage(_)
             | Self::HoldToTalk(_)
             | Self::TalkBack(_)
             | Self::ShowScreen(_)
@@ -205,7 +215,9 @@ impl Slot {
             | Self::Model
             | Self::Onboarding
             | Self::OnboardingStep
-            | Self::Help => None,
+            | Self::Help
+            | Self::LocalServer
+            | Self::LocalRead => None,
         }
     }
 }
@@ -249,6 +261,8 @@ pub struct Settings {
     view_generation: Option<u64>,
     notice: Option<UserError>,
     notice_slot: Option<Slot>,
+    /// Why the microphone's and each appearance setting's last save was refused, until one is kept.
+    refusals: Vec<(Slot, UserError)>,
     taskbar_refusal: Option<TaskbarRefusal>,
     assistant: FieldState,
     user: FieldState,
@@ -264,6 +278,7 @@ pub struct Settings {
     stt_send_failed: bool,
     hold_to_talk_send_error: Option<Text>,
     talk_back_send_error: Option<Text>,
+    spoken_language_send_error: Option<Text>,
     show_screen_send_error: Option<Text>,
     talk_back_deferred: bool,
     appearance_send_failed: Option<AppearanceChange>,
@@ -273,6 +288,7 @@ pub struct Settings {
     image_models: Vec<(ConnectionKind, Vec<ModelSlug>)>,
     /// The newest default model sent and not yet answered.
     model_queued: Option<ModelChoice>,
+    local: local::Local,
 }
 
 impl fmt::Debug for Settings {
@@ -410,6 +426,9 @@ impl Settings {
             return None;
         }
         let pending = self.pending.pop_front()?;
+        if !pending.failed && pending.slot == Slot::LocalServer {
+            self.local.untold = true;
+        }
         if !pending.failed && matches!(pending.slot, Slot::Taskbar(_)) {
             self.taskbar_refusal = None;
         }
@@ -431,6 +450,9 @@ impl Settings {
         if pending.slot == Slot::Model && !self.pending.iter().any(|left| left.slot == Slot::Model)
         {
             self.model_queued = None;
+        }
+        if !pending.failed {
+            self.forget_refusal(pending.slot);
         }
         if !pending.failed
             && self
@@ -489,13 +511,12 @@ impl Settings {
 
     /// The appearance choices whose save was refused, by the link or the brain.
     pub fn appearance_not_saved(&self) -> AppearanceFields {
-        let refused = match self.notice_slot {
-            Some(Slot::Appearance(change)) => Some(change),
+        let refused = self.refusals.iter().filter_map(|(slot, _)| match slot {
+            Slot::Appearance(change) => Some(*change),
             _ => None,
-        };
-        [self.appearance_send_failed, refused]
-            .into_iter()
-            .flatten()
+        });
+        refused
+            .chain(self.appearance_send_failed)
             .fold(AppearanceFields::default(), AppearanceFields::with)
     }
 
@@ -503,8 +524,21 @@ impl Settings {
         self.pending.iter().any(|p| p.slot == Slot::Microphone)
     }
 
-    pub fn microphone_not_saved(&self) -> bool {
-        self.notice_slot == Some(Slot::Microphone)
+    pub fn microphone_error(&self) -> Option<&UserError> {
+        self.refusal(|slot| slot == Slot::Microphone)
+    }
+
+    pub fn kumo_rate_error(&self) -> Option<&UserError> {
+        self.refusal(|slot| matches!(slot, Slot::Appearance(AppearanceChange::KumoRate(_))))
+    }
+
+    fn refusal(&self, of: impl Fn(Slot) -> bool) -> Option<&UserError> {
+        let found = self.refusals.iter().find(|(slot, _)| of(*slot));
+        found.map(|(_, error)| error)
+    }
+
+    fn forget_refusal(&mut self, of: Slot) {
+        self.refusals.retain(|(slot, _)| !slot.same_setting(of));
     }
 
     fn send_microphone(
@@ -800,6 +834,7 @@ impl Settings {
                 | Slot::Shortcut(_)
                 | Slot::Microphone
                 | Slot::SttUnload(_)
+                | Slot::SpokenLanguage(_)
                 | Slot::HoldToTalk(_)
                 | Slot::TalkBack(_)
                 | Slot::ShowScreen(_)
@@ -808,7 +843,9 @@ impl Settings {
                 | Slot::Model
                 | Slot::Onboarding
                 | Slot::OnboardingStep
-                | Slot::Help => None,
+                | Slot::Help
+                | Slot::LocalServer
+                | Slot::LocalRead => None,
             });
         queued.or(self.view.as_ref().map(|view| view.max_frame_rate))
     }
@@ -902,6 +939,12 @@ impl Settings {
                 _ => None,
             })
             .or(Some(saved))
+    }
+
+    pub fn taskbar_saving(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.slot, Slot::Taskbar(_)))
     }
 
     pub fn taskbar_save_notice(&self) -> Option<&UserError> {
@@ -1083,10 +1126,19 @@ impl Settings {
         {
             return None;
         }
+        if self.pending.front().map(|pending| pending.slot) == Some(Slot::LocalRead)
+            && (settings_error(error.key()) || error.key() == ErrorKey::LocalOff)
+        {
+            self.local_unread(error);
+            return None;
+        }
         let failed = self
             .pending
             .front_mut()
-            .filter(|_| settings_error(error.key()))
+            .filter(|pending| {
+                settings_error(error.key())
+                    || pending.slot == Slot::LocalServer && error.key() == ErrorKey::LocalOff
+            })
             .map(|pending| {
                 pending.failed = true;
                 pending.slot
@@ -1109,6 +1161,10 @@ impl Settings {
         self.notice = Some(error.clone());
         self.notice_slot = failed;
         let slot = failed?;
+        if matches!(slot, Slot::Microphone | Slot::Appearance(_)) {
+            self.forget_refusal(slot);
+            self.refusals.push((slot, error.clone()));
+        }
         if slot == Slot::QuitWarning(None) {
             self.quit_warning_error = Some(error.clone());
         }
@@ -1145,9 +1201,11 @@ impl Settings {
         self.stt_send_failed = false;
         self.hold_to_talk_send_error = None;
         self.talk_back_send_error = None;
+        self.spoken_language_send_error = None;
         self.show_screen_send_error = None;
         self.talk_back_deferred = false;
         self.appearance_send_failed = None;
+        self.refusals.clear();
         self.pending.clear();
         if self
             .notice_slot
@@ -1160,6 +1218,7 @@ impl Settings {
         self.models.clear();
         self.image_models.clear();
         self.model_queued = None;
+        self.local_disconnected();
         self.assistant.saving = false;
         self.user.saving = false;
         self.help.saving = false;

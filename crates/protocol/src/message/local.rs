@@ -16,7 +16,7 @@ pub struct LoopbackError;
 
 /// A nonzero port on `127.0.0.1` or `::1`. The type holds nothing else, so no host name, LAN
 /// address or URL can become one, on decode either.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct LoopbackAddress {
     v6: bool,
@@ -51,6 +51,13 @@ impl LoopbackAddress {
             IpAddr::V4(Ipv4Addr::LOCALHOST)
         };
         SocketAddr::new(ip, self.port.get())
+    }
+}
+
+/// No port: it's what the user typed, and every message that carries an address prints this.
+impl fmt::Debug for LoopbackAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LoopbackAddress")
     }
 }
 
@@ -196,6 +203,41 @@ mod tests {
         }
     }
 
+    /// The picker shows a model's id, but only the file's name of one that is a path, so no folder shows;
+    /// an Ollama name keeps its registry and namespace.
+    #[test]
+    fn a_model_shows_as_its_id_or_its_files_name() {
+        let long = "é".repeat(200);
+        for (model, shown) in [
+            ("local-model", "local-model"),
+            ("openbmb/minicpm5-2b:q4_K_M", "openbmb/minicpm5-2b:q4_K_M"),
+            (r"C:\Users\Zoë\models\Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
+            ("D:/models/Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
+            ("/home/zoe/models/a b.gguf", "a b.gguf"),
+            ("~/models/a.gguf", "a.gguf"),
+            ("/models/dir/", "dir"),
+            ("./models/zoe/m.gguf", "m.gguf"),
+            ("../zoe/m", "m"),
+            (r".\zoe\m.gguf", "m.gguf"),
+            (r"C:zoe\m.gguf", "m.gguf"),
+            ("C:zoe/m", "m"),
+            (r"zoe\m", "m"),
+            ("models/zoe/m.GGUF", "m.GGUF"),
+            ("hf.co/zoe/m-GGUF:Q4_K_M", "hf.co/zoe/m-GGUF:Q4_K_M"),
+            ("zoe/m", "zoe/m"),
+            ("q:4b", "q:4b"),
+            ("///", "///"),
+            (" spaced ", "spaced"),
+            (&long, &long[..160]),
+        ] {
+            assert_eq!(
+                LocalModelId::new(model).expect("an id").shown().as_str(),
+                shown,
+                "{model:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_local_server_messages_are_appended_and_print_no_model() {
         let server = LocalServer {
@@ -239,6 +281,7 @@ mod tests {
     #[test]
     fn the_model_list_is_appended_and_prints_no_model() {
         let address = LoopbackAddress::new("[::1]:9").expect("an address");
+        assert_eq!(format!("{address:?}"), "LoopbackAddress");
         assert_eq!(
             postcard::to_allocvec(&SettingsOp::ListLocalModels(address)).expect("encodes"),
             [&[26, 7][..], b"[::1]:9"].concat()

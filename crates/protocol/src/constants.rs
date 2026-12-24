@@ -30,9 +30,15 @@ pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumoc
 
 /// Kumochi's own documents: where the repository keeps each, and the name the package gives
 /// it. About opens them by that name.
-pub const DOCUMENTS: [(&str, &str); 2] = [
+pub const DOCUMENTS: [(&str, &str); 5] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
+    ("assets/licenses/CC-BY-4.0.txt", "parakeet-license.txt"),
+    ("assets/licenses/Apache-2.0.txt", "phonon-license.txt"),
+    (
+        "assets/licenses/BigScience-Open-RAIL-M.txt",
+        "supertonic-license.txt",
+    ),
 ];
 
 /// The assistant's name until the user picks their own.
@@ -676,9 +682,14 @@ pub const TYPED_SCREEN: bool = false;
 pub const ATTACH_IMAGES: bool = true;
 
 /// Whether a finished SVG or Mermaid flowchart in an answer shows as a picture. Off: every diagram
-/// stays its code block and no drawing worker starts (OSC-959).
-// shortcut: dormant until erase sees the last worker gone and the Windows 11 check passes (OSC-959).
-pub const DIAGRAM_PICTURES: bool = false;
+/// stays its code block and no drawing worker starts. macOS has no contained worker yet, so
+/// diagrams stay code there either way.
+pub const DIAGRAM_PICTURES: bool = true;
+
+/// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
+/// drawn and no file is opened (OSC-961).
+// shortcut: dormant until the desk checks on Windows and the Mac pass (OSC-961).
+pub const CHAT_VIDEO: bool = false;
 
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.

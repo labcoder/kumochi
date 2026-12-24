@@ -208,8 +208,10 @@ sequenceDiagram
   errors, returns 0 or is pending counts, even if no byte was accepted, while the upload budget
   spent, a connect failure, its deadline while connecting, and a final head or EOF read before
   the first write all leave it unsent. The Messages transport reads the same flag on the same
-  connection type, so the same cases leave it unsent. The Claude Code stdin pump marks only a
-  pictured seed, after the held grant's final check and just before its first write attempt.
+  connection type, so the same cases leave it unsent. The Claude Code stdin pump marks a
+  text send as it admits the first chunk of its seed, and one with a held grant after that grant's
+  final check and just before its first write attempt. A control line never marks one, though it can
+  be let through while the launch holds the send.
 - **Write admission.** The Responses transport asks the lease to admit each poll of the request's
   writer, every write and the flush, and holds that admission for the one poll. The Messages
   transport admits its polls the same way, and refuses a pictured body before connecting when the
@@ -799,7 +801,8 @@ Kumochi suggests three chat models for this computer. `fitting` in
 `crates/protocol/src/local_tier.rs` is the one place that decides which of them to offer: every tier
 up to the heaviest its memory holds, and none above. The heaviest that fits is the default. The brain
 reads the memory (`platform::installed_memory`) with each model list Settings asks for and sends it
-along, for the shell to call `fitting` with. No screen shows it yet.
+along, for the shell to call `fitting` with. Settings › Models shows them
+([settings](settings.md#the-model-server-on-this-computer)).
 
 | Tier | Model | Offered from, graphics card | Offered from, unified memory |
 |---|---|---|---|
@@ -932,7 +935,11 @@ history call or result, a recall, or a stored round from another kind or server 
 back as its own `Body::Quoted`, so the refusal sees it before it becomes ordinary output; a
 cloud build replays it as its references' JSON, as before. Each run then goes through the shared
 render, so a run whose own rounds pair up replays them natively (`Replay::Calls`, as the key's
-do) and any other run replays as its text. The current run's turn ends with the usual `Drawings
+do) and any other run replays as its text. An older run that ends without the model's words, stopped or
+failed before any or after its last result, gets one assistant line, `[No final reply was recorded.]`:
+some models' templates, Ministral's among them, refuse a user's message anywhere but after the
+assistant's words. The line is in the request alone, counted in its size, never stored and never in
+a cloud request. The current run's turn ends with the usual `Drawings
 on screen` line: the thread's drawings this server may read, with a screen scene listed only when the run's own route
 and model are its picture's recipient and may be sent the screen now. The request is the app's
 instructions, those runs, and at most `draw` as the offer, keeping the newest whole runs that fit
@@ -966,8 +973,9 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
 - A message that doesn't fit alone fails the run as `LocalTooLong` with nothing sent. A later round
   that no longer fits, because of the run's own calls, ends as `LocalIncomplete`.
 
-**What it draws.** The compact offer creates diagrams and shapes or adds boxes and arrows; it
-cannot remove anything. Compact calls go through the draw validator after the native round finishes
+**What it draws.** The compact offer creates diagrams and shapes, and can add boxes and arrows
+only to a diagram started in the same answer. It cannot replace or remove anything. Compact calls
+go through the draw validator after the native round finishes
 and return their results to the model. A run moved to a local model builds a fresh request with that
 server's context size and offers no cloud tools. A scene a local run drew in is `Author::Local` with
 the server's tag: only that server's runs get it on their `Drawings on screen` line, whoever draws
@@ -1092,6 +1100,12 @@ answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. I
 when a server is saved and whenever a check starts or ends, and is `None` once the server is removed.
 `Ready`'s `pictures` is what the server will be sent, so it can be off when the user said yes and the
 server's list says the model reads text alone.
+
+After it goes the saved model as the local route's [`Models`](ipc.md#account) list, when that list
+changed: its slug and shown name whether or not the server answers, so the chip keeps its name
+while the server is checked or not running, and its image answer once a check makes it Ready. The
+list is empty once the server is removed, and isn't sent while `LOCAL_CHAT` is off. It goes to the
+shell alone.
 
 **Two names.** The server's own id for its model is a `LocalModelId`, kept exactly as the server
 lists it: 1 to 1,024 bytes on one line, not all spaces, with no control characters. `llama-server`

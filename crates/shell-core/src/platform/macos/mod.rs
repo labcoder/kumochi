@@ -1,6 +1,11 @@
 //! macOS candidates for shell-owned platform resources.
 
 pub(super) mod above;
+#[expect(
+    unsafe_code,
+    reason = "asks whether a folder's volume is on this device"
+)]
+pub(super) mod clip;
 #[cfg_attr(
     not(feature = "key-paste-acceptance"),
     expect(

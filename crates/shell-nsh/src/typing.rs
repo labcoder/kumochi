@@ -6,16 +6,20 @@ use std::rc::Rc;
 
 use crate::platform::attach_view::{Attaching, image_row, picture_button, send_off};
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
-use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
+use crate::platform::chat_view;
+use crate::platform::screen_view::screen_button;
+use crate::platform::shell::chat::compose::{
+    self, Composer, Said, Trailing, and_picture, kept_line,
+};
 use crate::ui::{
-    button::{COMPACT_ICON, Kind, action_button, compact},
+    button::{COMPACT_ICON, Kind, action_button, compact, compact_height},
     control::{Pressable, RING_REACH, clear, focus_ring},
     focus::keep_focus,
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
     text::{before_buttons, body, muted_on_card, note},
-    theme::{Size, Tone, text_input},
+    theme::{Size, Tone, length, text_input},
 };
 use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
@@ -32,7 +36,7 @@ use nsh_core::element::{
     cleanup, computed, dynamic, effect, element_ref, font_scale, px, reduce_motion,
     request_animation_frame, scroll, signal, stored, text, untracked, view, watch_scroll, when,
 };
-use nsh_core::geometry::{Length, Points, relative};
+use nsh_core::geometry::{Length, Points, point, relative};
 use nsh_core::keymap::{Key, Keystroke, Modifiers};
 use nsh_core::overlay::Placement;
 use nsh_core::{
@@ -294,7 +298,7 @@ impl HeaderEnd {
         }
     }
 
-    fn icons(self) -> bool {
+    pub(crate) fn icons(self) -> bool {
         self.shows.get() != EndShows::Words
     }
 }
@@ -529,12 +533,12 @@ pub(crate) struct BoxState {
 }
 
 impl BoxState {
-    /// The box's least height: its image's row, a line of words and row two.
+    /// The box's least height: its picture's row, a line of words and row two.
     fn composer_min(&self) -> Points {
-        self.image_height.get() + field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
+        self.image_height.get() + field_min() + compact_height() + px(ACTION_GAP_MIN + 2.0)
     }
 
-    pub(crate) fn minimum_room(&self) -> Points {
+    fn minimum_room(&self) -> Points {
         self.composer_min() + px(2.0 * RING_REACH)
     }
 }
@@ -593,10 +597,230 @@ pub(crate) struct BoxEvents<C, F, D, S> {
 const FIELD_PAD: f32 = 12.0;
 /// Six default-size lines and the field's padding: past that the text scrolls inside.
 const FIELD_MAX: f32 = 6.0 * 20.0 + 2.0 * FIELD_PAD;
-const ACTION_HEIGHT: f32 = 28.0;
 const ACTION_GAP_MIN: f32 = 2.0;
 /// What the talk keys leave the model chip at 100% text; past it their names are cut.
 const CHIP_MIN: f32 = 64.0;
+
+/// How a page with the message box under it shares a height too short for all of it. The place kept
+/// for Dismiss one… closes first. Then the box and its rows come first, then three lines of the
+/// conversation, then the recovery card's title line. The heading takes what they leave, with its
+/// name on one line, and scrolls away for the rest.
+#[derive(Clone, Copy)]
+pub(crate) struct Room {
+    height: Signal<Option<Points>>,
+    /// What the box at its smallest and its rows leave, once laid out.
+    spare: Memo<Option<Points>>,
+    /// What the question and the kept message over the refusal take, and the linked app under it.
+    rows: [Signal<Points>; 2],
+    /// The refusal's line, whose empty room shrinks away while nothing is `refused`.
+    refusal: Signal<Points>,
+    refused: Signal<bool>,
+    heading: Signal<Points>,
+    tight: Signal<bool>,
+    short_name: Signal<bool>,
+    carded: Memo<bool>,
+    shares_footer: Memo<bool>,
+    /// The heading's name is being edited, so its new height scrolls nothing.
+    naming: Memo<bool>,
+    page: ElementRef,
+}
+
+impl Room {
+    pub(crate) fn new(
+        state: &BoxState,
+        carded: impl Fn() -> bool + 'static,
+        naming: impl Fn() -> bool + 'static,
+    ) -> Self {
+        let state = *state;
+        let height = signal(None::<Points>);
+        let rows = [signal(px(0.0)), signal(px(0.0))];
+        let (refusal, refused) = (signal(px(0.0)), signal(false));
+        let spare = computed(move || {
+            let said = if refused.get() {
+                refusal.get()
+            } else {
+                px(0.0)
+            };
+            let rows = rows[0].get() + rows[1].get();
+            Some((height.get()? - state.minimum_room() - rows - said).max(px(0.0)))
+        });
+        let room = Self {
+            height,
+            spare,
+            rows,
+            refusal,
+            refused,
+            heading: signal(px(0.0)),
+            tight: signal(false),
+            short_name: signal(false),
+            carded: computed(carded),
+            shares_footer: computed(move || {
+                spare
+                    .get()
+                    .is_some_and(|spare| spare < reading_min() + chat_view::recovery_viewport_min())
+            }),
+            naming: computed(naming),
+            page: element_ref(),
+        };
+        effect(move || {
+            let (Some(all), Some(left)) = (room.spare.get(), room.beside_card()) else {
+                return;
+            };
+            let line = length(Size::LeadingTitle, 26.0) * font_scale();
+            // The name's row is never shorter than the buttons beside it.
+            let cut = if room.short_name.get_untracked() {
+                px((2.0 * line).max(COMPACT_ICON) - line.max(COMPACT_ICON))
+            } else {
+                px(0.0)
+            };
+            let page = room.heading.get() + cut + reading_min();
+            room.short_name.set(page + room.latest() > left);
+            let under = if room.carded.get() {
+                chat_view::recovery_viewport_min()
+            } else {
+                px(chat_view::LATEST_SLOT)
+            };
+            let closed = if room.tight.get_untracked() {
+                px(COMPACT_ICON)
+            } else {
+                px(0.0)
+            };
+            room.tight.set(page + under > all - closed);
+        });
+        room
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self::new(&BoxState::fixture("", signal(true)), || false, || false)
+    }
+
+    /// Three lines beside the box, with Latest over the conversation's end.
+    #[cfg(test)]
+    pub(crate) fn fixture_short() -> Self {
+        let state = BoxState::fixture("", signal(true));
+        let room = Self::new(&state, || false, || false);
+        room.height
+            .set(Some(state.minimum_room() + reading_min() + px(1.0)));
+        room
+    }
+
+    /// Whether a recovery card has no room of its own, so it scrolls with the box.
+    pub(crate) fn shares_footer(self) -> bool {
+        self.shares_footer.get()
+    }
+
+    /// Whether the list leaves three lines clear above a Latest lying over it.
+    pub(crate) fn clears_latest(self) -> bool {
+        self.shares_footer() && self.spare.get().is_some_and(|left| left >= reading_min())
+    }
+
+    /// Whether the empty place kept for Dismiss one… closes.
+    pub(crate) fn tight(self) -> bool {
+        self.tight.get()
+    }
+
+    /// Whether the name is cut to one line.
+    pub(crate) fn short_name(self) -> bool {
+        self.short_name.get()
+    }
+
+    /// The least height the conversation's list takes.
+    pub(crate) fn list_min(self) -> Points {
+        self.spare
+            .get()
+            .map_or(px(0.0), |left| left.min(reading_min()))
+    }
+
+    pub(crate) fn show_heading(self) {
+        self.page.scroll_to(point(px(0.0), px(0.0)), false);
+    }
+
+    fn beside_card(self) -> Option<Points> {
+        let card = if self.carded.get() && !self.shares_footer() {
+            chat_view::recovery_viewport_min()
+        } else {
+            px(0.0)
+        };
+        Some((self.spare.get()? - card).max(px(0.0)))
+    }
+
+    /// Latest's slot, which the card holds while it shows.
+    fn latest(self) -> Points {
+        if self.carded.get() || self.shares_footer() {
+            px(0.0)
+        } else {
+            px(chat_view::LATEST_SLOT)
+        }
+    }
+
+    fn page_min(self) -> Points {
+        self.beside_card().map_or(px(0.0), |left| {
+            // A card without room for its title line shows none of itself.
+            if self.carded.get() && self.shares_footer() {
+                left
+            } else {
+                left.min(self.heading.get() + self.list_min() + self.latest())
+            }
+        })
+    }
+
+    /// The heading over the conversation, in one viewport that rests at the conversation.
+    fn page(
+        self,
+        seat: Memo<u64>,
+        heading: impl IntoElements,
+        conversation: impl IntoElements,
+    ) -> impl IntoElement {
+        rest_at_end(self.page, seat, move || self.naming.get_untracked());
+        scroll()
+            .element_ref(&self.page)
+            .keep_content_mounted()
+            .flex_1()
+            .min_h(move || self.page_min())
+            .child(
+                measured(self.heading)
+                    .flex_shrink_0()
+                    .children(heading.into_elements()),
+            )
+            .children(conversation.into_elements())
+    }
+}
+
+/// A column that says how tall it is.
+fn measured(height: Signal<Points>) -> View {
+    view()
+        .flex_col()
+        .on_layout(move |frame: &nsh_core::Bounds<Points>| height.set(frame.size.height))
+}
+
+/// Keeps a viewport at its end, where the box or the newest words are, until the reader moves it.
+/// A move to another address starts there again.
+fn rest_at_end(element: ElementRef, seat: Memo<u64>, held: impl Fn() -> bool + 'static) {
+    let (rested, last) = (stored(true), stored(px(0.0)));
+    watch_scroll(
+        move || element.node(),
+        move |sample| {
+            // A hidden page has no height, so its end isn't one to go to or keep.
+            if sample.size.height <= px(0.0) {
+                last.with(|last| *last = px(0.0));
+                return;
+            }
+            let end = (sample.content_size.height - sample.size.height).max(px(0.0));
+            if last.replace(end) == end || end <= px(0.0) {
+                rested.with(|rested| *rested = sample.offset.y >= end - px(0.5));
+            } else if rested.get() && !held() {
+                element.scroll_to_end(false);
+            }
+        },
+    );
+    effect(move || {
+        seat.get();
+        if !rested.replace(true) {
+            element.scroll_to_end(false);
+        }
+    });
+}
 
 #[derive(Clone, Copy)]
 struct FooterScroll {
@@ -673,8 +897,8 @@ pub(crate) fn field(
     field: ElementRef,
     state: &BoxState,
     wide: impl Fn() -> bool + Copy + 'static,
-    conversation: impl IntoElements,
-    (recovery, shares_footer): (impl IntoElements, impl Fn() -> bool + 'static),
+    (heading, conversation): (impl IntoElements, impl IntoElements),
+    (recovery, room): (impl IntoElements, Room),
     events: BoxEvents<
         impl Fn(&str) + 'static,
         impl Fn() + 'static,
@@ -702,9 +926,14 @@ pub(crate) fn field(
             theme().number(Size::PadPanel.token()).unwrap_or(16.0)
         })
     };
-    let shares_footer = computed(shares_footer);
+    let shares_footer = computed(move || room.shares_footer());
     let footer = FooterScroll::new(field, state, shares_footer);
-    let (offline, refusal) = notice_rows(state, inset, footer);
+    // A reminder or a question over the box is read from its start.
+    rest_at_end(footer.element, address, move || {
+        footer.reminder.with_untracked(Option::is_some)
+            || composer.with_untracked(|c| c.asking.is_some())
+    });
+    let (offline, refusal) = notice_rows(state, inset, footer, room);
     let changed = closing_on_edit(composer, compose.clone(), changed);
     let events = BoxEvents {
         changed: move |words: &str| {
@@ -718,6 +947,7 @@ pub(crate) fn field(
         dismiss,
         compose: compose.clone(),
     };
+    let unlink = compose.clone();
     editor.connect(compose);
     // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
     effect(move || {
@@ -726,10 +956,57 @@ pub(crate) fn field(
             untracked(|| editor.follow(slot));
         }
     });
-    // The old field hears keys until it is made again, and a native field drops its listeners at
-    // the render that replaces it, so the box leaves first and the field is made again at the
-    // next display frame: the keys queued until then are late words for the draft it left
-    // (custody.md).
+    let keyed = relinked(address, admitted, composer, editor);
+    cleanup(move || editor.unmount());
+    view().size_full().flex_col().child(offline).child(
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex_col()
+            .on_layout(move |frame: &nsh_core::Bounds<Points>| {
+                if frame.size.height > px(0.0) {
+                    room.height.set(Some(frame.size.height));
+                }
+            })
+            .child(room.page(address, heading, conversation))
+            .child(
+                scroll()
+                    .element_ref(&footer.element)
+                    .keep_content_mounted()
+                    .min_h(px(0.0))
+                    .flex_shrink(1.0)
+                    .children(recovery.into_elements())
+                    .child(
+                        measured(room.rows[0])
+                            .flex_shrink_0()
+                            .child(question(state, field, inset))
+                            .child(held_row(state, inset)),
+                    )
+                    .child(refusal)
+                    .child(
+                        measured(room.rows[1])
+                            .flex_shrink_0()
+                            .child(linked_row(state, field, inset, unlink)),
+                    )
+                    .child(
+                        composer_plate(field, state, inset, keyed, footer.focused, events)
+                            .mt(px(RING_REACH)),
+                    )
+                    .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
+            ),
+    )
+}
+
+/// The old field hears keys until it is made again, and a native field drops its listeners at
+/// the render that replaces it, so the box leaves first and the field is made again at the
+/// next display frame: the keys queued until then are late words for the draft it left
+/// (custody.md).
+fn relinked(
+    address: Memo<u64>,
+    admitted: Signal<bool>,
+    composer: Signal<Composer>,
+    editor: BoxEditor,
+) -> Signal<u64> {
     let keyed = nsh_core::element::signal(address.get_untracked());
     effect(move || {
         let seat = address.get();
@@ -755,33 +1032,7 @@ pub(crate) fn field(
             }));
         });
     });
-    cleanup(move || editor.unmount());
-    view()
-        .size_full()
-        .flex_col()
-        .child(offline)
-        .child(
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .children(conversation.into_elements()),
-        )
-        .child(
-            scroll()
-                .element_ref(&footer.element)
-                .keep_content_mounted()
-                .min_h(px(0.0))
-                .flex_shrink(1.0)
-                .children(recovery.into_elements())
-                .child(question(state, field, inset))
-                .child(held_row(state, inset))
-                .child(refusal)
-                .child(
-                    composer_plate(field, state, inset, keyed, footer.focused, events)
-                        .mt(px(RING_REACH)),
-                )
-                .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
-        )
+    keyed
 }
 
 fn composer_plate(
@@ -828,7 +1079,7 @@ fn composer_plate(
                 editor.press(composer.with_untracked(Composer::seen));
             }
         }))
-        .child(send_row(state, field, attaching, compose))
+        .child(send_row(state, field, &attaching, compose))
         .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0))
 }
 
@@ -838,6 +1089,11 @@ fn leading() -> nsh_core::Points {
 
 fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
+}
+
+/// Three lines of the conversation, the least that reads, and what the newest message has under it.
+pub(crate) fn reading_min() -> nsh_core::Points {
+    leading() * (3.0 * font_scale()) + chat_view::under_newest()
 }
 
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
@@ -926,70 +1182,62 @@ fn field_input(
     })
 }
 
+fn up_and_down() -> KeyCapture {
+    KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
+        key,
+        modifiers: Modifiers::default(),
+    }))
+}
+
+fn offline_row(
+    show: impl Fn() -> bool + Copy + 'static,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+) -> impl IntoElement {
+    let offline = catalog().get(Text::MessageOffline);
+    view()
+        .flex_shrink_0()
+        .mx(inset)
+        .overflow_hidden()
+        .h(move || if show() { Length::Auto } else { px(0.0).into() })
+        .child(
+            crate::ui::text::body(move || {
+                if show() {
+                    offline.clone()
+                } else {
+                    String::new()
+                }
+            })
+            .accessibility_live_region(|| LiveRegion::Polite),
+        )
+}
+
 fn notice_rows(
     state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
     footer: FooterScroll,
+    room: Room,
 ) -> (impl IntoElement, impl IntoElement) {
-    let BoxState {
-        composer,
-        refusal,
-        editor,
-        ..
-    } = *state;
     let reminder = footer.reminder;
     let reading = move || footer.reading.get();
     let warning = element_ref();
     effect(move || {
         if reminder.with(Option::is_some) {
             footer.reading.with(|_| ());
+            room.height.with(|_| ());
             warning.reveal(RevealOptions::default().animated(false));
         }
     });
-    // "Press Send again" ends this line in custody, but comes a step before the projection that
-    // says so.
-    let given_back = computed(move || {
-        composer
-            .with(|c| c.given_back)
-            .filter(|_| !editor.edited.get() && reminder.with(Option::is_none))
-    });
-    let shown = computed(move || {
-        let said = refusal.get().map(Said::Text).or(given_back.get());
-        composer.with(|c| notice(said, c))
-    });
-    let live = said_once(composer, move || {
-        refusal.with(Option::is_none) && given_back.with(Option::is_some)
-    });
-    let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
-        key,
-        modifiers: Modifiers::default(),
-    }));
+    let (shown, live) = notice_content(state, reminder);
     let not_connected = Said::Text(Text::MessageOffline);
+    let refused = computed(move || {
+        shown.with(|s| s.is_some_and(|said| said != not_connected))
+            || reminder.with(Option::is_some)
+    });
+    effect(move || room.refused.set(refused.get()));
     let show_offline = move || shown.get() == Some(not_connected);
     let strings = catalog();
-    let offline = strings.get(Text::MessageOffline);
     (
-        view()
-            .flex_shrink_0()
-            .mx(inset)
-            .overflow_hidden()
-            .h(move || {
-                if show_offline() {
-                    Length::Auto
-                } else {
-                    px(0.0).into()
-                }
-            })
-            .child(
-                crate::ui::text::body(move || {
-                    if show_offline() {
-                        offline.clone()
-                    } else {
-                        String::new()
-                    }
-                })
-                .accessibility_live_region(|| LiveRegion::Polite),
-            ),
+        offline_row(show_offline, inset),
         text(move || {
             reminder.get().unwrap_or_else(|| {
                 (shown.get())
@@ -998,12 +1246,12 @@ fn notice_rows(
             })
         })
         .element_ref(&warning)
-        .accessibility_live_region(move || live.get())
+        .accessibility_live_region(live)
         .focusable(reading)
         .focus_visible(focus_ring)
         .capture_keys(move || {
             if reading() {
-                arrows.clone()
+                up_and_down()
             } else {
                 KeyCapture::None
             }
@@ -1023,10 +1271,10 @@ fn notice_rows(
                 .element
                 .scroll_to_offset((offset + step).max(px(0.0)), false);
         })
-        .flex_shrink(move || {
-            let quiet = shown.with(|s| s.is_none_or(|said| said == not_connected));
-            f32::from(quiet && reminder.with(Option::is_none))
+        .on_layout(move |frame: &nsh_core::Bounds<Points>| {
+            room.refusal.set(frame.size.height);
         })
+        .flex_shrink(move || f32::from(!refused.get()))
         .mx(inset)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
         .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
@@ -1034,21 +1282,71 @@ fn notice_rows(
     )
 }
 
+fn notice_content(
+    state: &BoxState,
+    reminder: Memo<Option<String>>,
+) -> (Memo<Option<Said>>, impl Fn() -> LiveRegion + use<>) {
+    let BoxState {
+        composer,
+        refusal,
+        editor,
+        ..
+    } = *state;
+    // "Press Send again" ends this line in custody, but comes a step before the projection that
+    // says so.
+    let given_back = computed(move || {
+        composer
+            .with(|c| c.given_back)
+            .filter(|_| !editor.edited.get() && reminder.with(Option::is_none))
+    });
+    let shown = computed(move || {
+        let said = refusal.get().map(Said::Text).or(given_back.get());
+        composer.with(|c| notice(said, c))
+    });
+    let shows_drawing = move || {
+        reminder.with(Option::is_none) && shown.get() == Some(Said::Text(Text::DrawingNotReturned))
+    };
+    let returned = said_once(
+        composer,
+        move || refusal.with(Option::is_none) && given_back.with(Option::is_some),
+        || true,
+    );
+    let drawing = said_once(
+        composer,
+        move || composer.with(|c| c.drawing_notice == Some(Text::DrawingNotReturned)),
+        shows_drawing,
+    );
+    (shown, move || {
+        let (returned, drawing) = (returned.get(), drawing.get());
+        if shows_drawing() { drawing } else { returned }
+    })
+}
+
 /// How a line about the words of the conversation the box is on is announced: politely as it comes
 /// up, and silently when the box comes back to that conversation and it still stands. The texts
 /// it is for stay mounted, since a platform announces a text's change and never a new text.
 // shortcut: it remembers one conversation, so lines standing in two are announced at each switch
 // between them; keep a set if that bites.
-fn said_once(composer: Signal<Composer>, stands: impl Fn() -> bool + 'static) -> Memo<LiveRegion> {
-    let at = computed(move || (composer.with(|c| c.slot.map(|(slot, _)| slot)), stands()));
+fn said_once(
+    composer: Signal<Composer>,
+    stands: impl Fn() -> bool + 'static,
+    visible: impl Fn() -> bool + 'static,
+) -> Memo<LiveRegion> {
+    let at = computed(move || {
+        (
+            composer.with(|c| c.slot.map(|(slot, _)| slot)),
+            stands(),
+            visible(),
+        )
+    });
     let said = stored(None);
     computed(move || {
-        let (slot, stands) = at.get();
-        match (stands, said.get() == Some(slot)) {
-            (true, true) => return LiveRegion::None,
-            (true, false) => drop(said.replace(Some(slot))),
-            (false, true) => drop(said.replace(None)),
-            (false, false) => {}
+        let (slot, stands, visible) = at.get();
+        match (stands, visible, said.get() == Some(slot)) {
+            (true, true, true) => return LiveRegion::None,
+            (true, true, false) => drop(said.replace(Some(slot))),
+            (false, _, true) => drop(said.replace(None)),
+            _ => {}
         }
         LiveRegion::Polite
     })
@@ -1077,7 +1375,7 @@ fn notice(said: Option<Said>, composer: &Composer) -> Option<Said> {
 fn send_row(
     state: &BoxState,
     field: ElementRef,
-    attaching: Attaching,
+    attaching: &Attaching,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
     let BoxState {
@@ -1096,6 +1394,7 @@ fn send_row(
     let send = compact(strings.get(Text::MessageSend), Kind::Primary, move || {
         !(shows(Trailing::Send)() && sendable())
     })
+    .h(compact_height)
     .accessibility_label(move || Some(catalog().get(off().unwrap_or(Text::MessageSend)).into()))
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
@@ -1106,6 +1405,7 @@ fn send_row(
     let stop = compact(strings.get(Text::MessageStop), Kind::Secondary, move || {
         !(shows(Trailing::Stop)() && admitted.get())
     })
+    .h(compact_height)
     .on_press(move || {
         if shows(Trailing::Stop)()
             && let Some(stop) = composer.with_untracked(|c| c.stop)
@@ -1143,7 +1443,7 @@ fn send_row(
         .flex_row()
         .justify_end()
         .gap(px(8.0))
-        .h(px(ACTION_HEIGHT))
+        .h(compact_height)
         .mx(px(8.0))
         .child(
             view()
@@ -1153,7 +1453,8 @@ fn send_row(
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .child(picture_button(attaching))
+                .child(picture_button(attaching.clone()))
+                .child(screen_button(attaching))
                 .child(picker::model_chip(
                     computed(move || composer.with(|c| c.chip.clone())),
                     move || admitted.get(),
@@ -1283,16 +1584,23 @@ fn held_row(
         composer,
         ..
     } = *state;
-    let held = computed(move || composer.with(|c| c.held.map(|why| (why, c.held_for))));
+    let held = computed(move || composer.with(|c| Some((c.held?, c.held_for, c.held_pictured))));
     let holds = move || held.with(Option::is_some);
-    let live = said_once(composer, holds);
+    let live = said_once(composer, holds, || true);
     let strings = catalog();
-    let why = move || match held.get() {
-        Some((Why::DeliveryUnknown, reason)) => {
-            kept_line(&strings, Text::TurnDeliveryUnknown, reason)
-        }
-        Some((Why::NotSent, reason)) => kept_line(&strings, Text::TurnUnsentKept, reason),
-        None => String::new(),
+    let why = move || {
+        held.get().map_or_default(|(why, reason, pictured)| {
+            let text = match why {
+                Why::DeliveryUnknown => Text::TurnDeliveryUnknown,
+                Why::NotSent => Text::TurnUnsentKept,
+            };
+            let said = kept_line(&strings, text, reason);
+            if pictured {
+                and_picture(&strings, &said)
+            } else {
+                said
+            }
+        })
     };
     view()
         .flex_shrink_0()
@@ -1323,6 +1631,63 @@ fn held_row(
                 move || !admitted.get() || editor.phase.get() != Phase::Writes,
             )
             .on_press(move || editor.restore())
+        }))
+}
+
+/// The app a new task will be linked to, directly over the box, and the button that removes it.
+fn linked_row(
+    state: &BoxState,
+    field: ElementRef,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    compose: impl Fn(compose::Input) + Clone + 'static,
+) -> impl IntoElement {
+    let BoxState {
+        admitted, composer, ..
+    } = *state;
+    let app = computed(move || composer.with(|c| c.app.clone()));
+    let linked = move || app.with(Option::is_some);
+    let live = said_once(composer, linked, || true);
+    let strings = catalog();
+    view()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .mx(inset)
+        .h(move || {
+            if linked() {
+                Length::Auto
+            } else {
+                px(0.0).into()
+            }
+        })
+        .child(
+            text(move || {
+                app.with(|app| {
+                    app.as_ref()
+                        .map_or_default(|app| strings.linked_app(app.as_str()))
+                })
+            })
+            .accessibility_live_region(move || live.get())
+            .flex_1()
+            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+            .text_color(|| theme().foreground),
+        )
+        .child(when(linked, move || {
+            let compose = compose.clone();
+            compact(
+                catalog().get(Text::TasksUnlink),
+                Kind::Secondary,
+                move || !admitted.get(),
+            )
+            .on_press(move || {
+                if let Some((slot, _)) = composer.with_untracked(|c| c.slot) {
+                    compose(compose::Input::Unlink(slot));
+                }
+                // The pressed button goes, so the words get its focus.
+                field.focus();
+            })
         }))
 }
 
@@ -1607,8 +1972,8 @@ pub(super) mod tests {
                     element_ref(),
                     &BoxState::fixture("", signal(true)),
                     || false,
-                    (),
-                    ((), || false),
+                    ((), ()),
+                    ((), Room::fixture()),
                     quiet(),
                 ),
             ))
@@ -1693,8 +2058,8 @@ pub(super) mod tests {
                     element_ref(),
                     &BoxState::fixture("Ag", signal(true)),
                     || false,
-                    (),
-                    ((), || false),
+                    ((), ()),
+                    ((), Room::fixture()),
                     quiet(),
                 ),
             )
@@ -1938,8 +2303,8 @@ pub(super) mod tests {
                 element_ref(),
                 &state,
                 || false,
-                (),
-                ((), || false),
+                ((), ()),
+                ((), Room::fixture()),
                 BoxEvents {
                     changed: |_: &str| {},
                     focused: || {},
@@ -2331,8 +2696,8 @@ pub(super) mod tests {
                     element_ref(),
                     &state,
                     || false,
-                    (),
-                    ((), || false),
+                    ((), ()),
+                    ((), Room::fixture()),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2467,8 +2832,8 @@ pub(super) mod tests {
                     element_ref(),
                     &state,
                     || false,
-                    (),
-                    ((), || false),
+                    ((), ()),
+                    ((), Room::fixture()),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2709,8 +3074,8 @@ pub(super) mod tests {
                 element_ref(),
                 &state,
                 || false,
-                text(HISTORY),
-                ((), || false),
+                ((), text(HISTORY)),
+                ((), Room::fixture()),
                 quiet(),
             )
         }
@@ -2810,9 +3175,9 @@ pub(super) mod tests {
     }
 
     /// The box under a feed of the pump's projections.
-    struct Projected;
+    struct Projected<const SCROLLED: bool = false>;
 
-    impl Component for Projected {
+    impl<const SCROLLED: bool> Component for Projected<SCROLLED> {
         type Props = ();
         type Event = NoEvent;
 
@@ -2833,8 +3198,19 @@ pub(super) mod tests {
                 element_ref(),
                 &state,
                 || false,
-                text(HISTORY),
-                (view(), || false),
+                (
+                    (),
+                    if SCROLLED {
+                        nsh_core::element::scroll()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .child(view().h(px(1200.0)).child(text(HISTORY)))
+                            .into_element()
+                    } else {
+                        text(HISTORY).into_element()
+                    },
+                ),
+                (view(), Room::fixture()),
                 quiet(),
             )
         }
@@ -2868,10 +3244,121 @@ pub(super) mod tests {
             .collect()
     }
 
-    /// What the draft says, the unsent item with the brain's reason, and the line that shows.
-    type Unsent = (Option<Said>, Option<(Why, Option<ErrorKey>)>, &'static str);
+    #[test]
+    fn a_drawing_notice_is_polite_once_without_moving_the_reader() {
+        use kumochi_protocol::message::ThreadId;
+        use kumochi_shell_core::custody::{Custody, SlotKey};
+        use nsh_core::Command;
 
-    const UNSENT: [Unsent; 4] = [
+        const LINE: &str = "No drawing came back.";
+        let (send, updates) = async_channel::unbounded();
+        PROJECTED.set(Some(updates));
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(360.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Projected<true>>(|| ()));
+        let mounted = core.commit().expect("the box mounted").items;
+        let find_text = |items: &[MountItem], words| {
+            items.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == words => Some(*id),
+                _ => None,
+            })
+        };
+        let history = find_text(&mounted, HISTORY).expect("earlier answer");
+        let scroll = mounted
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if size.height == px(1200.0) => Some(*id),
+                _ => None,
+            })
+            .expect("history viewport with room to scroll");
+        let project = |core: &mut Core<TextEngine>, slot, drawing_notice, given_back| {
+            send.try_send(compose::Composer {
+                slot: Some((slot, Custody::default().pane())),
+                online: true,
+                drawing_notice,
+                given_back,
+                ..compose::Composer::default()
+            })
+            .unwrap();
+            core.run_component_tasks();
+            core.commit()
+                .into_iter()
+                .flat_map(|b| b.items)
+                .collect::<Vec<_>>()
+        };
+        drop(project(&mut core, SlotKey::Kumo, None, None));
+        let before_scroll = core.measure(history).expect("earlier answer").page.y;
+        core.set_scroll_offset(scroll, nsh_core::element::point(px(0.0), px(130.0)), 0);
+        let resting = core
+            .measure(history)
+            .expect("scrolled earlier answer")
+            .page
+            .y;
+        assert_eq!(before_scroll - resting, px(130.0));
+
+        let notice = Some(Text::DrawingNotReturned);
+        let changed = project(&mut core, SlotKey::Kumo, notice, None);
+        let node = find_text(&changed, LINE).expect("the mounted warning got its text");
+        let region = |items: &[MountItem]| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => {
+                    Some(props.accessibility.live_region)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(region(&mounted), Some(LiveRegion::Polite));
+        assert_eq!(
+            region(&changed),
+            None,
+            "the updated text was already polite"
+        );
+        assert!(!changed.iter().any(|item| matches!(
+            item,
+            MountItem::ScrollBy { .. }
+                | MountItem::Command {
+                    command: Command::Focus | Command::Blur | Command::ScrollTo { .. },
+                    ..
+                }
+        )));
+        assert_eq!(
+            core.measure(history).expect("the same answer").page.y,
+            resting
+        );
+        let returned_words = Some(Said::Text(Text::HoldLostRestored));
+        drop(project(&mut core, SlotKey::Kumo, notice, returned_words));
+        let uncovered = project(&mut core, SlotKey::Kumo, notice, None);
+        assert_eq!(find_text(&uncovered, LINE), Some(node));
+        assert_eq!(region(&uncovered), Some(LiveRegion::None));
+
+        drop(project(&mut core, SlotKey::Task(ThreadId(9)), None, None));
+        let back = project(&mut core, SlotKey::Kumo, notice, None);
+        assert_eq!(find_text(&back, LINE), Some(node));
+        assert_eq!(region(&back), Some(LiveRegion::None));
+
+        let returned = project(&mut core, SlotKey::Kumo, notice, returned_words);
+        assert_eq!(
+            find_text(&returned, "Not sent. Your words are in the box."),
+            Some(node)
+        );
+        assert_eq!(region(&returned), Some(LiveRegion::Polite));
+        let back = project(&mut core, SlotKey::Kumo, notice, None);
+        assert_eq!(find_text(&back, LINE), Some(node));
+        assert_eq!(region(&back), Some(LiveRegion::None));
+    }
+
+    /// What the draft says, the unsent item with the brain's reason and whether a picture was lost
+    /// with it, and the line that shows.
+    type Unsent = (
+        Option<Said>,
+        Option<(Why, Option<ErrorKey>, bool)>,
+        &'static str,
+    );
+
+    const UNSENT: [Unsent; 8] = [
         (
             Some(Said::Text(Text::HoldLostRestored)),
             None,
@@ -2884,12 +3371,33 @@ pub(super) mod tests {
         ),
         (
             None,
-            Some((Why::NotSent, None)),
+            Some((Why::NotSent, None, false)),
             "Not sent. Your message is kept.",
         ),
         (
             None,
-            Some((Why::NotSent, Some(ErrorKey::LocalUnsent))),
+            Some((Why::NotSent, None, true)),
+            "Not sent. Your message is kept. The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::PictureNotKept)),
+            None,
+            "The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::TurnNotSentPictured)),
+            None,
+            "Not sent. Try again. The picture wasn't kept.",
+        ),
+        (
+            Some(Said::ErrorPictured(ErrorKey::LocalUnsent)),
+            None,
+            "The model changed, so this wasn't sent. You wrote it for the model on this computer. \
+             The picture wasn't kept.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, Some(ErrorKey::LocalUnsent), false)),
             "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
              it for the model on this computer.",
         ),
@@ -2906,13 +3414,15 @@ pub(super) mod tests {
         use kumochi_protocol::message::ThreadId;
         use kumochi_shell_core::custody::{Custody, SlotKey};
 
-        let on = |slot, given_back, held: Option<(Why, Option<ErrorKey>)>| compose::Composer {
-            slot: Some((slot, Custody::default().pane())),
-            given_back,
-            held: held.map(|(why, _)| why),
-            held_for: held.and_then(|(_, reason)| reason),
-            ..compose::Composer::default()
-        };
+        let on =
+            |slot, given_back, held: Option<(Why, Option<ErrorKey>, bool)>| compose::Composer {
+                slot: Some((slot, Custody::default().pane())),
+                given_back,
+                held: held.map(|(why, ..)| why),
+                held_for: held.and_then(|(_, reason, _)| reason),
+                held_pictured: held.is_some_and(|(.., pictured)| pictured),
+                ..compose::Composer::default()
+            };
         for (given_back, held, copy) in UNSENT {
             let (send, updates) = async_channel::unbounded();
             PROJECTED.set(Some(updates));
@@ -3104,7 +3614,14 @@ pub(super) mod tests {
                         },
                     };
                     let state = BoxState::fixture("draft", signal(true));
-                    field(element_ref(), &state, || false, (), ((), || false), events)
+                    field(
+                        element_ref(),
+                        &state,
+                        || false,
+                        ((), ()),
+                        ((), Room::fixture()),
+                        events,
+                    )
                 },
             ))
         }
@@ -3183,7 +3700,14 @@ pub(super) mod tests {
                     ASKED.with_borrow_mut(|all| all.push(asked));
                 },
             };
-            field(element_ref(), &state, || false, (), ((), || false), events)
+            field(
+                element_ref(),
+                &state,
+                || false,
+                ((), ()),
+                ((), Room::fixture()),
+                events,
+            )
         }
     }
 
@@ -3263,7 +3787,18 @@ pub(super) mod tests {
                 seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
-            field(element_ref(), &state, || false, (), ((), || SHORT), quiet())
+            let room = Room {
+                shares_footer: computed(|| SHORT),
+                ..Room::fixture()
+            };
+            field(
+                element_ref(),
+                &state,
+                || false,
+                ((), ()),
+                ((), room),
+                quiet(),
+            )
         }
     }
 
@@ -3578,6 +4113,72 @@ pub(super) mod tests {
         remind(&mut core);
         first_edit(&mut core, input, "mine too");
         assert_eq!(says(&mut core), again, "an edit leaves whose they were");
+    }
+
+    #[test]
+    fn a_drawing_notice_never_silences_the_send_again_warning() {
+        use crate::platform::shell::chat::boxed::BoxTold;
+        use kumochi_protocol::message::ThreadId;
+        use kumochi_shell_core::custody::{Custody, EditorId, SlotKey};
+
+        const AGAIN: &str =
+            "You wrote this for the model on this computer. Press Send again to send it to Luna.";
+        let (mut core, _, _) = relinking_mounted();
+        for slot in [SlotKey::Kumo, SlotKey::Task(ThreadId(9)), SlotKey::Kumo] {
+            step(
+                &mut core,
+                Box::new(move |_, composer, _| {
+                    composer.update(|c| {
+                        c.slot = Some((slot, Custody::default().pane()));
+                        c.drawing_notice =
+                            (slot == SlotKey::Kumo).then_some(Text::DrawingNotReturned);
+                    });
+                }),
+            );
+            drop(core.commit());
+        }
+        take_over(&mut core, "mine");
+        let line = a_line();
+        step(
+            &mut core,
+            Box::new(move |editors, _, _| {
+                assert_eq!(
+                    editors.told(BoxTold::Remind {
+                        editor: EditorId(3),
+                        line,
+                        model: "Luna".into(),
+                    }),
+                    None
+                );
+            }),
+        );
+        let items = core.commit().expect("the warning changed").items;
+        let writes: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == AGAIN => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let &[warning] = writes.as_slice() else {
+            panic!("the warning is projected once");
+        };
+        assert_eq!(
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == warning => {
+                    Some(props.accessibility.live_region)
+                }
+                _ => None,
+            }),
+            Some(LiveRegion::Polite)
+        );
+        assert!(
+            !core
+                .commit()
+                .into_iter()
+                .flat_map(|b| b.items)
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == AGAIN))
+        );
     }
 
     /// The line custody shows for a local model's words about to go to a cloud one.

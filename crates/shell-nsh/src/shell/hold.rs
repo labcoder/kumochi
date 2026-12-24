@@ -457,6 +457,9 @@ impl Shell {
                     let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
                     return self.apply_barge(steps, now);
                 }
+                if !cancelled && !self.name_hold_app(gesture) {
+                    return self.end_hold(Text::HoldFailed, now);
+                }
                 let (show, offer, keys) = (
                     self.prefs.show_screen_choice(),
                     self.current_offer(),
@@ -492,6 +495,20 @@ impl Shell {
             }
         };
         self.apply_hold(steps, now);
+    }
+
+    /// Tells the brain the app a released hold's new task is linked to, before the `KeyUp` that
+    /// sends its words. False when there is one and it couldn't go, so the words mustn't either.
+    fn name_hold_app(&self, gesture: GestureId) -> bool {
+        let pending = self.hold.state.pending.as_ref();
+        let Some(hold) = pending.filter(|hold| hold.token().gesture() == gesture) else {
+            return true;
+        };
+        let app = self.chat.hold_app(gesture);
+        app.is_none_or(|app| {
+            let named = ControlToBrain::HoldApp { gesture, app };
+            self.link.send_control(hold.session(), named)
+        })
     }
 
     /// The brain's status for a hold.

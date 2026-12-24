@@ -7,7 +7,7 @@ use super::StoreError;
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22,
+    V22, V23,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -350,6 +350,12 @@ CREATE INDEX events_no_run ON events (thread)
 /// thread. It goes with the row, so deleting the task removes it.
 const V22: &str = "
 ALTER TABLE threads ADD COLUMN app TEXT CHECK (app IS NULL OR kind = 'thread');
+";
+
+/// Whether the person typed or spoke the words of a run's turn. An older turn may hold words Kumochi
+/// composed from a drawing, and nothing says which do, so every older run keeps 0.
+const V23: &str = "
+ALTER TABLE runs ADD COLUMN written INTEGER NOT NULL DEFAULT 0 CHECK (written IN (0, 1));
 ";
 
 /// Brings the schema up to date.

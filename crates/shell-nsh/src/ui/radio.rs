@@ -3,18 +3,21 @@
 
 use nsh_base::{RadioElement, radio, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View, px,
-    text, view,
+    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View,
+    font_scale, px, text, view,
 };
 
 use kumochi_shell_core::button::motion;
 use nsh_core::PointerEvents;
+use nsh_core::geometry::auto;
 
 use super::control::{clear, focus_ring, hovered, pressed};
 use super::setting::large_text;
+use super::text::caption;
 use super::theme::{Size, length};
 
-/// The width a card asks for at larger text, taking the next line where it has less.
+/// The width a card asks for at larger text, taking the next line where it has less. At 100% it is
+/// never narrower than its label.
 const LARGE_TEXT_MIN: f32 = 160.0;
 
 /// A choice drawn as `preview` in a card, its ring and `label` under it. The card is only a
@@ -34,6 +37,7 @@ pub(crate) fn card(
     let [x1, y1, x2, y2] = motion::EASE_OUT;
     chosen(checked.clone(), disabled, pick)
         .flex_1()
+        .min_w(auto())
         .style_when(large_text, |style| {
             style.basis(px(LARGE_TEXT_MIN)).min_w(px(0.0))
         })
@@ -75,8 +79,45 @@ pub(crate) fn card(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
+                .style_when(|| !large_text(), Styled::whitespace_nowrap)
                 .child(ring(checked).flex_shrink_0())
                 .child(label_text(label, ink)),
+        )
+}
+
+/// A choice on a line of its own in a list: its ring, `label`, and `notes` under it, which are its
+/// description for screen readers.
+pub(crate) fn row(
+    label: String,
+    notes: impl IntoIterator<Item = String>,
+    checked: impl Fn() -> bool + Clone + 'static,
+    disabled: impl Fn() -> bool + Clone + 'static,
+    pick: impl Fn() + 'static,
+) -> RadioElement {
+    let ink = ink(disabled.clone());
+    let notes: Vec<_> = notes.into_iter().collect();
+    let said = notes.join(" ");
+    // Level with the label's first line, however tall larger text makes it.
+    let level = || px((length(Size::LeadingBody, 20.0) * font_scale().max(1.0) - 18.0) / 2.0);
+    let row = chosen(checked.clone(), disabled, pick);
+    let row = if said.is_empty() {
+        row
+    } else {
+        row.accessibility_description(said)
+    };
+    row.accessibility_label(Some(label.clone().into()))
+        .flex_row()
+        .gap(px(10.0))
+        .py(px(8.0))
+        .focus_visible(focus_ring)
+        .child(view().flex_shrink_0().pt(level).child(ring(checked)))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(label_text(label, ink))
+                .children(notes.into_iter().map(caption)),
         )
 }
 

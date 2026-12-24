@@ -22,6 +22,8 @@ pub struct CardRect(pub Rect);
 pub struct CardBand {
     min: [f64; 2],
     max: [f64; 2],
+    /// The most a drawing may be scaled here: infinite for its usual size.
+    pub most: f32,
 }
 
 impl From<Rect> for CardBand {
@@ -33,6 +35,7 @@ impl From<Rect> for CardBand {
                 min[0] + f64::from(rect.size.x),
                 min[1] + f64::from(rect.size.y),
             ],
+            most: f32::INFINITY,
         }
     }
 }
@@ -51,6 +54,16 @@ impl CardBand {
             && other.min[1] < self.max[1]
     }
 
+    /// The strip along the bottom edge that is just as high as `card`.
+    #[must_use]
+    pub fn bottom(self, card: Self) -> Self {
+        let top = self.max[1] - (card.max[1] - card.min[1]);
+        Self {
+            min: [self.min[0], top],
+            ..self
+        }
+    }
+
     /// The four free regions, below, above, left, then right.
     pub fn around(self, occupied: Self) -> [Self; 4] {
         let [x, y] = self.min;
@@ -64,19 +77,19 @@ impl CardBand {
         [
             Self {
                 min: [x, occupied_bottom],
-                max: self.max,
+                ..self
             },
             Self {
-                min: self.min,
                 max: [right, top],
+                ..self
             },
             Self {
-                min: self.min,
                 max: [left, bottom],
+                ..self
             },
             Self {
                 min: [occupied_right, y],
-                max: self.max,
+                ..self
             },
         ]
     }
@@ -160,7 +173,7 @@ fn project_card(
     max_scale: f32,
     band: CardBand,
 ) -> (Placed, CardBand, bool) {
-    let max_scale = f64::from(max_scale);
+    let max_scale = f64::from(max_scale.min(band.most));
     let pad = 2.0 * f64::from(CARD_PAD);
     let fit = |available: f64, length: f32| {
         if length <= 0.0 {
@@ -193,6 +206,7 @@ fn project_card(
         CardBand {
             min: [x.min, y.min],
             max: [x.max, y.max],
+            ..band
         },
         x.fits && y.fits,
     )
@@ -203,6 +217,49 @@ impl LayoutState {
     pub fn place_in_band(&self, stage: Rect, band: CardBand) -> Option<Placed> {
         let (placed, _, fits) = self.project_in_band(stage.into(), band);
         fits.then_some(placed)
+    }
+
+    /// `band` limited to the largest scale at which the whole drawing fits it with its pad, if it
+    /// does at any.
+    pub fn fitted(&self, stage: Rect, mut band: CardBand) -> Option<CardBand> {
+        band.most = self.project_in_band(band, band).0.transform.0[0];
+        if self.place_in_band(stage, band).is_none() {
+            band.most = band.most.next_down();
+        }
+        self.place_in_band(stage, band).map(|_| band)
+    }
+
+    /// The smallest size the words drawn ever have once they are in, before the presentation
+    /// scale: infinite for none.
+    pub fn smallest_words(&self) -> f32 {
+        let sizes = self.objects.values().map(|object| {
+            let words = object
+                .item
+                .primitives
+                .iter()
+                .map(|primitive| match primitive {
+                    Prim::Text { style, .. } => style.size,
+                    _ => f32::INFINITY,
+                });
+            let mut size = words.fold(f32::INFINITY, f32::min);
+            let mut next = size.is_finite().then_some(object);
+            while let Some(object) = next {
+                let [a, b, ..] = object.item.transform.0;
+                let motion = object.motion.as_ref().and_then(|all| all.get("scale"));
+                let rest = object.rest.scale;
+                size *= a.hypot(b) * motion.map_or(rest, |scale| scale.min[0].min(rest));
+                let parent = object.item.parent.and_then(|id| self.handles.get(&id));
+                next = parent.and_then(|id| self.objects.get(id));
+            }
+            size
+        });
+        sizes.fold(f32::INFINITY, f32::min)
+    }
+
+    /// The card round what is drawn once [`Self::place_in_band`] puts it in a band.
+    pub fn card_in_band(&self, stage: Rect, band: CardBand) -> Option<CardRect> {
+        let placed = self.place_in_band(stage, band)?;
+        Some(self.drawn_card(placed.card, placed.transform.0[0]))
     }
 
     pub(crate) fn project_in_band(

@@ -18,7 +18,7 @@ use crate::drawing::{DismissChoice, DismissName as Name, DismissOffer};
 use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
 use crate::platform::typing_view::{EndShows, HeaderEnd, header_height, header_side};
-use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_icon, compact_named, growing};
+use crate::ui::button::{Kind, compact, compact_icon, compact_named, growing};
 use crate::ui::control::RING_REACH;
 use crate::ui::focus::keep_focus;
 use crate::ui::kumo::HEADER_ROOM;
@@ -234,10 +234,6 @@ impl Panel {
             .flex_shrink_0()
             .justify_end()
             .px(header_side)
-            .style_when(
-                move || end.shows.get() == EndShows::Words,
-                |s| s.h(px(COMPACT_ICON)),
-            )
             .child(when(
                 move || end.shows.get() == EndShows::Words && available.get(),
                 move || {
@@ -994,6 +990,7 @@ mod tests {
                         kind: PageEventKind::User,
                         text: "What do you see?".into(),
                         cut: false,
+                        written: false,
                     }],
                     next: None,
                 },

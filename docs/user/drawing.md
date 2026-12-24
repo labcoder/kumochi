@@ -54,8 +54,13 @@ colors; the next drawing takes the new look.
 Drawings that were on screen come back after Kumochi reconnects. If you stop a drawing, the
 parts that had already finished appearing stay on screen.
 
-Asking for a change to the same subject continues its drawing. A new subject normally
-replaces this conversation's earlier drawings once the new drawing's first step is saved.
+Local models can make new drawings without changing or replacing drawings from earlier
+answers. For a separate diagram, use different box names or dismiss the old drawing before
+reusing its names.
+
+With a cloud model, asking for a change to the same subject continues its drawing. A new
+subject normally replaces this conversation's earlier drawings once the new drawing's first
+step is saved.
 Normally their last picture stays briefly until the new drawing starts on the same drawing
 layer. This visual hold lasts at most 250 ms while the interface is running and can end sooner
 when space is tight; it does not keep the old drawings available for further changes. If the
@@ -102,8 +107,13 @@ Drawings appear on the main display, over your other windows. They never take fo
 clicks, so the app underneath keeps working. While one is on screen, Esc clears it
 (see [Esc](escape.md)). Kumochi centers each drawing in the free area beside its panel,
 shrinks it to fit, or enlarges it up to twice its canvas size when there is room. A drawing
-uses its declared canvas, or its content bounds when no canvas size was given. Moving the
-dock, opening or closing a typing, Threads or Settings panel, or changing the display
+uses its declared canvas, or its content bounds when no canvas size was given. When a new drawing
+is added next to one that stays, it takes free room beside it, or beside what that one shows
+when its canvas leaves none. With too little room for both, as with the chat open on a 2560 × 1440
+display, the new one is drawn smaller, down to 60% of its usual size. If it would have to be
+smaller still, or its words too small to read, it's centered at its usual size and can overlap.
+Opening the chat over two drawings makes the newer one smaller the same way, and closing it leaves
+both as they are. Moving the dock, opening a typing, Threads or Settings panel, or changing the display
 re-places the drawing immediately, without redrawing its steps. When there is room, the free
 area stays clear of the open panel and reserves room for the smaller status peek even when
 it is hidden. On a display too small for both, an open panel can cover a drawing and its

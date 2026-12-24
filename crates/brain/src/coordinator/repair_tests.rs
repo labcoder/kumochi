@@ -74,6 +74,7 @@ fn repair_turn_speaks_and_shows_the_reply_and_stores_the_repair_as_a_note() {
     let mut core = probing(&[T]);
     core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         OutputGeneration(1),
         ReportMode::Legacy,
@@ -183,6 +184,7 @@ fn no_retry_releases_answers_with_their_paragraphs_and_speech() {
     let mut core = after_error(probing(&[T]));
     core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         OutputGeneration(1),
         ReportMode::Legacy,
@@ -230,6 +232,7 @@ fn a_leading_close_in_a_held_reply_finishes_the_earlier_speech_tail() {
     let mut core = probing(&[T]);
     core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         OutputGeneration(1),
         ReportMode::Legacy,
@@ -613,6 +616,7 @@ fn after_an_error_interruption_drops_held_text_but_failures_keep_it_without_spee
         let mut core = after_error(core);
         core.current.live_mut().expect("run").reply = Some(Reply::new(
             R,
+            kumochi_protocol::message::SpokenLanguage::English,
             24_000,
             OutputGeneration(1),
             ReportMode::Legacy,
@@ -714,6 +718,7 @@ fn mapped_response(wire: &str) -> (Vec<TurnEvent>, TurnEvent) {
 fn speaking(mut core: Coordinator) -> Coordinator {
     core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         OutputGeneration(1),
         ReportMode::Legacy,

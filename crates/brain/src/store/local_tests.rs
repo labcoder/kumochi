@@ -690,6 +690,8 @@ fn a_turn_sent_on_is_the_clouds_only_once_it_reached_the_model_it_names() {
             }
             if let Some(end) = end {
                 store.end_run(task, run, &[], end).expect("ended");
+                drop(store);
+                store = opened(&scratch);
             }
             let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
             let reads = |reader| {
@@ -722,6 +724,34 @@ fn a_turn_sent_on_is_the_clouds_only_once_it_reached_the_model_it_names() {
                 "{end:?}: {set:?}"
             );
         }
+    }
+}
+
+/// Words found to have reached their model only after their run ended change a page nothing else
+/// refreshes, so the store names its thread. Mutation: name it for a run still going.
+#[test]
+fn words_that_reached_their_model_after_the_end_name_the_page_to_refresh() {
+    use super::RunEnd;
+    use kumochi_protocol::message::{ConnectionKind, ScreenRecipient};
+
+    let to = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("luna").expect("slug"),
+    };
+    for ended in [false, true] {
+        let scratch = Scratch::new(&format!("local-reached-late-{ended}"));
+        let mut store = opened(&scratch);
+        let main = store.main_thread().expect("main");
+        let run = RunId(1);
+        store
+            .begin_routed_turn((main, None), run, "hi", None, None, Claim::SentOn(&to))
+            .expect("stored");
+        if ended {
+            store.end_run(main, run, &[], RunEnd::Done).expect("ended");
+        }
+        let page = store.reached_cloud(run, &to).expect("marked");
+        assert_eq!(page, ended.then_some(main));
+        assert_eq!(store.reached_cloud(run, &to).expect("read"), None, "once");
     }
 }
 
@@ -795,6 +825,7 @@ fn moved(why: kumochi_protocol::message::FallbackReason) -> super::FellBack {
         why,
         from: kumochi_protocol::message::ConnectionKind::ChatGpt,
         model: kumochi_protocol::message::ModelName::new("Local model").expect("name"),
+        without_screen: false,
     }
 }
 
@@ -844,6 +875,7 @@ fn a_turn_that_fell_back_is_read_by_the_server_it_went_to_and_no_other_model() {
                 why: FallbackReason::PlanUsedUp,
                 from: ConnectionKind::ChatGpt,
                 model: moved(FallbackReason::PlanUsedUp).model,
+                without_screen: false,
             },
             PageEventKind::AssistantText,
         ]
@@ -888,6 +920,7 @@ fn a_fell_back_line_reads_back_up_to_its_limit() {
         why: FallbackReason::PlanUnavailable,
         from: ConnectionKind::AnthropicKey,
         model: model.clone(),
+        without_screen: false,
     };
     store.begin_turn(main, None, RunId(1), "ask").expect("turn");
     let server = (ConnectionTag(7), "127.0.0.1:1", &*MODEL);
@@ -900,6 +933,7 @@ fn a_fell_back_line_reads_back_up_to_its_limit() {
         why: FallbackReason::PlanUnavailable,
         from: ConnectionKind::AnthropicKey,
         model,
+        without_screen: false,
     };
     let (rows, _) = store.pages().events_page(main, None, 1).expect("page");
     assert_eq!(rows[0].kind, line);

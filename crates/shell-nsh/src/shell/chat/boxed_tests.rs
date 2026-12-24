@@ -1,13 +1,14 @@
 //! The message box through input custody, driven at the pump: a box mounts as an editor, its
 //! press sends a claimed turn, and the words come home by custody's rules alone.
 
-use kumochi_protocol::message::{ErrorKey, UserError};
+use kumochi_protocol::message::{AppName, ErrorKey, UserError};
 use kumochi_shell_core::custody::{
     Answer, EditorId, Entered, Facts, Kind, Offer, Pane, Pressed, Reader, Source, Why, Write,
 };
 
 use super::stop::typed_state;
 use super::*;
+use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 
@@ -2018,6 +2019,7 @@ fn a_repeat_whose_wait_lost_its_pair_does_not_swallow_the_next_repeat() {
                 kind: PageEventKind::FailedUser,
                 text: "my words".into(),
                 cut: false,
+                written: false,
             }],
         },
     };
@@ -2239,24 +2241,46 @@ fn a_box_says_its_words_came_back_unsent_until_they_are_edited_or_sent() {
 }
 
 /// A lost hold's words that wait behind Restore are the item's to tell of, not the draft's, and a
-/// lost picture is told of with words that reached the box. Mutations: say the words are in a box
-/// that kept its own; drop the picture's loss.
+/// lost picture is told of with words that reached the box, alone once the person restored them.
+/// Mutations: say the words are in a box that kept its own; drop the picture's loss; say again after a
+/// Restore where the words are.
 #[test]
 fn given_back_words_behind_restore_or_with_a_lost_picture_say_so() {
-    let mut chat = chat_open();
-    let (field, _) = chat.mount(1);
-    hold_tests::thinking_in_chat(&mut chat.shell);
-    held_words(&mut chat, MARK);
-    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
-    let told = chat.box_told();
-    let [BoxTold::Fill(write)] = told.as_slice() else {
-        panic!("the words come home as one fill: {told:?}");
-    };
-    let answer = Answer::Declined(Source { edits: 1, ..field });
-    let id = write.id;
-    assert!(chat.boxed(BoxInput::Answered { id, answer }).is_empty());
-    let says = chat.shell.box_says_for_tests();
-    assert_eq!(says, (None, Some(Why::NotSent)));
+    for pictured in [true, false] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        hold_tests::thinking_in_chat(&mut chat.shell);
+        held_words(&mut chat, MARK);
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        let [BoxTold::Fill(write)] = told.as_slice() else {
+            panic!("the words come home as one fill: {told:?}");
+        };
+        let source = Source { edits: 1, ..field };
+        let answer = Answer::Declined(source);
+        let id = write.id;
+        assert!(chat.boxed(BoxInput::Answered { id, answer }).is_empty());
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (None, Some(Why::NotSent)));
+
+        if pictured {
+            (chat.shell.chat).custody(|custody| custody.picture_lost(SlotKey::Kumo));
+        }
+        let field = "typed".into();
+        let told = chat.boxed(BoxInput::Restore { source, field });
+        let [BoxTold::Write(write)] = told.as_slice() else {
+            panic!("the item goes into the field: {told:?}");
+        };
+        let answer = Answer::Applied(Source {
+            editor: write.editor,
+            basis: write.generation,
+            edits: 0,
+        });
+        let id = write.id;
+        assert!(chat.boxed(BoxInput::Answered { id, answer }).is_empty());
+        let line = pictured.then(|| Text::PictureNotKept.into());
+        assert_eq!(chat.shell.box_says_for_tests(), (line, None), "restored");
+    }
 
     let mut chat = chat_open();
     let says = Text::HoldLostRestoredPictured;
@@ -2265,6 +2289,44 @@ fn given_back_words_behind_restore_or_with_a_lost_picture_say_so() {
     chat.shell.chat.hold_home(Target::Kumo, words, &to, says);
     drop(chat.step());
     assert_eq!(chat.shell.box_says_for_tests(), (Some(says.into()), None));
+}
+
+/// A lost picture stays told of beside its own words: after a later loss in another conversation, and
+/// behind Restore, and once the brain turned them down, with a reason or without. Mutations: remember
+/// the newest loss alone; leave the picture out of the item's line, a reason's or the plain one.
+#[test]
+fn a_lost_picture_is_told_of_after_a_later_loss_and_behind_restore() {
+    let to = Reader::Unknown { local: false };
+    let (plain, pictured) = (Text::HoldLostRestored, Text::HoldLostRestoredPictured);
+    let mut chat = chat_open();
+    let home = |chat: &mut Opened, target, says| {
+        chat.shell.chat.hold_home(target, MARK.into(), &to, says);
+        chat.step().0
+    };
+    let _ = home(&mut chat, Target::Kumo, pictured);
+    let _ = home(&mut chat, Target::Task(ThreadId(9)), plain);
+    let says = chat.shell.box_says_for_tests();
+    assert_eq!(says, (Some(pictured.into()), None));
+
+    let reason = ErrorKey::ModelUnavailable;
+    for (reason, line) in [
+        (Some(reason), Said::ErrorPictured(reason)),
+        (None, Text::TurnNotSentPictured.into()),
+    ] {
+        chat.shell.chat.custody(|custody| {
+            custody.turned_down(SlotKey::Kumo, reason);
+            custody.picture_lost(SlotKey::Kumo);
+        });
+        let _ = home(&mut chat, Target::Task(ThreadId(9)), plain);
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (Some(line), None), "turned down for {reason:?}");
+    }
+
+    for (says, pictured) in [(plain, false), (pictured, true)] {
+        let shown = home(&mut chat, Target::Kumo, says).expect("the item's line changed");
+        let held = (shown.held, shown.held_pictured);
+        assert_eq!(held, (Some(Why::NotSent), pictured), "behind Restore");
+    }
 }
 
 /// A dead pair wakes the pump with a `Tick` before the link says it is lost, and the brain's last
@@ -2729,5 +2791,736 @@ fn a_reconnect_does_not_show_the_lost_notice_again() {
         assert_eq!(shown.map(|(_, text)| text), Some(Text::HoldLostRestored));
         let _ = chat.shell.apply(next);
         assert_eq!(chat.shell.hold.failed(Instant::now()), shown);
+    }
+}
+
+impl Opened {
+    /// Links the New draft to the app `name`.
+    pub(super) fn link(&mut self, name: &str) {
+        let app = AppName::new(name).expect("a name");
+        self.shell.chat.link_new(app);
+        drop(self.step());
+    }
+
+    /// The app the box shows.
+    fn linked(&mut self) -> Option<String> {
+        drop(self.step());
+        let shown = self.shell.composer_for_tests().expect("the box shows");
+        shown.app.map(String::from)
+    }
+
+    /// The names and typed words sent since, each with its turn.
+    fn linked_turns(&self) -> Vec<(u32, String)> {
+        std::iter::from_fn(|| self.sent.try_recv().ok())
+            .filter_map(|frame| match frame {
+                DataToBrain::TaskApp { turn, app } => {
+                    Some((turn, format!("from {}", app.as_str())))
+                }
+                DataToBrain::TextSubmit { turn, text, .. } => Some((turn, text.as_str().into())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// New's box, linked to Notes, and its empty field.
+    fn new_from_notes(&mut self) -> Source {
+        assert!(self.shell.chat.runs_mut().select_thread(None));
+        let (field, _) = self.mount(1);
+        self.link("Notes");
+        assert_eq!(self.linked().as_deref(), Some("Notes"));
+        field
+    }
+}
+
+fn turns<const N: usize>(turns: [(u32, &str); N]) -> Vec<(u32, String)> {
+    turns.map(|(turn, said)| (turn, said.to_owned())).into()
+}
+
+/// The link goes with the first message, and its box shows none from then on, nor does the task or
+/// the next new one. Mutations: keep showing it once sent; leave it on New.
+#[test]
+fn a_link_goes_with_its_drafts_first_message_only() {
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    let cleared = chat.sent(field, "first");
+    assert_eq!(
+        chat.linked_turns(),
+        turns([(1, "from Notes"), (1, "first")])
+    );
+    assert_eq!(chat.linked(), None);
+    named(&mut chat, 5, 7, 1, None);
+    assert_eq!(chat.linked(), None);
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(7),
+        phase: Phase::Done,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    let _ = chat.boxed(BoxInput::Leave {
+        source: cleared,
+        words: "".into(),
+    });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(2);
+    assert_eq!(chat.linked(), None);
+    let _ = chat.sent(field, "another");
+    assert_eq!(chat.linked_turns(), turns([(2, "another")]));
+}
+
+/// Mutation: keep the first link when a second app comes.
+#[test]
+fn a_second_app_replaces_the_first() {
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    chat.link("Mail");
+    assert_eq!(chat.linked().as_deref(), Some("Mail"));
+    let _ = chat.sent(field, "first");
+    assert_eq!(chat.linked_turns(), turns([(1, "from Mail"), (1, "first")]));
+}
+
+/// Mutations: ignore the button; take the words with the link.
+#[test]
+fn a_removed_link_leaves_the_words_and_goes_nowhere() {
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    let (slot, _) = chat.shell.box_slot_for_tests().expect("a box");
+    chat.ask(Input::Unlink(SlotKey::Kumo));
+    assert_eq!(chat.linked().as_deref(), Some("Notes"), "another box's");
+    chat.ask(Input::Unlink(slot));
+    assert_eq!(chat.linked(), None);
+    let _ = chat.sent(field, "first");
+    assert_eq!(chat.linked_turns(), turns([(1, "first")]));
+}
+
+/// Words that come home, whether refused or rolled back after their task was named, bring their link
+/// back, and it goes with them again. Mutations: forget it as it goes; leave it with the task.
+#[test]
+fn a_link_comes_back_with_its_words() {
+    for rolls_back in [false, true] {
+        let mut chat = chat_open();
+        let field = chat.new_from_notes();
+        let _ = chat.sent(field, "first");
+        if rolls_back {
+            named(&mut chat, 5, 7, 1, None);
+            assert_eq!(chat.linked(), None);
+            named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+        } else {
+            let _ = chat.shell.apply(LinkEvent::TurnRefused {
+                generation: 1,
+                turn: 1,
+                thread: None,
+                reason: None,
+            });
+        }
+        let (composer, told) = chat.step();
+        assert_eq!(
+            composer.and_then(|c| c.app).as_ref().map(AppName::as_str),
+            Some("Notes"),
+            "{rolls_back}"
+        );
+        let [Told::Box(BoxTold::Write(write))] = told.as_slice() else {
+            panic!("the words come home: {told:?}");
+        };
+        let at = chat.apply(write);
+        drop(chat.linked_turns());
+        let _ = chat.sent(at, "first");
+        assert_eq!(
+            chat.linked_turns(),
+            turns([(2, "from Notes"), (2, "first")])
+        );
+    }
+}
+
+/// A linked message that an unanswered erase may have taken never comes home, so its link doesn't
+/// either, also when the same box's next words do. Mutation: only mark a link sent, again and again.
+#[test]
+fn a_link_whose_words_stay_gone_never_joins_later_words() {
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    let field = chat.sent(field, "first");
+    let asked =
+        (chat.shell.chat.runs_mut()).confirm_erase(Models::Keep, &KeyPaste::default(), |_| true);
+    assert_eq!(asked, Ok(()));
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    drop(chat.box_told());
+    let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+    let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    assert_eq!(chat.linked(), None);
+    drop(chat.linked_turns());
+    let _ = chat.sent(field, "second");
+    let [(turn, words)] = &chat.linked_turns()[..] else {
+        panic!("the words alone");
+    };
+    assert_eq!(words, "second");
+    let _ = chat.shell.apply(LinkEvent::TurnRefused {
+        generation: 2,
+        turn: *turn,
+        thread: None,
+        reason: None,
+    });
+    assert_eq!(written(&chat.box_told()), ["second"]);
+    assert_eq!(chat.linked(), None);
+}
+
+/// The apps told for holds, and the releases that sent their words, in order.
+fn told_of_holds(chat: &Opened) -> Vec<String> {
+    controls_of(&chat.controls)
+        .into_iter()
+        .filter_map(|told| match told {
+            ControlToBrain::HoldApp { gesture, app } => {
+                Some(format!("{} from {}", gesture.0, app.as_str()))
+            }
+            ControlToBrain::KeyUp { gesture, .. } => Some(format!("{} up", gesture.0)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The brain named hold 1's run as task 7's.
+fn hold_named(chat: &mut Opened) {
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(7),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Hold {
+            gesture: GestureId(1),
+        }),
+    });
+}
+
+/// A held new task's app is told before the release that sends its words, and the box shows no link
+/// from then on, nor does the next new one. Mutations: tell it after the release, or not at all; keep
+/// showing it once released.
+#[test]
+fn a_link_goes_with_its_drafts_hold() {
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    hold_tests::sent(&mut chat.shell);
+    assert_eq!(told_of_holds(&chat), ["1 from Notes", "1 up"]);
+    assert_eq!(chat.linked(), None);
+    hold_named(&mut chat);
+    held_words(&mut chat, MARK);
+    held_stored(&mut chat);
+    assert_eq!(chat.linked(), None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave {
+        source: field,
+        words,
+    });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(2);
+    assert_eq!(chat.linked(), None);
+    let _ = chat.sent(field, "another");
+    assert_eq!(chat.linked_turns(), turns([(1, "another")]));
+}
+
+/// A released hold stopped before its run is named gives the link back to the box, until the brain
+/// names a task for it after all: the link went there. Mutation: leave it on the draft.
+#[test]
+fn a_stopped_holds_link_goes_if_its_task_is_named_late() {
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    hold_tests::sent(&mut chat.shell);
+    let panel = kumochi_shell_core::escape::Panel::Open;
+    let _ = chat.shell.escape(panel, Instant::now());
+    assert_eq!(chat.linked().as_deref(), Some("Notes"));
+    hold_named(&mut chat);
+    held_words(&mut chat, MARK);
+    held_stored(&mut chat);
+    assert_eq!(chat.linked(), None);
+    let _ = chat.sent(field, "another");
+    assert_eq!(chat.linked_turns(), turns([(1, "another")]));
+}
+
+/// What the box shows as the keys come up is what goes: a link removed or replaced while the hold
+/// listens, and none for a cancelled hold or an open task's. Mutations: read the link as the hold
+/// begins; tell it for a cancelled hold.
+#[test]
+fn a_hold_takes_the_link_its_box_shows_as_the_keys_come_up() {
+    let gesture = GestureId(1);
+    for (case, told, shown) in [
+        ("removed", &["1 up"][..], None),
+        ("replaced", &["1 from Mail", "1 up"], None),
+        ("cancelled", &[], Some("Notes")),
+        ("a task", &["1 up"], None),
+    ] {
+        let mut chat = chat_open();
+        let field = chat.new_from_notes();
+        let now = Instant::now();
+        if case == "a task" {
+            let words = "".into();
+            let _ = chat.boxed(BoxInput::Leave {
+                source: field,
+                words,
+            });
+            assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+            let _ = chat.mount(2);
+        }
+        let join = hold_tests::listening(&mut chat.shell, gesture, now);
+        assert_eq!(told_of_holds(&chat), [""; 0], "{case}: nothing yet");
+        match case {
+            "removed" => {
+                let (slot, _) = chat.shell.box_slot_for_tests().expect("a box");
+                chat.ask(Input::Unlink(slot));
+            }
+            "replaced" => chat.link("Mail"),
+            _ => {}
+        }
+        if case == "cancelled" {
+            hold_tests::cancel(&mut chat.shell, join, now);
+        } else {
+            hold_tests::let_go(&mut chat.shell, join, now);
+        }
+        assert_eq!(told_of_holds(&chat), told, "{case}");
+        assert_eq!(chat.linked().as_deref(), shown, "{case}");
+    }
+}
+
+/// A name the brain's queue won't take fails its hold as the keys come up: the words' release never
+/// goes, also once there is room again, and the draft keeps its link. The hold's cancel doesn't fit
+/// either, which ends the pair as it does for any hold. Mutation: go on without the name.
+#[test]
+fn a_hold_whose_link_cant_be_told_fails_and_sends_nothing() {
+    let now = Instant::now();
+    let mut chat = chat_open();
+    let _ = chat.new_from_notes();
+    let join = hold_tests::listening(&mut chat.shell, GestureId(1), now);
+    chat.controls = chat.shell.link.record_controls_bounded();
+    let pair = chat.shell.session.clone().expect("pair 1 is up");
+    while chat.shell.link.send_control(&pair, ControlToBrain::Pong) {}
+    hold_tests::keys_up(&mut chat.shell, now);
+    assert_eq!(told_of_holds(&chat), [""; 0]);
+    hold_tests::collected(&mut chat.shell, join, now);
+    assert_eq!(told_of_holds(&chat), [""; 0], "nor with room again");
+    assert_eq!(hold_says(&chat), Some(Text::HoldFailed));
+    assert!(!pair.open());
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    assert_eq!(chat.linked().as_deref(), Some("Notes"));
+}
+
+/// A released hold that starts no task leaves its link on the draft, whether it heard nothing, was
+/// refused, lost its brain or was rolled back after its task was named, and the next words take it.
+/// Mutations: forget it at the release; leave it with a named task whose words came home.
+#[test]
+fn a_link_comes_back_from_a_hold_that_starts_no_task() {
+    use kumochi_protocol::message::{HoldFailure, HoldStatus};
+    for end in ["empty", "refused", "lost", "rolled back"] {
+        let mut chat = chat_open();
+        let field = chat.new_from_notes();
+        hold_tests::sent(&mut chat.shell);
+        assert_eq!(chat.linked(), None, "{end}");
+        let status = |status| LinkEvent::VoiceHold {
+            generation: 1,
+            gesture: GestureId(1),
+            status,
+        };
+        if end != "empty" {
+            held_words(&mut chat, MARK);
+        }
+        match end {
+            "empty" => drop(chat.shell.apply(status(HoldStatus::Empty))),
+            "refused" => {
+                let failed = HoldStatus::Failed(HoldFailure::Busy);
+                drop(chat.shell.apply(status(failed)));
+            }
+            "lost" => drop(chat.shell.apply(LinkEvent::State(LinkState::Reconnecting))),
+            _ => {
+                hold_named(&mut chat);
+                assert_eq!(chat.linked(), None);
+                unkept(&mut chat, ThreadId(7), None);
+            }
+        }
+        let (composer, told) = chat.step();
+        let app = composer.and_then(|c| c.app);
+        assert_eq!(app.as_ref().map(AppName::as_str), Some("Notes"), "{end}");
+        if matches!(end, "empty" | "refused") {
+            let at = told.iter().find_map(|Told::Box(told)| match told {
+                BoxTold::Fill(write) => Some(chat.apply(write)),
+                _ => None,
+            });
+            drop(chat.linked_turns());
+            let _ = chat.sent(at.unwrap_or(field), MARK);
+            assert_eq!(
+                chat.linked_turns(),
+                turns([(1, "from Notes"), (1, MARK)]),
+                "{end}"
+            );
+        }
+    }
+}
+
+/// Typed turn `turn`'s run is over, so nothing asks before the next new task.
+fn answered(chat: &mut Opened, run: u64, thread: u64, turn: u32) {
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(thread),
+        phase: Phase::Done,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn }),
+    });
+}
+
+/// An app linked on New once its words have gone, but before their task is named, is for the next new
+/// task: the named one shows no link, and New's next box has it. Mutation: leave it with the draft
+/// that became the task.
+#[test]
+fn a_link_set_before_the_last_words_task_is_named_waits_for_the_next_new_task() {
+    for held in [false, true] {
+        let mut chat = chat_open();
+        let mut source = chat.new_from_notes();
+        if held {
+            hold_tests::sent(&mut chat.shell);
+        } else {
+            source = chat.sent(source, "first");
+        }
+        chat.link("Mail");
+        assert_eq!(chat.linked().as_deref(), Some("Mail"), "{held}");
+        if held {
+            hold_named(&mut chat);
+            held_words(&mut chat, MARK);
+            held_stored(&mut chat);
+        } else {
+            named(&mut chat, 5, 7, 1, None);
+            answered(&mut chat, 5, 7, 1);
+        }
+        assert_eq!(chat.linked(), None, "{held}: the task's box");
+        let words = "".into();
+        let _ = chat.boxed(BoxInput::Leave { source, words });
+        assert!(chat.shell.chat.runs_mut().select_thread(None));
+        let (field, _) = chat.mount(2);
+        assert_eq!(chat.linked().as_deref(), Some("Mail"), "{held}: New's box");
+        drop(chat.linked_turns());
+        let _ = chat.sent(field, "next");
+        let went = chat.linked_turns();
+        let said: Vec<_> = went.iter().map(|(_, said)| said.as_str()).collect();
+        assert_eq!(said, ["from Mail", "next"], "{held}");
+    }
+}
+
+/// Such a link never joins words that came back to New: it has the next box to itself, and they show
+/// after it. Mutation: put it on the draft that waits.
+#[test]
+fn a_link_that_waits_for_the_next_new_task_never_joins_words_that_came_back() {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(1);
+    let source = chat.sent(field, "came back");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(2);
+    chat.link("Notes");
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    let source = chat.sent(field, "second");
+    chat.link("Mail");
+    named(&mut chat, 6, 8, 2, None);
+    answered(&mut chat, 6, 8, 2);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, words) = chat.mount(3);
+    assert_eq!((chat.linked().as_deref(), &*words), (Some("Mail"), ""));
+    let source = chat.sent(field, "third");
+    named(&mut chat, 9, 10, 3, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    assert_eq!(chat.mount(4).1, "came back");
+    assert_eq!(chat.linked(), None);
+}
+
+/// "came back" waits behind New's draft, whose link was removed and whose box, at the source, left.
+fn behind_a_removed_link() -> (Opened, Source) {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(1);
+    let source = chat.sent(field, "came back");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (source, _) = chat.mount(2);
+    chat.link("Notes");
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    let (slot, _) = chat.shell.box_slot_for_tests().expect("a box");
+    chat.ask(Input::Unlink(slot));
+    drop(chat.step());
+    let open = chat.shell.box_slot_for_tests().map(|(slot, _)| slot);
+    assert_eq!(open, Some(slot), "its field is still there");
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    (chat, source)
+}
+
+impl Opened {
+    fn on_tasks(&mut self, input: TasksInput) {
+        let event = NativeEvent::Tasks(self.visit.clone(), input);
+        let _ = self.shell.native(event, Instant::now());
+        drop(self.step());
+    }
+
+    /// Panel opening 1 closes, and its box stays mounted.
+    fn close_panel(&mut self) {
+        let now = Instant::now();
+        self.on_tasks(TasksInput::Leave);
+        let left = NativeEvent::Chat(self.visit.clone(), chat::Input::Leave);
+        let _ = self.shell.native(left, now);
+        // The first Esc can go to something the panel shows.
+        for _ in 0..2 {
+            let closed = NativeEvent::Typing(TypingEvent::Escape(1));
+            let _ = self.shell.native(closed, now);
+        }
+        drop(self.step());
+        assert!(self.shell.panel().is_none());
+        assert!(self.shell.composer_for_tests().is_none(), "no box shows");
+    }
+
+    /// The panel opens again, on the Tasks tab as it was left.
+    fn reopen_panel(&mut self) {
+        let effect = KeyEffect::OpenInput;
+        let keys = NativeEvent::Keys { stamp: 1, effect };
+        let _ = self.shell.native(keys, Instant::now());
+        for shown in [TypingEvent::Shown(2), TypingEvent::Activated(2)] {
+            let _ = (self.shell).native(NativeEvent::Typing(shown), Instant::now());
+        }
+        self.visit = Visit::new(Host::Panel(2));
+        self.on_tasks(TasksInput::Enter(String::new()));
+        let entered = NativeEvent::Chat(self.visit.clone(), chat::Input::Enter);
+        let _ = self.shell.native(entered, Instant::now());
+        drop(self.step());
+    }
+}
+
+/// With the panel closed nobody sees New's draft, so a hold is for Kumo's chat: it tells no app, and
+/// the link is still on New when the panel opens again. Mutation: keep New the target of a closed
+/// panel.
+#[test]
+fn a_hold_with_the_panel_closed_leaves_news_link_alone() {
+    let mut chat = chat_open();
+    chat.on_tasks(TasksInput::Enter(String::new()));
+    chat.on_tasks(TasksInput::Open(Open::New));
+    let _ = chat.mount(1);
+    chat.link("Notes");
+    assert_eq!(chat.linked().as_deref(), Some("Notes"));
+    chat.close_panel();
+    drop(controls_of(&chat.controls));
+    hold_tests::sent(&mut chat.shell);
+    let told: Vec<_> = (controls_of(&chat.controls).into_iter())
+        .filter_map(|told| match told {
+            ControlToBrain::VoiceHoldRecognized { thread, .. } => Some(format!("{thread:?}")),
+            ControlToBrain::HoldApp { app, .. } => Some(app.as_str().to_owned()),
+            ControlToBrain::KeyUp { .. } => Some("up".to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, ["Some(ThreadId(1))", "up"]);
+    chat.reopen_panel();
+    assert_eq!(chat.linked().as_deref(), Some("Notes"));
+}
+
+/// A closed panel's box stays mounted. New opened in it again is another pane, which that box leaves
+/// its draft to enter, so the words that waited show. Mutation: keep the draft of a box that left.
+#[test]
+fn words_that_waited_show_when_new_opens_after_the_panel_closed() {
+    let mut chat = chat_open();
+    chat.on_tasks(TasksInput::Enter(String::new()));
+    chat.on_tasks(TasksInput::Open(Open::New));
+    let (field, _) = chat.mount(1);
+    let source = chat.sent(field, "came back");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    chat.on_tasks(TasksInput::Open(Open::New));
+    let (source, _) = chat.mount(2);
+    chat.link("Notes");
+    let (slot, pane) = chat.projected().expect("New's box");
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    chat.ask(Input::Unlink(slot));
+    chat.close_panel();
+    chat.reopen_panel();
+    chat.on_tasks(TasksInput::Open(Open::New));
+    let (still, again) = chat.projected().expect("New's box");
+    assert_eq!(still, slot);
+    assert_ne!(again, pane, "so its box leaves and enters again");
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert_eq!(chat.mount(3).1, "came back");
+}
+
+/// Of two drafts that wait with words, the one that came back first shows first. Mutation: the last.
+#[test]
+fn the_oldest_words_that_waited_show_first() {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(1);
+    let source = chat.sent(field, "older");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(2);
+    chat.link("Notes");
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    let source = chat.sent(field, "newer");
+    chat.link("Mail");
+    named(&mut chat, 6, 8, 2, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (source, _) = chat.mount(3);
+    named(&mut chat, 6, 8, 2, Some(ErrorKey::LocalOff));
+    let (slot, _) = chat.projected().expect("New's box");
+    chat.ask(Input::Unlink(slot));
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert_eq!(chat.mount(4).1, "older");
+}
+
+/// With nothing left in any New draft, New stays on the one it shows. Mutation: go to any that waits.
+#[test]
+fn an_empty_new_draft_never_gives_way_to_another() {
+    let (mut chat, _) = behind_a_removed_link();
+    let (field, _) = chat.mount(3);
+    let shown = chat.projected().map(|(slot, _)| slot);
+    let source = Source { edits: 1, ..field };
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    for _ in 0..2 {
+        assert_eq!(chat.projected().map(|(slot, _)| slot), shown);
+    }
+}
+
+/// Words that came back behind New's linked draft show once its link is off and its box has left; an
+/// open box keeps its draft. Mutations: leave them waiting; change the draft under the open box; forget
+/// the empty draft, and a key that comes late for it.
+#[test]
+fn words_that_waited_behind_a_link_show_once_it_is_removed() {
+    let (mut chat, source) = behind_a_removed_link();
+    let (field, words) = chat.mount(3);
+    assert_eq!(words, "came back");
+    // The box before took one more key as it left: the draft it was for waits in turn.
+    let source = Source { edits: 1, ..source };
+    let words = "x".into();
+    let _ = chat.boxed(BoxInput::Late { source, words });
+    let source = chat.sent(field, "came back");
+    named(&mut chat, 6, 8, 2, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    assert_eq!(chat.mount(4).1, "x");
+}
+
+/// Words that waited bring their own link when New's draft before them becomes a task. Mutation: take
+/// any draft's link for the one set on New.
+#[test]
+fn words_that_waited_keep_their_own_link() {
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    let source = chat.sent(field, "first");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(2);
+    let source = Source { edits: 1, ..field };
+    let words = "second".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    let (field, words) = chat.mount(3);
+    assert_eq!((chat.linked(), &*words), (None, "second"));
+    let source = chat.sent(field, "second");
+    named(&mut chat, 6, 8, 2, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (_, words) = chat.mount(4);
+    assert_eq!(
+        (chat.linked().as_deref(), &*words),
+        (Some("Notes"), "first")
+    );
+}
+
+/// A New draft with only a link isn't empty, so one that rolls back waits behind it. An erase takes
+/// the link. Mutations: ask custody alone whether the draft is empty; keep it through an erase.
+#[test]
+fn a_draft_with_only_a_link_keeps_its_place_until_an_erase() {
+    use kumochi_protocol::message::EraseState;
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(1);
+    let source = chat.sent(field, "first");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (source, _) = chat.mount(2);
+    chat.link("Notes");
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    assert_eq!(chat.linked().as_deref(), Some("Notes"));
+    let (slot, _) = chat.shell.box_slot_for_tests().expect("a box");
+    assert!(chat.shell.links_for_tests(slot));
+
+    let asked =
+        (chat.shell.chat.runs_mut()).confirm_erase(Models::Keep, &KeyPaste::default(), |_| true);
+    assert_eq!(asked, Ok(()));
+    let _ = chat.shell.apply(LinkEvent::ProfileErase {
+        generation: 1,
+        request: Some(1),
+        state: EraseState::Restarting,
+        maintenance: false,
+    });
+    assert!(!chat.shell.links_for_tests(slot));
+}
+
+/// A press that waits for speech was made before the box showed the link, so a new link takes it
+/// back; removing one lets it go on, unlinked. Mutations: let the press go with a link nobody saw;
+/// take it back for a removed one.
+#[test]
+fn a_new_link_takes_a_waiting_send_back_and_a_removed_one_does_not() {
+    for removes in [false, true] {
+        let t0 = Instant::now();
+        let mut chat = speaking_box(t0);
+        assert!(chat.shell.chat.runs_mut().select_thread(None));
+        let (field, _) = chat.mount(1);
+        if removes {
+            chat.link("Notes");
+        }
+        let press = BoxInput::Press {
+            seen: Seen::default(),
+            source: Source { edits: 1, ..field },
+            words: "first".into(),
+        };
+        chat.ask_at(Input::Box(press), t0);
+        assert!(chat.box_told().is_empty(), "it waits for speech");
+        if removes {
+            let (slot, _) = chat.shell.box_slot_for_tests().expect("a box");
+            chat.ask(Input::Unlink(slot));
+        } else {
+            chat.link("Notes");
+        }
+        pair_reads(&chat, TurnBlock::Open, None);
+        tick(&mut chat.shell, t0 + RECHECK);
+        drop(chat.box_told());
+        let went = if removes {
+            turns([(1, "first")])
+        } else {
+            Vec::new()
+        };
+        assert_eq!(chat.linked_turns(), went);
     }
 }

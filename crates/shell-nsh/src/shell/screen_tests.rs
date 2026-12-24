@@ -476,6 +476,7 @@ fn ready_on(generation: u64) -> [LinkEvent; 3] {
     let voice = VoiceView {
         speech_input: PartState::Ready,
         spoken_replies: PartState::Ready,
+        multilingual: None,
     };
     let [settings, models] = defaulted(generation, &luna());
     [
@@ -3376,21 +3377,18 @@ impl Typed {
         assert!(next.is_none());
     }
 
-    /// The box on Kumo's slot, entered and answered on first use, at its latest source.
+    /// The box on the slot shown, entered and answered on first use, at its latest source.
     fn field(&mut self, now: Instant) -> kumochi_shell_core::custody::Source {
         use chat::boxed::{BoxInput, BoxTold};
-        use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source};
+        use kumochi_shell_core::custody::{Answer, EditorId, Entered, Source};
 
         if let Some(at) = self.at {
             return at;
         }
         let editor = EditorId(1);
-        let pane = self.shell.chat.box_pane_for_tests();
-        let enter = BoxInput::Enter {
-            editor,
-            slot: SlotKey::Kumo,
-            pane,
-        };
+        self.shell.chat_settle(now);
+        let (slot, pane) = self.shell.box_slot_for_tests().expect("a box shows");
+        let enter = BoxInput::Enter { editor, slot, pane };
         self.ask(chat::compose::Input::Box(enter), now);
         let told = self.told_box(now);
         let [
@@ -3400,7 +3398,7 @@ impl Typed {
             }),
         ] = told.as_slice()
         else {
-            panic!("the box takes Kumo's slot: {told:?}");
+            panic!("the box takes its slot: {told:?}");
         };
         let at = Source {
             editor,
@@ -3573,6 +3571,148 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
     };
     assert_eq!((write.if_at, sent.as_str()), (pressed, WORDS));
     assert!(!typed.checked(), "the check was used");
+}
+
+/// A linked new task's pictured message carries the app too. Mutation: write it without.
+#[test]
+fn a_pictured_new_task_says_the_app_it_is_linked_to() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    let app = kumochi_protocol::message::AppName::new("Notes").expect("a name");
+    typed.shell.chat.link_new(app.clone());
+    typed.shell.chat_settle(now);
+    typed.shell.exclusion_turn(now);
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    let sent: Vec<_> = std::iter::from_fn(|| typed.sent.try_recv().ok())
+        .filter(|frame| {
+            matches!(
+                frame,
+                DataToBrain::TextSubmit { .. } | DataToBrain::TaskApp { .. }
+            )
+        })
+        .collect();
+    let [
+        name,
+        DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::Screen(_),
+            thread: None,
+            ..
+        },
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(*name, DataToBrain::TaskApp { turn: 1, app });
+}
+
+/// The same from the box itself: its screen button includes the screen, and its Send carries both the
+/// screen and the app the box shows. Mutations: let Send say it saw no screen; write the turn without
+/// the app.
+#[test]
+fn the_boxes_own_send_carries_the_screen_and_the_linked_app() {
+    use crate::platform::attach_view::tests::Mounted;
+
+    let now = Instant::now();
+    let strings = crate::words::catalog();
+    let mut typed = typed_ready(now);
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    let app = kumochi_protocol::message::AppName::new("Notes").expect("a name");
+    typed.shell.chat.link_new(app.clone());
+    typed.shell.chat_settle(now);
+    typed.shell.exclusion_turn(now);
+    let field = typed.field(now);
+    let source = kumochi_shell_core::custody::Source { edits: 1, ..field };
+    typed.at = Some(source);
+    drop(typed.told_box(now));
+    let shows = |typed: &Typed| typed.shell.composer_for_tests().expect("the box shows");
+    let mut mounted = Mounted::writing(shows(&typed), WORDS, source);
+    assert!(mounted.reads(&strings.linked_app("Notes")));
+    for (button, chip) in [(Text::TypedScreenInclude, true), (Text::MessageSend, false)] {
+        let asked = mounted.asks(&strings.get(button));
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        for input in asked {
+            typed.ask(input, now);
+        }
+        if chip {
+            drop(typed.told_box(now));
+            mounted.project(shows(&typed));
+            assert!(mounted.reads(&strings.get(Text::TypedScreenChip)));
+        }
+    }
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    let sent: Vec<_> = std::iter::from_fn(|| typed.sent.try_recv().ok())
+        .filter(|frame| {
+            matches!(
+                frame,
+                DataToBrain::TextSubmit { .. } | DataToBrain::TaskApp { .. }
+            )
+        })
+        .collect();
+    let [
+        name,
+        DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::Screen(_),
+            thread: None,
+            text,
+        },
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(*name, DataToBrain::TaskApp { turn: 1, app });
+    assert_eq!(text.as_str(), WORDS);
+}
+
+/// A link that changes while a new task's pictured message is covered. A second app takes the message
+/// back, with its words and its check, and the next press sends the screen and that app. Removing the
+/// link lets the message go on, with the screen alone. Mutations: leave the cover standing under a new
+/// link; take the message back at a removal.
+#[test]
+fn a_link_changed_while_a_pictured_new_task_is_covered_keeps_its_screen() {
+    let now = Instant::now();
+    for second in [Some("Mail"), None] {
+        let mut typed = typed_ready(now);
+        assert!(typed.shell.chat.runs_mut().select_thread(None));
+        let app = |name| kumochi_protocol::message::AppName::new(name).expect("a name");
+        typed.shell.chat.link_new(app("Notes"));
+        typed.shell.chat_settle(now);
+        typed.shell.exclusion_turn(now);
+        typed.send_pictured(WORDS, now);
+        if let Some(name) = second {
+            typed.shell.chat.link_new(app(name));
+            drop(typed.told_box(now));
+            assert!(typed.checked(), "the check stays");
+            assert!(given_back(&typed.shell), "nothing is covered");
+            typed.shell.exclusion_turn(now);
+            typed.press(WORDS, now);
+        } else {
+            let (slot, _) = typed.shell.box_slot_for_tests().expect("a box");
+            typed.ask(chat::compose::Input::Unlink(slot), now);
+            assert!(typed.told_box(now).is_empty(), "the box still waits");
+        }
+        let lease = typed.covered(now);
+        watch_started(&mut typed.shell, lease, now);
+        let sent: Vec<_> = std::iter::from_fn(|| typed.sent.try_recv().ok())
+            .filter_map(|frame| match frame {
+                DataToBrain::TaskApp { app, .. } => Some(app.as_str().to_owned()),
+                DataToBrain::TextSubmit {
+                    screen: ScreenChoice::Screen(_),
+                    thread: None,
+                    ..
+                } => Some("the screen".to_owned()),
+                DataToBrain::TextSubmit { screen, .. } => Some(format!("{screen:?}")),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = second.into_iter().chain(["the screen"]).collect();
+        assert_eq!(sent, expected);
+    }
 }
 
 /// With "Kumo can see what you see" off, holds have no offer, a message without the tick goes as

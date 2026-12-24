@@ -3,18 +3,24 @@ use std::path::Path;
 
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
 use kumochi_shell_core::attach::{Attachments, Context, FileLabel, Picked, Recipient, Shown};
-use kumochi_shell_core::custody::{Custody, SlotKey, Why};
+use kumochi_shell_core::custody::{Custody, SlotKey, Source, Why};
 use kumochi_shell_core::key_paste::SavedKey;
 use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Scope, signal};
 use nsh_core::{Core, EventKind, EventPayload, MountItem, NodeId, PressEvent, Size as Extent};
 
 use super::*;
 use crate::platform::TextEngine;
+use crate::platform::box_editor::BoxEditor;
 use crate::platform::shell::chat::attach::ImageShown;
+use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::Trailing;
 use crate::platform::shell::chat::pick::ChipShown;
+use crate::platform::shell::chat::screen_send::ScreenInput;
 use crate::platform::typing_view::{BoxEvents, field};
 use crate::ui::theme::tokens;
+
+#[path = "screen_view_tests.rs"]
+mod screen;
 
 const NOT_READY: Press = Press::Kept(Text::AttachNotReady);
 
@@ -23,6 +29,10 @@ thread_local! {
     static DRAFT: Cell<&'static str> = const { Cell::new("") };
     static REFUSED: Cell<Option<Text>> = const { Cell::new(None) };
     static ASKED: RefCell<Vec<AttachInput>> = const { RefCell::new(Vec::new()) };
+    static SCREENED: RefCell<Vec<ScreenInput>> = const { RefCell::new(Vec::new()) };
+    static UNLINKED: Cell<Option<SlotKey>> = const { Cell::new(None) };
+    static BOXED: RefCell<Vec<BoxInput>> = const { RefCell::new(Vec::new()) };
+    static WRITES_AT: Cell<Option<Source>> = const { Cell::new(None) };
     static STEPS: RefCell<Option<async_channel::Sender<Step>>> = const { RefCell::new(None) };
 }
 
@@ -36,11 +46,14 @@ impl Component for Boxed {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = BoxState {
+        let mut state = BoxState {
             composer: signal(SHOWN.take()),
             refusal: signal(REFUSED.take()),
             ..BoxState::fixture(DRAFT.get(), signal(true))
         };
+        if let Some(at) = WRITES_AT.take() {
+            state.editor = BoxEditor::fixture(DRAFT.get(), at);
+        }
         let (steps, run) = async_channel::unbounded::<Step>();
         STEPS.set(Some(steps));
         nsh_core::element::spawn(async move {
@@ -48,10 +61,12 @@ impl Component for Boxed {
                 step(state.composer, state.presses);
             }
         });
-        let compose = |input| {
-            if let compose::Input::Attach(asked) = input {
-                ASKED.with_borrow_mut(|all| all.push(asked));
-            }
+        let compose = |input| match input {
+            compose::Input::Attach(asked) => ASKED.with_borrow_mut(|all| all.push(asked)),
+            compose::Input::Screen(asked) => SCREENED.with_borrow_mut(|all| all.push(asked)),
+            compose::Input::Unlink(slot) => UNLINKED.set(Some(slot)),
+            compose::Input::Box(asked) => BOXED.with_borrow_mut(|all| all.push(asked)),
+            _ => {}
         };
         let events = BoxEvents {
             changed: |_: &str| {},
@@ -59,11 +74,21 @@ impl Component for Boxed {
             dismiss: || {},
             compose,
         };
-        field(element_ref(), &state, || false, (), ((), || false), events)
+        field(
+            element_ref(),
+            &state,
+            || false,
+            ((), ()),
+            (
+                (),
+                crate::platform::typing_view::Room::new(&state, || false, || false),
+            ),
+            events,
+        )
     }
 }
 
-struct Mounted {
+pub(in crate::platform) struct Mounted {
     core: Core<TextEngine>,
     items: Vec<MountItem>,
 }
@@ -73,14 +98,41 @@ impl Mounted {
         Self::sized(composer(image), draft, [520.0, 600.0], 1.0)
     }
 
+    /// A box on `shown` whose field already holds `words` at `at`, a source of the pump's own. It
+    /// enters no slot, since the pump's box already did.
+    pub(in crate::platform) fn writing(shown: Composer, words: &'static str, at: Source) -> Self {
+        WRITES_AT.set(Some(at));
+        BOXED.with_borrow_mut(Vec::clear);
+        let shown = Composer {
+            slot: None,
+            ..shown
+        };
+        Self::sized(shown, words, [520.0, 600.0], 1.0)
+    }
+
+    /// The box draws the pump's next projection.
+    pub(in crate::platform) fn project(&mut self, next: Composer) {
+        self.step(move |shown, _| shown.set(Composer { slot: None, ..next }));
+    }
+
+    /// Presses the button named `name`, and gives what the box asked of the pump.
+    pub(in crate::platform) fn asks(&mut self, name: &str) -> Vec<compose::Input> {
+        let _ = self.press(name);
+        (SCREENED.take().into_iter().map(compose::Input::Screen))
+            .chain(BOXED.take().into_iter().map(compose::Input::Box))
+            .collect()
+    }
+
     fn sized(shown: Composer, draft: &'static str, [w, h]: [f32; 2], font_scale: f32) -> Self {
         ASKED.with_borrow_mut(Vec::clear);
+        SCREENED.with_borrow_mut(Vec::clear);
         SHOWN.set(shown);
         DRAFT.set(draft);
         let window = Extent::new(Points(w), Points(h));
         let mut core = Core::new(TextEngine::default(), window);
         core.set_tokens(tokens().expect("the product theme"));
         core.set_font_scale(font_scale);
+        core.set_tree_order_tracking(true);
         core.set_environment(Environment {
             window,
             font_scale,
@@ -164,14 +216,7 @@ impl Mounted {
 
     /// The button whose words, and so whose name, are `words`.
     fn button_reading(&self, words: &str) -> Option<NodeId> {
-        let text = self.items.iter().rev().find_map(|item| match item {
-            MountItem::Text { id, text, .. }
-                if text.text == words && self.core.measure(*id).is_some() =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        })?;
+        let text = self.text_of(words)?;
         let mut path = Vec::new();
         self.core.key_path(text, &mut path);
         path.into_iter().find(|node| {
@@ -216,23 +261,67 @@ impl Mounted {
         last == Some(true)
     }
 
-    fn reads(&self, words: &str) -> bool {
-        self.items.iter().any(|item| {
-            matches!(item, MountItem::Text { id, text, .. }
-                if text.text == words && self.core.measure(*id).is_some())
+    pub(in crate::platform) fn reads(&self, words: &str) -> bool {
+        self.text_of(words).is_some()
+    }
+
+    /// The text that reads `words`.
+    fn text_of(&self, words: &str) -> Option<NodeId> {
+        self.items.iter().rev().find_map(|item| match item {
+            MountItem::Text { id, text, .. }
+                if text.text == words && self.core.measure(*id).is_some() =>
+            {
+                Some(*id)
+            }
+            _ => None,
         })
+    }
+
+    /// The controls Tab reaches, in its order.
+    fn tab_stops(&self) -> Vec<NodeId> {
+        let order = self.items.iter().rev().find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order),
+            _ => None,
+        });
+        let stops = |node: &NodeId| {
+            (self.items.iter().rev())
+                .find_map(|item| match item {
+                    MountItem::ViewProps { id, props } if id == node => {
+                        Some(props.focus_stop(self.core.listens(*node, EventKind::Press)))
+                    }
+                    MountItem::Input { id, .. } if id == node => Some(true),
+                    _ => None,
+                })
+                .unwrap_or(false)
+        };
+        (order.expect("the tree's order").iter())
+            .copied()
+            .filter(stops)
+            .collect()
+    }
+
+    /// How many times the box asked the platform for the focus.
+    fn focuses(&self) -> usize {
+        let focus = nsh_core::Command::Focus;
+        (self.items.iter())
+            .filter(|item| matches!(item, MountItem::Command { command, .. } if *command == focus))
+            .count()
     }
 
     fn press(&mut self, name: &str) -> Vec<AttachInput> {
         let id = (self.named(name).or_else(|| self.button_reading(name)))
             .unwrap_or_else(|| panic!("no {name:?}"));
+        self.press_on(id);
+        ASKED.take()
+    }
+
+    fn press_on(&mut self, id: NodeId) {
         self.core.component_event(
             id,
             EventKind::Press,
             &EventPayload::Press(PressEvent::default()),
         );
         self.settle();
-        ASKED.take()
     }
 }
 
@@ -282,6 +371,16 @@ fn shown(chip: Option<(AttachId, Chip)>, off: Option<NoPick>, press: Press) -> I
         off,
         press,
     }
+}
+
+/// An image that can't go any more, until the user chooses.
+pub(in crate::platform) fn refused_image() -> ImageShown {
+    let (id, _) = picked("a.png");
+    shown(
+        Some((id, Chip::Blocked(Text::AttachRemovedCameBack))),
+        None,
+        Press::Kept(Text::AttachChoose),
+    )
 }
 
 /// Each state's picture button and Send, whether each is off, and what the row says. Mutations:
@@ -579,26 +678,78 @@ fn a_press_names_the_image_it_was_drawn_for() {
     assert_eq!(asked, [AttachInput::Remove { slot, id }]);
 }
 
+/// The box's second row is as tall as its labels at every text size, and the words, the row and the
+/// box keep apart in the shortest box. Mutations: keep the row, or any one of its buttons, at 28 points.
+#[test]
+fn the_boxes_buttons_hold_their_labels_at_every_text_size() {
+    let strings = catalog();
+    for (font_scale, least) in [(1.0, 28.0), (1.5, 28.0), (2.25, 38.0)] {
+        for stops in [false, true] {
+            let shown = Composer {
+                working: stops,
+                ..composer(None)
+            };
+            let mounted = Mounted::sized(shown, "look", [360.0, 160.0], font_scale);
+            let field = (mounted.items.iter()).find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(mounted.edges(*id)),
+                _ => None,
+            });
+            let field = field.expect("the field");
+            let end = strings.get(if stops {
+                Text::MessageStop
+            } else {
+                Text::MessageSend
+            });
+            for words in ["Luna".to_owned(), end] {
+                let label = mounted.text_of(&words).expect("a label");
+                let button = mounted.button_reading(&words).expect("its button");
+                let [label, button] = [label, button].map(|id| mounted.edges(id));
+                let state = format!("{words} at {font_scale}: {label:?} in {button:?}, {field:?}");
+                assert!(label[1] >= button[1] && label[3] <= button[3], "{state}");
+                assert!(button[3] - button[1] >= least, "{state}");
+                assert!(field[3] <= button[1] && button[3] < 160.0, "{state}");
+            }
+        }
+    }
+}
+
 /// The field gets the focus back once the file window closes, however it closed. Mutation: leave
 /// the focus on the button.
 #[test]
 fn the_field_takes_the_focus_as_the_file_window_closes() {
     let idle = || shown(None, None, Press::Plain);
     let mut mounted = Mounted::new(Some(idle()), "look");
-    let focuses = |mounted: &Mounted| {
-        let focus = nsh_core::Command::Focus;
-        (mounted.items.iter())
-            .filter(|item| matches!(item, MountItem::Command { command, .. } if *command == focus))
-            .count()
-    };
-    let before = focuses(&mounted);
+    let before = mounted.focuses();
     mounted.show(ImageShown {
         picking: true,
         ..idle()
     });
-    assert_eq!(focuses(&mounted), before);
+    assert_eq!(mounted.focuses(), before);
     mounted.show(idle());
     mounted.core.run_frame(nsh_core::time::now());
     mounted.settle();
-    assert_eq!(focuses(&mounted), before + 1);
+    assert_eq!(mounted.focuses(), before + 1);
+}
+
+/// A new task's box says the app it will be linked to, and its button asks to remove that link.
+/// Mutations: show the row with no app; ask for no slot.
+#[test]
+fn a_linked_box_names_its_app_and_removes_the_link() {
+    let strings = catalog();
+    let (line, remove) = (strings.linked_app("Notes"), strings.get(Text::TasksUnlink));
+    let mut mounted = Mounted::new(None, "");
+    assert!(!mounted.reads(&line) && mounted.button_reading(&remove).is_none());
+    let mut custody = Custody::default();
+    let slot = custody.new_draft();
+    let pane = custody.pane();
+    mounted.step(move |shown, _| {
+        shown.set(Composer {
+            slot: Some((slot, pane)),
+            app: Some(kumochi_protocol::message::AppName::new("Notes").expect("a name")),
+            ..composer(None)
+        });
+    });
+    assert!(mounted.reads(&line));
+    let _ = mounted.press(&remove);
+    assert_eq!(UNLINKED.take(), Some(slot));
 }

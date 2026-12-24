@@ -100,6 +100,8 @@ pub(crate) mod panel;
 pub(crate) mod popout;
 #[path = "../quit_question.rs"]
 pub(crate) mod quit_question;
+#[path = "../screen_view.rs"]
+pub(crate) mod screen_view;
 #[path = "../settings_view.rs"]
 pub(crate) mod settings_view;
 #[cfg_attr(
@@ -387,6 +389,11 @@ pub(crate) trait Dock {
 
     /// Tells the pump `event` from the UI thread.
     fn tell(_event: NativeEvent) {}
+
+    /// Where [`Self::tell`] goes, for another thread to tell the pump. On the UI thread.
+    fn natives() -> Option<Sender<NativeEvent>> {
+        None
+    }
 
     /// Puts the puffs' sheet at `frame` as [`Self::place_kumo`] does his window, and directly
     /// behind that window while it is there.

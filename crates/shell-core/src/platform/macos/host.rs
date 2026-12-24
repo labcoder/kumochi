@@ -17,8 +17,9 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSEvent, NSEventMask, NSRunningApplication, NSScreen, NSWorkspace,
-    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
+    NSApplicationDidUnhideNotification, NSEvent, NSEventMask, NSRunningApplication, NSScreen,
+    NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -27,7 +28,7 @@ use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowBounds, kCGWindowIsOnscreen,
     kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
 };
-use objc2_foundation::{NSDate, NSTimer};
+use objc2_foundation::{NSDate, NSNotificationCenter, NSTimer};
 
 use super::desktop::{DisplayWatch, Observer, screens};
 use crate::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchError, WatchGen};
@@ -147,10 +148,6 @@ pub(crate) fn watch_host(
     // SAFETY: a constant AppKit exports.
     let front = unsafe { NSWorkspaceDidActivateApplicationNotification };
     let [spaced, fronted, pressed] = [(); 3].map(|()| Rc::clone(&stir));
-    let notices = [
-        Observer::new(&center, space, move |_| spaced(true), mtm),
-        Observer::new(&center, front, move |_| fronted(false), mtm),
-    ];
     let press = RcBlock::new(move |_: NonNull<NSEvent>| pressed(false));
     // A monitor of other apps' mouse presses needs no permission; one of keys would. Without it
     // the watch still works, a `REST` late.
@@ -160,19 +157,30 @@ pub(crate) fn watch_host(
     );
     let displays = {
         let (follow, timer) = (Rc::clone(&follow), timer.clone());
-        DisplayWatch::new(
-            move || {
-                let told = follow.borrow_mut().displays_changed(Instant::now());
-                timer.setFireDate(&NSDate::now());
-                if let Some(change) = told {
-                    // Held here, so a listener that drops this watch doesn't free itself.
-                    let heard = Rc::clone(&heard);
-                    heard(w, change);
-                }
-            },
-            mtm,
-        )
+        Rc::new(move || {
+            let told = follow.borrow_mut().displays_changed(Instant::now());
+            timer.setFireDate(&NSDate::now());
+            if let Some(change) = told {
+                // Held here, so a listener that drops this watch doesn't free itself.
+                let heard = Rc::clone(&heard);
+                heard(w, change);
+            }
+        })
     };
+    let back = Rc::clone(&displays);
+    // SAFETY: a constant AppKit exports.
+    let unhidden = unsafe { NSApplicationDidUnhideNotification };
+    let notices = [
+        Observer::new(&center, space, move |_| spaced(true), mtm),
+        Observer::new(&center, front, move |_| fronted(false), mtm),
+        Observer::new(
+            &NSNotificationCenter::defaultCenter(),
+            unhidden,
+            move |_| back(),
+            mtm,
+        ),
+    ];
+    let displays = DisplayWatch::new(move || displays(), mtm);
     Ok(HostWatch {
         timer,
         monitor,
@@ -185,7 +193,7 @@ pub(crate) fn watch_host(
 pub struct HostWatch {
     timer: Retained<NSTimer>,
     monitor: Option<Retained<AnyObject>>,
-    _notices: [Observer; 2],
+    _notices: [Observer; 3],
     _displays: DisplayWatch,
 }
 

@@ -1,7 +1,8 @@
 //! A settled conversation mounted with a drawing the test answers by hand.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::SystemTime;
@@ -12,24 +13,30 @@ use kumochi_protocol::message::{
     PageEvent, PageEventKind, PageOf, Phase, RunId, ThreadId, Tool, Work,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
-use kumochi_shell_core::threads::Threads;
+use kumochi_shell_core::svg_draw::Refusal;
 use kumochi_shell_core::threads::chat::Reading;
+use kumochi_shell_core::threads::{HistoryEdge, Threads};
 use nsh_core::element::{
-    Component, IntoElement, JsEvent, NoEvent, Root, Scope, computed, effect, element_ref,
+    Component, Element, ElementRef, IntoElement, JsEvent, NoEvent, ParentElement, Root, Scope,
+    Styled, computed, effect, element_ref, view,
 };
 use nsh_core::geometry::{Points, Size, point};
 use nsh_core::platform::Appearance;
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
-    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId,
-    PressEvent, ViewProps,
+    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, KeyEvent,
+    MountItem, NativeProps, NodeId, PressEvent, VideoProps, ViewProps, WheelDelta, WheelEvent,
+    keymap::Modifiers,
 };
 
-use super::super::{Conversation, Moves, content};
+use super::super::clip::Open;
+use super::super::{Conversation, LIST_TOP, Moves, content, under_newest};
 use super::*;
 use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
+use crate::platform::typing_view::Room;
+use crate::ui::control::RING_REACH;
 
 #[cfg(windows)]
 #[path = "pictures_worker_tests.rs"]
@@ -37,7 +44,7 @@ mod worker;
 
 const SVG: &str = "<svg viewBox=\"0 0 40 20\"><rect/></svg>";
 const CHART: &str = "flowchart LR\nA --> B";
-const MAIN: ThreadId = ThreadId(1);
+pub(in super::super) const MAIN: ThreadId = ThreadId(1);
 
 fn fenced(source: &str) -> String {
     format!("```svg\n{source}\n```")
@@ -59,10 +66,15 @@ struct App;
 
 /// Told the conversation and whether its host is active.
 type Told = Box<dyn FnOnce(Conversation, Signal<bool>)>;
-type Fixture = (Chat, Option<Draw>, Receiver<Told>);
+type Fixture = (Chat, Option<Draw>, Option<Open>, Receiver<Told>, Sent);
+/// What the list told the shell, which hears it only from [`Mounted::hear_list`].
+type Sent = Rc<RefCell<Vec<Input>>>;
 
 thread_local! {
     static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
+    /// Mounts the conversation at its least height's rules, with Latest over its end.
+    static SHORT: Cell<bool> = const { Cell::new(false) };
+    static PAGE: Cell<Option<ElementRef>> = const { Cell::new(None) };
 }
 
 impl Component for App {
@@ -70,8 +82,8 @@ impl Component for App {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let (chat, draw, told) = FIXTURE.take().expect("one mounted conversation");
-        let conversation = Conversation::with_pictures(chat, Pictures::new(draw));
+        let (chat, draw, open, told, sent) = FIXTURE.take().expect("one mounted conversation");
+        let conversation = Conversation::with_media(chat, Pictures::new(draw), open);
         let active = signal(true);
         spawn(async move {
             while let Ok(tell) = told.recv().await {
@@ -80,41 +92,53 @@ impl Component for App {
         });
         let visit = signal(None);
         effect(move || visit.set(Some(Visit::new(Host::Panel(1)))));
-        content(
+        let page = element_ref();
+        PAGE.set(Some(page));
+        let rows = content(
             conversation,
             element_ref(),
             move || active.get(),
             visit,
-            |_, _| {},
+            move |_, input| sent.borrow_mut().push(input),
             || {},
             (
                 Moves {
                     manage_usage: computed(|| true),
                     pick_model: computed(|| true),
                 },
-                || false,
+                if SHORT.take() {
+                    Room::fixture_short()
+                } else {
+                    Room::fixture()
+                },
             ),
         )
-        .0
+        .0;
+        view().size_full().flex_col().element_ref(&page).child(rows)
     }
 }
 
-struct Mounted {
-    shell: Shell,
+pub(in super::super) struct Mounted {
+    pub(in super::super) shell: Shell,
     /// No display frame is drawn, as while no host shows.
     held: bool,
-    core: Core<ApproxTextEngine>,
+    pub(in super::super) core: Core<ApproxTextEngine>,
     clock: Clock,
     _time: ClockGuard,
     woken: Arc<AtomicBool>,
     asked: mpsc::Receiver<Asked>,
     tell: async_channel::Sender<Told>,
+    sent: Sent,
     props: HashMap<NodeId, Box<ViewProps>>,
     text: HashMap<NodeId, String>,
     parents: HashMap<NodeId, NodeId>,
     images: HashMap<NodeId, [u32; 2]>,
+    pub(in super::super) videos: HashMap<NodeId, VideoProps>,
+    /// Each place a video was told to jump to.
+    pub(in super::super) seeks: Vec<f64>,
     fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
+    offsets: HashMap<NodeId, f32>,
     /// Each time a view was told whether the focus can be on it.
     focusable: Vec<(NodeId, bool)>,
 }
@@ -134,13 +158,34 @@ impl Mounted {
             kind: PageEventKind::AssistantText,
             text: (*text).to_owned(),
             cut: false,
+            written: false,
         });
         Self::of(events.collect(), switch)
     }
 
     /// The conversation of `events`, oldest first.
-    fn of(mut events: Vec<PageEvent>, switch: fn(Draw) -> Option<Draw>) -> Self {
+    fn of(events: Vec<PageEvent>, switch: fn(Draw) -> Option<Draw>) -> Self {
+        Self::with_media(events, switch, None)
+    }
+
+    /// The same, with videos opened by `open`, or off.
+    pub(in super::super) fn with_media(
+        mut events: Vec<PageEvent>,
+        switch: fn(Draw) -> Option<Draw>,
+        open: Option<Open>,
+    ) -> Self {
         events.reverse();
+        Self::loaded(switch, open, |threads| {
+            serve(threads, &events, None);
+        })
+    }
+
+    /// The conversation whose history `load` reads.
+    fn loaded(
+        switch: fn(Draw) -> Option<Draw>,
+        open: Option<Open>,
+        load: impl FnOnce(&mut Threads),
+    ) -> Self {
         let mut shell = Shell::new(LinkHandle::detached());
         let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
         let chat = shell.chat.clone();
@@ -148,7 +193,7 @@ impl Mounted {
             runs.settings(MAIN);
             threads.connected();
             threads.show_for(Some(MAIN));
-            serve(threads, &events);
+            load(threads);
         });
         chat.fixture_input(&Input::Enter);
         let (ask, asked) = mpsc::channel();
@@ -164,7 +209,8 @@ impl Mounted {
             answers.recv().unwrap_or(Drawn::Unknown)
         });
         let (tell, told) = async_channel::unbounded();
-        FIXTURE.replace(Some((chat, switch(draw), told)));
+        let sent = Sent::default();
+        FIXTURE.replace(Some((chat, switch(draw), open, told, Rc::clone(&sent))));
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(480.0), Points(300.0)));
@@ -182,97 +228,126 @@ impl Mounted {
             woken,
             asked,
             tell,
+            sent,
             props: HashMap::new(),
             text: HashMap::new(),
             parents: HashMap::new(),
             images: HashMap::new(),
+            videos: HashMap::new(),
+            seeks: Vec::new(),
             fills: HashMap::new(),
             applied: HashMap::new(),
+            offsets: HashMap::new(),
             focusable: Vec::new(),
         };
         mounted.settle();
         mounted
     }
 
-    fn settle(&mut self) {
-        for _ in 0..60 {
-            self.woken.store(false, Ordering::Relaxed);
-            self.core.run_component_tasks();
-            let batch = self.core.commit();
-            let mut events = Vec::new();
-            self.core.take_events(&mut events);
-            if batch.is_none()
-                && events.is_empty()
-                && (self.held || !self.core.wants_frame())
-                && !self.woken.load(Ordering::Relaxed)
-            {
-                return;
-            }
-            for item in batch.into_iter().flat_map(|batch| batch.items) {
-                match item {
-                    MountItem::ViewProps { id, props } => {
-                        self.focusable.extend(props.focusable.map(|can| (id, can)));
-                        self.props.insert(id, props);
-                    }
-                    MountItem::ViewStyle { id, style, .. } => {
-                        self.fills.insert(id, style.background_color.0);
-                    }
-                    MountItem::Insert { child, parent, .. } => {
-                        self.parents.insert(child, parent);
-                    }
-                    MountItem::AccessibilityLabel { id, label } => {
-                        if let Some(props) = self.props.get_mut(&id) {
-                            props.accessibility.label = label;
-                        }
-                    }
-                    MountItem::Text { id, text, .. } => {
-                        self.text.insert(id, text.text.clone());
-                    }
-                    MountItem::Image { id, source, .. } => {
-                        let data = source.and_then(|source| source.data);
-                        let (width, height, _) = data.as_ref().and_then(|d| d.rgba()).unwrap();
-                        self.images.insert(id, [width, height]);
-                    }
-                    MountItem::ScrollBy { id, .. }
-                    | MountItem::Command {
-                        id,
-                        command: Command::ScrollTo { .. },
-                    } => *self.applied.entry(id).or_default() += 1,
-                    MountItem::Delete { id } => {
-                        self.props.remove(&id);
-                        self.text.remove(&id);
-                        self.images.remove(&id);
-                        self.fills.remove(&id);
-                        self.applied.remove(&id);
-                    }
-                    _ => {}
+    pub(in super::super) fn settle(&mut self) {
+        let settled = (0..60).any(|_| self.turn());
+        assert!(settled, "the conversation did not settle");
+    }
+
+    /// One turn of the shell, and whether there was nothing left to do.
+    fn turn(&mut self) -> bool {
+        self.woken.store(false, Ordering::Relaxed);
+        self.core.run_component_tasks();
+        let batch = self.core.commit();
+        let mut events = Vec::new();
+        self.core.take_events(&mut events);
+        if batch.is_none()
+            && events.is_empty()
+            && (self.held || !self.core.wants_frame())
+            && !self.woken.load(Ordering::Relaxed)
+        {
+            return true;
+        }
+        for item in batch.into_iter().flat_map(|batch| batch.items) {
+            match item {
+                MountItem::ViewProps { id, props } => {
+                    self.focusable.extend(props.focusable.map(|can| (id, can)));
+                    self.props.insert(id, props);
                 }
-            }
-            for event in events {
-                match event {
-                    JsEvent::Event(id, kind, payload) => {
-                        self.core.component_event(id, kind, &payload);
-                    }
-                    JsEvent::LayoutListener {
-                        host,
-                        id,
-                        listener,
-                        frame,
-                    } => {
-                        self.core.component_layout(host, id, &listener, frame);
-                    }
-                    _ => {}
+                MountItem::ViewStyle { id, style, .. } => {
+                    self.fills.insert(id, style.background_color.0);
                 }
-            }
-            if !self.held && self.core.wants_frame() {
-                self.core.run_frame(nsh_core::time::now());
+                MountItem::Insert { child, parent, .. } => {
+                    self.parents.insert(child, parent);
+                }
+                MountItem::AccessibilityLabel { id, label } => {
+                    if let Some(props) = self.props.get_mut(&id) {
+                        props.accessibility.label = label;
+                    }
+                }
+                MountItem::Text { id, text, .. } => {
+                    self.text.insert(id, text.text.clone());
+                }
+                MountItem::Image { id, source, .. } => {
+                    let data = source.and_then(|source| source.data);
+                    let (width, height, _) = data.as_ref().and_then(|d| d.rgba()).unwrap();
+                    self.images.insert(id, [width, height]);
+                }
+                MountItem::NativeProps {
+                    id,
+                    props: NativeProps::Video(props),
+                } => drop(self.videos.insert(id, *props)),
+                MountItem::Command {
+                    command: Command::Seek(to),
+                    ..
+                } => self.seeks.push(to),
+                MountItem::ScrollBy { id, dy, .. } => {
+                    let applied = self.applied.entry(id).or_default();
+                    *applied += 1;
+                    let y = self.offsets.entry(id).or_default();
+                    *y += dy.0;
+                    self.core
+                        .set_scroll_offset(id, point(Points(0.0), Points(*y)), *applied);
+                }
+                MountItem::Command {
+                    id,
+                    command: Command::ScrollTo { x, y, .. },
+                } => {
+                    let applied = self.applied.entry(id).or_default();
+                    *applied += 1;
+                    self.offsets.insert(id, y.0);
+                    self.core.set_scroll_offset(id, point(x, y), *applied);
+                }
+                MountItem::Delete { id } => {
+                    self.props.remove(&id);
+                    self.text.remove(&id);
+                    self.images.remove(&id);
+                    self.videos.remove(&id);
+                    self.fills.remove(&id);
+                    self.applied.remove(&id);
+                }
+                _ => {}
             }
         }
-        panic!("the conversation did not settle");
+        for event in events {
+            match event {
+                JsEvent::Event(id, kind, payload) => {
+                    self.core.component_event(id, kind, &payload);
+                }
+                JsEvent::LayoutListener {
+                    host,
+                    id,
+                    listener,
+                    frame,
+                } => {
+                    self.core.component_layout(host, id, &listener, frame);
+                }
+                _ => {}
+            }
+        }
+        if !self.held && self.core.wants_frame() {
+            self.core.run_frame(nsh_core::time::now());
+        }
+        false
     }
 
     /// Lets every card look at where it is.
-    fn look(&mut self) {
+    pub(in super::super) fn look(&mut self) {
         for _ in 0..3 {
             self.clock
                 .advance_to(self.clock.now() + Duration::from_millis(200));
@@ -306,7 +381,10 @@ impl Mounted {
         self.settle();
     }
 
-    fn tell(&mut self, tell: impl FnOnce(Conversation, Signal<bool>) + 'static) {
+    pub(in super::super) fn tell(
+        &mut self,
+        tell: impl FnOnce(Conversation, Signal<bool>) + 'static,
+    ) {
         self.tell.try_send(Box::new(tell)).expect("it is mounted");
         self.settle();
     }
@@ -317,10 +395,11 @@ impl Mounted {
         told.recv().expect("it answers at once")
     }
 
-    fn scroll_to(&mut self, y: f32) {
+    pub(in super::super) fn scroll_to(&mut self, y: f32) {
         self.tell(|conversation, _| conversation.reading.set(Reading::Paused));
         let list = self.list();
         let applied = self.applied.get(&list).copied().unwrap_or_default();
+        self.offsets.insert(list, y);
         self.core
             .set_scroll_offset(list, point(Points(0.0), Points(y)), applied);
         self.settle();
@@ -342,22 +421,78 @@ impl Mounted {
         self.fills[&self.parents[image]] >> 8
     }
 
-    fn says(&self, words: &str) -> bool {
+    pub(in super::super) fn says(&self, words: &str) -> bool {
         self.text.values().any(|text| text.contains(words))
     }
 
-    fn named(&self, role: AccessibilityRole, name: &str) -> Option<NodeId> {
+    pub(in super::super) fn named(&self, role: AccessibilityRole, name: &str) -> Option<NodeId> {
         self.props.iter().find_map(|(&id, props)| {
             let seen = &props.accessibility;
             (seen.role == role && seen.label.as_deref() == Some(name)).then_some(id)
         })
     }
 
-    fn press(&mut self, button: &str) {
+    pub(in super::super) fn press(&mut self, button: &str) {
+        self.tap(button);
+        self.settle();
+    }
+
+    /// The shell hears what the list said, until it says no more.
+    fn hear_list(&mut self) {
+        loop {
+            let said = self.sent.take();
+            if said.is_empty() {
+                return;
+            }
+            for input in said {
+                self.shell.chat.fixture_input(&input);
+            }
+            self.tell(|conversation, _| conversation.changed());
+        }
+    }
+
+    fn key(&mut self, name: &'static str) {
+        let mut key = KeyEvent::default();
+        key.key = name.into();
+        let key = EventPayload::Key(key);
+        let list = self.list();
+        assert!(self.core.component_event(list, EventKind::KeyDown, &key));
+        self.settle();
+    }
+
+    /// One notch of the wheel over the list, down or up, which it hears before anything moves.
+    fn notch(&mut self, down: f32) {
+        let at = point(Points(10.0), Points(10.0));
+        let by = WheelDelta::Lines(point(0.0, down));
+        let notch = EventPayload::Wheel(WheelEvent::new(at, at, by, Modifiers::default()));
+        let list = self.list();
+        assert!(self.core.component_event(list, EventKind::Wheel, &notch));
+    }
+
+    /// Presses `button` and leaves what follows to the next turns.
+    fn tap(&mut self, button: &str) {
         let id = self.button(button).expect("the button shows");
         let press = EventPayload::Press(PressEvent::default());
         assert!(self.core.component_event(id, EventKind::Press, &press));
-        self.settle();
+    }
+
+    /// A click on the middle of `node`, which whatever lies over it takes first.
+    fn click(&mut self, node: NodeId) {
+        let on = self.core.measure(node).expect("it is laid out");
+        let half = |length: Points| Points(length.0 / 2.0);
+        let press = PressEvent {
+            page_position: point(
+                on.page.x + half(on.frame.size.width),
+                on.page.y + half(on.frame.size.height),
+            ),
+            ..PressEvent::default()
+        };
+        self.tell(move |_, _| {
+            let page = PAGE.get().expect("the mounted page");
+            spawn(async move {
+                page.press_at(press).await;
+            });
+        });
     }
 
     /// The scroll view of the one picture made larger, which is that picture to a screen reader.
@@ -398,7 +533,7 @@ impl Mounted {
     }
 
     /// The highest button reading `label`, which must be a stop for Tab.
-    fn button(&self, label: &str) -> Option<NodeId> {
+    pub(in super::super) fn button(&self, label: &str) -> Option<NodeId> {
         let id = self.buttons(label).first().copied()?;
         assert!(self.props[&id].focus_stop(true), "Tab stops at {label}");
         Some(id)
@@ -420,23 +555,27 @@ impl Mounted {
     }
 }
 
-/// Answers every read of the history with `events`, newest first.
-fn serve(threads: &mut Threads, events: &[PageEvent]) {
+/// Answers every read of the history with `events`, newest first, and `next` where more follow, and
+/// returns how many reads there were.
+fn serve(threads: &mut Threads, events: &[PageEvent], next: Option<EventId>) -> usize {
+    let mut reads = 0;
     for message in threads.requests() {
         if let DataToBrain::PageRequest {
             request,
-            page: PageOf::Events { thread, .. },
+            page: PageOf::Events { thread, .. } | PageOf::EventsAfter { thread, .. },
         } = message
         {
             let page = DataToShell::Page {
                 request,
                 thread,
                 events: events.to_vec(),
-                next: None,
+                next,
             };
             threads.receive(page, 1);
+            reads += 1;
         }
     }
+    reads
 }
 
 fn picture(size: [u32; 2], title: Option<&str>) -> Drawn {
@@ -684,7 +823,7 @@ fn hidden() -> (Mounted, Asked) {
 }
 
 /// Lets the shell hear `event`, and the view what the shell's pump would post of it.
-fn hear(m: &mut Mounted, event: LinkEvent) {
+pub(in super::super) fn hear(m: &mut Mounted, event: LinkEvent) {
     m.held = true;
     m.shell.chat.take_change();
     let _ = m.shell.apply(event);
@@ -797,6 +936,7 @@ fn an_answers_first_two_svgs_are_drawn_however_work_splits_it() {
         kind: PageEventKind::AssistantText,
         text,
         cut: false,
+        written: false,
     };
     let work = |id| PageEvent {
         kind: PageEventKind::ToolCall {
@@ -873,6 +1013,7 @@ fn an_answer_just_written_counts_its_svgs_once_history_takes_its_rows() {
             kind,
             text,
             cut: false,
+            written: false,
         };
         let mut events = Vec::new();
         for (n, text) in (0..).zip(parts) {
@@ -885,7 +1026,7 @@ fn an_answer_just_written_counts_its_svgs_once_history_takes_its_rows() {
             events.insert(0, event(id, call, String::new()));
             events.insert(0, event(id + 1, PageEventKind::AssistantText, text));
         }
-        serve(threads, &events);
+        serve(threads, &events, None);
     });
     m.tell(|conversation, _| conversation.changed());
     let live = m.ask(|conversation| conversation.page.with(|page| page.alias.is_some()));
@@ -1154,6 +1295,388 @@ fn an_empty_plate_that_cannot_be_drawn_is_code_in_its_own_card() {
     assert_eq!(m.top("Line 29 "), before);
     let empty = m.images.values().filter(|size| **size == [1, 1]);
     assert_eq!(empty.count(), 1, "the other keeps its plate");
+}
+
+/// How far `button` reaches past the list's lower edge.
+fn past(m: &Mounted, button: NodeId) -> f32 {
+    let end = |id| {
+        let at = m.core.measure(id).expect("it is laid out");
+        at.page.y.0 + at.frame.size.height.0
+    };
+    end(button) - end(m.list())
+}
+
+/// How far `label`'s button does.
+fn below(m: &Mounted, label: &str) -> f32 {
+    past(m, m.button(label).expect("the button shows"))
+}
+
+/// Brings `label`'s button to 10 points above the list's lower edge.
+fn low(m: &mut Mounted, label: &str) {
+    let list = m.list();
+    let at = m.offsets.get(&list).copied().unwrap_or_default() + below(m, label) + 10.0;
+    m.scroll_to(at);
+    assert!((below(m, label) + 10.0).abs() < 0.5, "{label} is in view");
+}
+
+/// A drawn diagram with long code, `label`'s button near the list's lower edge, and where that is.
+fn drawn_low(label: &str) -> (Mounted, HashMap<NodeId, f32>) {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
+    let answer = [lines(0, 10), fenced(&long), lines(10, 30)].join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    low(&mut m, label);
+    let at = m.offsets.clone();
+    (m, at)
+}
+
+#[test]
+fn a_pressed_button_stays_in_view_when_its_card_changes_height() {
+    let (mut m, _) = drawn_low("Show code");
+    m.press("Show code");
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+
+    m.press("Show picture");
+    low(&mut m, "Larger");
+    m.press("Larger");
+    assert!((below(&m, "Smaller") + 10.0).abs() < 0.5, "not drawn yet");
+    let asked = m.next();
+    m.answer(asked, limited([880, 200]));
+    assert!((below(&m, "Smaller") + RING_REACH).abs() < 0.5);
+
+    m.press("Smaller");
+    let still = m.offsets.clone();
+    m.press("Larger");
+    assert!(below(&m, "Smaller") <= -RING_REACH);
+    assert_eq!(m.offsets, still, "nothing moves for a button in view");
+}
+
+/// Mutations: leave the strip out from under Latest; keep a pressed button in view behind it.
+#[test]
+fn a_diagrams_button_behind_latest_takes_no_press_until_it_is_scrolled_clear() {
+    SHORT.set(true);
+    let (mut m, _) = drawn_low("Show code");
+    let strip = m.ask(|_| under_newest().0);
+    let latest = m.button("Latest ↓").expect("Latest shows");
+    let slot = m.parents[&latest];
+    let mut others = m
+        .parents
+        .iter()
+        .filter(|&(id, at)| *at == slot && *id != latest);
+    let (&cover, _) = others.next().expect("the strip under Latest");
+    assert!(!m.props[&cover].focus_stop(true), "Tab passes it by");
+    m.click(m.button("Show code").expect("it is mounted"));
+    assert!(m.button("Show code").is_some(), "behind the strip");
+
+    let at = m.offsets[&m.list()];
+    m.scroll_to(at + strip);
+    m.click(m.button("Show code").expect("it is in view"));
+    assert!(m.button("Show code").is_none(), "clear of the strip");
+    assert!((below(&m, "Show picture") + strip + RING_REACH).abs() < 0.5);
+}
+
+#[test]
+fn a_reader_who_moves_on_is_left_there_when_the_larger_picture_lands() {
+    let answer = [lines(0, 10), fenced(SVG), lines(10, 30)].join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    low(&mut m, "Larger");
+    m.press("Larger");
+    let asked = m.next();
+    m.key("PageUp");
+    let left = m.offsets.clone();
+    m.answer(asked, limited([880, 200]));
+    assert_eq!(m.offsets, left);
+}
+
+#[test]
+fn a_second_press_drops_the_scroll_for_the_first() {
+    for turns in 1..=2 {
+        let (mut m, before) = drawn_low("Show code");
+        m.tap("Show code");
+        for _ in 0..turns {
+            m.turn();
+        }
+        assert_eq!(m.offsets, before, "not scrolled yet");
+        m.press("Show picture");
+        assert!((below(&m, "Show code") + 10.0).abs() < 0.5);
+        assert_eq!(m.offsets, before, "after {turns}");
+    }
+}
+
+#[test]
+fn a_press_on_another_diagram_shows_that_ones_button() {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
+    let answer = [
+        lines(0, 10),
+        fenced(&long),
+        fenced(&long.replace("40", "50")),
+        lines(10, 30),
+    ];
+    let mut m = Mounted::new(&[&answer.join("\n\n")]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    for _ in 0..2 {
+        let asked = m.next();
+        m.answer(asked, limited([440, 100]));
+    }
+    m.tap("Show code");
+    m.turn();
+    m.press("Show code");
+    let shown = m.buttons("Show picture");
+    assert_eq!(shown.len(), 2);
+    assert!((past(&m, shown[1]) + RING_REACH).abs() < 0.5);
+}
+
+#[test]
+fn a_reader_who_moves_as_the_code_is_measured_is_left_there() {
+    for key in ["Home", "PageUp"] {
+        let (mut unpressed, _) = drawn_low("Show code");
+        unpressed.key(key);
+        let there = unpressed.offsets[&unpressed.list()];
+        for turns in 0..=2 {
+            let (mut m, before) = drawn_low("Show code");
+            m.tap("Show code");
+            for _ in 0..turns {
+                m.turn();
+            }
+            assert_eq!(m.offsets, before, "not scrolled yet");
+            m.key(key);
+            assert_eq!(m.offsets[&m.list()], there, "{key} after {turns}");
+        }
+    }
+}
+
+#[test]
+fn the_code_shows_its_button_while_a_larger_picture_is_still_to_come() {
+    let (mut m, _) = drawn_low("Larger");
+    m.press("Larger");
+    let _asked = m.next();
+    m.press("Show code");
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+}
+
+/// The code of a diagram far down its answer and lists taller than its picture, with its button
+/// near the lower edge.
+fn tall_code() -> Mounted {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(60));
+    let answer = [lines(0, 60), fenced(&long)].join("\n\n");
+    let mut m = Mounted::new(&[&answer, &lines(60, 60)]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 59 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    m.press("Show code");
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+    m
+}
+
+/// The list takes a card this far above it off screen, before the card has its new height.
+#[test]
+fn a_picture_shorter_than_its_code_by_lists_is_still_shown_with_its_button() {
+    let mut m = tall_code();
+    m.press("Show picture");
+    let shows = |m: &Mounted| {
+        let list = m.core.measure(m.list()).expect("it is laid out").page.y.0;
+        let button = m.button("Show code").expect("the button shows");
+        let top = m.core.measure(button).expect("it is laid out").page.y.0;
+        top >= list + LIST_TOP && below(m, "Show code") <= -RING_REACH
+    };
+    assert!(shows(&m));
+    m.core.set_viewport(Size::new(Points(480.0), Points(320.0)));
+    m.settle();
+    assert!(shows(&m), "the reader's place is there too");
+}
+
+#[test]
+fn a_picture_taken_off_screen_stays_there_once_the_reader_or_the_rows_move() {
+    let moves: [fn(&mut Mounted); 2] = [|m| m.notch(1.0), a_row_comes];
+    for moves in moves {
+        let mut m = tall_code();
+        let before = m.offsets.clone();
+        m.tap("Show picture");
+        m.turn();
+        moves(&mut m);
+        m.settle();
+        assert_eq!(m.offsets, before);
+    }
+}
+
+/// A full window of history with more on both sides, and a diagram alone in event `at`.
+fn between_pages(at: u64) -> Mounted {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
+    Mounted::loaded(Some, None, |threads| {
+        for from in [201, 151, 101, 51, 1] {
+            let events = page_of(from, at, &fenced(&long));
+            assert_eq!(serve(threads, &events, Some(EventId(from))), 1);
+            if from > 1 {
+                threads.history_scrolled(HistoryEdge::Older);
+            }
+        }
+    })
+}
+
+/// Turns pages with `key` until the diagram at that end of the rows is drawn.
+fn drawn_at(m: &mut Mounted, key: &'static str) {
+    for _ in 0..100 {
+        if m.says("<rect") {
+            break;
+        }
+        m.key(key);
+    }
+    m.key(key);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+}
+
+/// The shell hears the list, and how many pages it then reads, each answered with `events`.
+fn pages_read(m: &mut Mounted, events: &[PageEvent]) -> usize {
+    m.hear_list();
+    let mut read = 0;
+    for _ in 0..3 {
+        let chat = &m.shell.chat;
+        chat.fixture_update(|threads, _| read += serve(threads, events, None));
+        m.tell(|conversation, _| conversation.changed());
+        m.hear_list();
+    }
+    read
+}
+
+/// The scroll stops short of the clamp, so by itself it brings no edge in view and reads no page.
+/// If the panel then grows and shows that edge, one page is read and the button stays put.
+#[test]
+fn showing_a_button_beside_the_newer_edge_reads_one_page_at_most() {
+    let newer = page_of(201, 0, "");
+    let mut m = between_pages(200);
+    drawn_at(&mut m, "PageDown");
+    let at = m.offsets[&m.list()] + below(&m, "Show code");
+    m.scroll_to(at);
+    m.sent.take();
+    m.press("Show code");
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+    assert_eq!(pages_read(&mut m, &newer), 0);
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+
+    let top = |m: &Mounted| m.top("Show picture");
+    let before = top(&m);
+    m.core.set_viewport(Size::new(Points(480.0), Points(400.0)));
+    m.settle();
+    assert_eq!(pages_read(&mut m, &newer), 1);
+    assert!(m.says("Line 201 of it."));
+    assert!((top(&m) - before).abs() < 0.5, "{} {before}", top(&m));
+}
+
+/// The notch moves nothing at the clamp, so the list is looked at on the next frame.
+#[test]
+fn a_press_leaves_a_wheel_notch_its_page() {
+    let mut m = between_pages(200);
+    drawn_at(&mut m, "PageDown");
+    m.sent.take();
+    m.notch(1.0);
+    m.tap("Larger");
+    m.settle();
+    assert_eq!(pages_read(&mut m, &page_of(201, 0, "")), 1);
+}
+
+/// The other way round, the notch comes while the press still has its scroll to make.
+#[test]
+fn a_wheel_notch_at_the_clamp_drops_the_scroll_of_a_press() {
+    for turns in 0..=2 {
+        let mut m = between_pages(1);
+        drawn_at(&mut m, "PageUp");
+        m.key("Home");
+        m.sent.take();
+        m.tap("Show code");
+        for _ in 0..turns {
+            m.turn();
+        }
+        m.notch(-1.0);
+        m.settle();
+        assert_eq!(m.offsets[&m.list()], 0.0, "after {turns}");
+        assert_eq!(pages_read(&mut m, &[]), 1, "after {turns}");
+    }
+}
+
+#[test]
+fn showing_a_button_beside_the_older_edge_reads_no_page() {
+    let mut m = between_pages(1);
+    drawn_at(&mut m, "PageUp");
+    m.press("Show code");
+    m.sent.take();
+    m.press("Show picture");
+    let list = m.core.measure(m.list()).expect("it is laid out").page.y.0;
+    let button = m.button("Show code").expect("the button shows");
+    let top = m.core.measure(button).expect("it is laid out").page.y.0;
+    let clear = LIST_TOP + RING_REACH;
+    assert!((clear..clear + 8.0).contains(&(top - list)), "{top}");
+    assert_eq!(pages_read(&mut m, &[]), 0);
+}
+
+/// The 50 events from `from`, newest first, where `at` holds `diagram`.
+fn page_of(from: u64, at: u64, diagram: &str) -> Vec<PageEvent> {
+    let event = |id| PageEvent {
+        id: EventId(id),
+        created_ms: 0,
+        run: None,
+        kind: PageEventKind::AssistantText,
+        text: if id == at {
+            diagram.to_owned()
+        } else {
+            format!("Line {id} of it.")
+        },
+        cut: false,
+        written: false,
+    };
+    (from..from + 50).rev().map(event).collect()
+}
+
+/// An answer starts in the model, and the list isn't told yet.
+fn a_row_comes(m: &mut Mounted) {
+    m.shell.chat.fixture_update(|_, runs| {
+        let run = RunId(7);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        let delta = "Later".into();
+        runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
+    });
+}
+
+/// The model's rows change before the list has them, so what was measured is no longer the place.
+#[test]
+fn rows_that_changed_since_the_press_drop_its_scroll() {
+    let (mut m, before) = drawn_low("Show code");
+    m.tap("Show code");
+    m.turn();
+    a_row_comes(&mut m);
+    m.settle();
+    assert_eq!(m.offsets, before);
+}
+
+/// The code of the diagram below grows it with no press and no change of rows, as an answer being
+/// written does.
+#[test]
+fn a_list_that_follows_its_end_goes_on_following_it() {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(40));
+    let mut m = Mounted::new(&[&[fenced(SVG), fenced(&long)].join("\n\n")]);
+    for _ in 0..2 {
+        let asked = m.next();
+        m.answer(asked, limited([440, 40]));
+    }
+    m.press("Larger");
+    let asked = m.next();
+    m.tell(|c, _| c.pictures.turn((RowKey::Event(EventId(1)), 1)));
+    let list = m.list();
+    let end = |m: &Mounted| m.core.measure(m.list()).unwrap().page.y.0;
+    assert!(m.top("Smaller") < end(&m), "the pressed button is above");
+    let before = m.offsets[&list];
+    m.answer(asked, limited([880, 80]));
+    assert!(m.offsets[&list] >= before, "it doesn't go back up");
+    assert_eq!(m.ask(|c| c.reading.get_untracked()), Reading::Following);
 }
 
 /// The picture that takes the room is then too near to give it back.
@@ -1511,4 +2034,50 @@ fn a_source_the_check_refuses_starts_no_worker() {
         let drawn = draw(source, Form { fit, ink }, &Cancel::new());
         assert!(matches!(drawn, Drawn::Refused), "{source}");
     }
+}
+
+/// What [`attempts`] makes of `answers`, given in turn, the last for good, and how many it took.
+fn attempted(answers: &[Result<u8, DrawError>]) -> (Result<u8, DrawError>, usize) {
+    attempted_in(TIME, answers)
+}
+
+/// The same, waiting `wait` for the slot.
+fn attempted_in(
+    wait: Duration,
+    answers: &[Result<u8, DrawError>],
+) -> (Result<u8, DrawError>, usize) {
+    let mut asked = 0;
+    let drawn = attempts(wait, || {
+        asked += 1;
+        answers[asked.min(answers.len()) - 1]
+    });
+    (drawn, asked)
+}
+
+#[test]
+fn only_a_drawing_that_ran_out_of_time_is_tried_again_and_once() {
+    let late = Err(DrawError::TimedOut);
+    assert_eq!(attempted(&[late, Ok(1)]), (Ok(1), 2));
+    assert_eq!(attempted(&[late]), (late, 2));
+    let busy = Err(DrawError::Busy);
+    assert_eq!(attempted(&[busy, late, busy, Ok(1)]), (Ok(1), 4));
+    for why in [
+        DrawError::Refused(Refusal::Incomplete),
+        DrawError::Lost,
+        DrawError::Unavailable,
+        DrawError::Cancelled,
+    ] {
+        assert_eq!(attempted(&[Err(why), Ok(1)]), (Err(why), 1));
+        assert_eq!(attempted(&[late, Err(why), Ok(1)]), (Err(why), 2));
+    }
+}
+
+/// The slot of a worker that outlives its end stays taken, so the second try never starts. The
+/// diagram has had its time, and isn't asked for again as one that only found the slot taken is.
+#[test]
+fn a_second_try_that_finds_no_slot_is_out_of_time() {
+    let (late, busy) = (Err(DrawError::TimedOut), Err(DrawError::Busy));
+    let now = Duration::ZERO;
+    assert_eq!(attempted_in(now, &[late, busy]), (late, 2));
+    assert_eq!(attempted_in(now, &[busy]), (busy, 1));
 }

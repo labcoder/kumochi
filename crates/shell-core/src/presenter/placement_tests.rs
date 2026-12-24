@@ -1,11 +1,12 @@
 //! Placement follows the presenter's real install, cut, recovery and resample paths.
 use super::{
     GENERATION, LIVE, Presenter, RUN, Shaper, Witness, acknowledge, arrive, begin,
-    bound_everywhere, commit, commit_frame, controls, data, described, header, kept, live, ms,
-    only_job, painted_rects, presenter, recovering, recovery, rect, settle, snapshot, step,
+    bound_everywhere, commit, commit_as, commit_frame, controls, data, described, header, kept,
+    live, ms, only_job, painted_rects, presenter, recovering, recovery, rect, settle, snapshot,
+    step,
 };
 use crate::presenter::{BACKING_RADIUS, Effect};
-use kumochi_protocol::message::{ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, SceneId};
+use kumochi_protocol::message::{ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, RunId, SceneId};
 use kumochi_scene::{
     Frame, WireId,
     geom::{Affine, Rect, Vec2},
@@ -65,6 +66,17 @@ fn activate_step(
     now: std::time::Instant,
 ) {
     let effects = commit(presenter, id, index, picture, now).expect("commit");
+    show(presenter, id, index, effects, now);
+}
+
+/// Prepares and activates one committed step.
+fn show(
+    presenter: &mut Presenter,
+    id: SceneId,
+    index: u32,
+    effects: Vec<Effect>,
+    now: std::time::Instant,
+) {
     presenter
         .completed(only_job(effects).run(&mut Shaper), now)
         .expect("prepare");
@@ -446,14 +458,14 @@ fn the_placement_count_rises_for_each_pose_placed_again_and_for_nothing_else() {
     acknowledge(&mut presenter, LIVE, 3, cut.cut.clone(), now).expect("cut the delayed rectangle");
     assert_eq!(
         placements(&presenter),
-        moved + 1,
-        "the kept peer moved in the cut"
+        moved,
+        "a cut that frees room moves nothing already drawn"
     );
 
     assert!(presenter.set_stage(stage()));
     assert_eq!(
         placements(&presenter),
-        moved + 3,
+        moved + 2,
         "a stage change places both again"
     );
 }
@@ -614,6 +626,17 @@ fn draw(
     canvas: [u16; 2],
     now: std::time::Instant,
 ) {
+    draw_as(presenter, RUN, id, others, canvas, now);
+}
+
+fn draw_as(
+    presenter: &mut Presenter,
+    run: RunId,
+    id: SceneId,
+    others: Others,
+    canvas: [u16; 2],
+    now: std::time::Instant,
+) {
     let mut header = header();
     header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
     header.begin.others = others;
@@ -628,7 +651,8 @@ fn draw(
     let picture = step(&format!(
         r#"{{"step":{{"id":"r","put":[{{"shape":{{"id":"r","kind":"rect","box":[0,0,{w},{h}]}}}}]}}}}"#
     ));
-    activate_step(presenter, id, 0, picture, now);
+    let effects = commit_as(presenter, run, id, 0, picture, now).expect("commit");
+    show(presenter, id, 0, effects, now);
 }
 
 /// Begins and activates a drawing with a declared canvas holding one diagram of two nodes.
@@ -743,15 +767,15 @@ fn a_kept_card_sits_beside_the_older_card_not_beside_its_ink() {
         "using the older ink as the obstacle would leave only 30 pixels between inks"
     );
     presenter.set_stage(at(0.0, 0.0, 998.0, 400.0));
-    assert_eq!(
-        shown_cards(&mut presenter),
-        [
-            Some(CardRect(at(279.0, 80.0, 440.0, 240.0))),
-            Some(CardRect(at(359.0, 80.0, 280.0, 240.0))),
-            None,
-            None,
-        ],
-        "both side bands are one pixel short; neither padding nor scale is sacrificed"
+    let [older, Some(kept), None, None] = shown_cards(&mut presenter) else {
+        panic!("two cards");
+    };
+    assert_eq!(older, Some(CardRect(at(279.0, 80.0, 440.0, 240.0))));
+    assert_eq!([kept.0.origin.x, kept.0.max().x], [0.0, 279.0]);
+    let height = 100.0 * (2.0 - 1.0 / 120.0) + 40.0;
+    assert!(
+        (kept.0.size.y - height).abs() < 1e-3,
+        "both side bands are one pixel short; scale is sacrificed, padding never: {kept:?}"
     );
 }
 
@@ -925,16 +949,25 @@ fn a_pixel_missing_on_each_side_of_a_wide_card_still_forces_the_fallback() {
             panic!("two cards");
         };
         assert_eq!(first.0.center(), Vec2::new(479.0, 200.0));
-        assert_eq!(second.0.center(), Vec2::new(479.0, 200.0));
+        assert!(!second.0.intersects(first.0));
         let inks = painted(&presenter);
         assert_eq!(inks.len(), 2);
         let (transform, _) = inks[1];
-        assert_eq!(transform.0[0].to_bits(), 1.2_f32.to_bits());
-        assert_eq!(transform.0[3].to_bits(), 1.2_f32.to_bits());
+        // A pixel less on that side, over its canvas.
+        let scale = 1.2 - 1.0 / f32::from(kept);
+        assert!((transform.0[0] - scale).abs() < 1e-5, "{transform:?}");
+        assert_eq!(transform.0[3].to_bits(), transform.0[0].to_bits());
     }
 }
 
 fn full_scale_trio(area: Rect, older: [u16; 2], kept: [u16; 2], scale: f32) -> [Rect; 3] {
+    let (cards, scales) = trio(area, older, kept);
+    assert_eq!(scales.map(f32::to_bits), [scale.to_bits(); 3]);
+    cards
+}
+
+/// An older card and two kept ones, and the scale of each.
+fn trio(area: Rect, older: [u16; 2], kept: [u16; 2]) -> ([Rect; 3], [f32; 3]) {
     let (mut presenter, now) = live();
     presenter.set_stage(area);
     draw(&mut presenter, LIVE, Others::Clear, older, now);
@@ -946,10 +979,11 @@ fn full_scale_trio(area: Rect, older: [u16; 2], kept: [u16; 2], scale: f32) -> [
     };
     let inks = painted(&presenter);
     assert_eq!(inks.len(), 3);
-    for (transform, _) in inks {
-        assert_eq!(transform.0[0].to_bits(), scale.to_bits());
-        assert_eq!(transform.0[3].to_bits(), scale.to_bits());
-    }
+    let scales = [0, 1, 2].map(|ink: usize| {
+        let (transform, _) = inks[ink];
+        assert_eq!(transform.0[3].to_bits(), transform.0[0].to_bits());
+        transform.0[0]
+    });
     let cards = [a.0, b.0, c.0];
     let rects = painted_rects(&presenter);
     assert_eq!(rects.len(), 3);
@@ -957,7 +991,7 @@ fn full_scale_trio(area: Rect, older: [u16; 2], kept: [u16; 2], scale: f32) -> [
         assert!(card.origin.x < ink.origin.x && card.origin.y < ink.origin.y);
         assert!(ink.max().x < card.max().x && ink.max().y < card.max().y);
     }
-    cards
+    (cards, scales)
 }
 
 #[test]
@@ -987,14 +1021,18 @@ fn a_fractional_top_keeps_the_exact_lower_then_upper_fits() {
 #[test]
 fn translating_a_stage_does_not_hide_a_pixel_missing_from_each_band() {
     let narrow = at(80.0 / 1.5 + 32.0, 40.0 / 1.5 + 32.0, 1134.0, 572.0);
-    let [_, second, third] = full_scale_trio(narrow, [436, 399], [163, 399], 4.0 / 3.0);
-    assert_eq!(second.origin, Vec2::new(523.666_7, narrow.origin.y));
-    assert_eq!(third, second);
-
     let short = at(32.0, 176.8, 960.0, 958.0);
-    let [_, second, third] = full_scale_trio(short, [1150, 468], [1150, 291], 0.8);
-    assert_eq!(second.origin, Vec2::new(32.0, 519.4));
-    assert_eq!(third, second);
+    for (area, older, kept, usual, missing) in [
+        (narrow, [436, 399], [163, 399], 4.0_f32 / 3.0, 1.0 / 163.0),
+        (short, [1150, 468], [1150, 291], 0.8, 1.0 / 291.0),
+    ] {
+        let (cards, [first, second, third]) = trio(area, older, kept);
+        assert_disjoint(&cards);
+        assert_eq!(first.to_bits(), usual.to_bits());
+        for scale in [second, third] {
+            assert!((scale - (usual - missing)).abs() < 1e-6, "{scale}");
+        }
+    }
 }
 
 #[test]
@@ -1273,7 +1311,9 @@ fn delayed_pair(presenter: &mut Presenter, now: std::time::Instant, delay: u16) 
         r#"{{"step":{{"id":"r","put":[{{"shape":{{"id":"r","kind":"rect","box":[0,0,200,100],"enter":"fade","dur":800,"delay":{delay}}}}}]}}}}"#
     ));
     activate_step(presenter, older, 0, picture, now);
-    draw(presenter, SceneId(22), Others::Keep, [120, 100], now);
+    // Another run's: one of the same run is placed clear of the delayed drawing from the start.
+    let run = RunId(6);
+    draw_as(presenter, run, SceneId(22), Others::Keep, [120, 100], now);
     presenter.frames.borrow_mut().shown = true;
     assert_only_centered_keep(presenter, now);
 }
@@ -1850,7 +1890,10 @@ fn a_newer_plate_stays_off_a_wide_stroke_and_ink_that_moves() {
             )
             .expect("begin");
             let picture = step(&format!(r#"{{"step":{{"id":"d","put":[{put}]}}}}"#));
-            activate_step(&mut presenter, id, 0, picture, now);
+            // Another run's, so the unfinished first one leaves it no place even when smaller.
+            let run = if id == next { RunId(6) } else { RUN };
+            let effects = commit_as(&mut presenter, run, id, 0, picture, now).expect("commit");
+            show(&mut presenter, id, 0, effects, now);
         }
         presenter.sample(1_000);
         presenter.frames.borrow_mut().shown = true;
@@ -1876,6 +1919,822 @@ fn a_newer_plate_stays_off_a_wide_stroke_and_ink_that_moves() {
         data(&mut presenter, replaced, now).expect("replaced");
         assert_eq!(covers(&presenter), picked != Some(next), "frozen: {older}");
     }
+}
+
+/// A row of the 600 by 360 canvas [`begin_row`] declares: at 2x it is 80 of the canvas's 720.
+fn row(name: &str, y: u16) -> kumochi_scene::Step {
+    step(&format!(
+        r#"{{"step":{{"id":"{name}","put":[{{"shape":{{"id":"{name}","kind":"rect","box":[200,{y},200,40]}}}}]}}}}"#
+    ))
+}
+
+/// The stage of a 2560 by 1440 display, with 288 free below a centred canvas's card.
+const DISPLAY: Rect = Rect {
+    origin: Vec2::new(32.0, 32.0),
+    size: Vec2::new(2496.0, 1336.0),
+};
+/// Where [`row`] at 10 paints in a canvas centred on [`DISPLAY`].
+const CENTRED: Rect = Rect {
+    origin: Vec2::new(1080.0, 360.0),
+    size: Vec2::new(400.0, 80.0),
+};
+/// And where it paints in one centred below the card round a first row, which ends at 460.
+const BELOW: Rect = Rect {
+    origin: Vec2::new(1080.0, 574.0),
+    size: Vec2::new(400.0, 80.0),
+};
+
+fn begin_row(
+    presenter: &mut Presenter,
+    run: RunId,
+    id: SceneId,
+    others: Others,
+    now: std::time::Instant,
+) {
+    let mut header = header();
+    header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+    header.begin.others = others;
+    header.begin.size = Some([600.0, 360.0].map(|axis| axis.try_into().expect("canvas axis")));
+    let begin = DataToShell::SceneBegin { scene: id, header };
+    data(presenter, begin, now).expect("begin");
+    let effects = commit_as(presenter, run, id, 0, row("r0", 10), now).expect("commit");
+    show(presenter, id, 0, effects, now);
+}
+
+fn end(presenter: &mut Presenter, id: SceneId, now: std::time::Instant) {
+    let ended = DataToShell::SceneEnd {
+        run: RUN,
+        scene: id,
+        complete: true,
+    };
+    data(presenter, ended, now).expect("the call ended");
+}
+
+fn settled(presenter: &mut Presenter) -> Vec<Rect> {
+    presenter.sample(60_000);
+    painted_rects(presenter)
+}
+
+fn down(rect: Rect, by: f32) -> Rect {
+    Rect {
+        origin: rect.origin + Vec2::new(0.0, by),
+        ..rect
+    }
+}
+
+/// Mutations: look only beside the reserved card; never count a drawing as finished; count one
+/// as being drawn again while an edit's steps wait.
+#[test]
+fn a_second_drawing_goes_beside_a_finished_one_whose_canvas_leaves_no_room_and_stays() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(DISPLAY);
+    let next = SceneId(LIVE.0 + 1);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    end(&mut presenter, LIVE, now);
+    begin_row(&mut presenter, RUN, next, Others::Keep, now);
+    assert_eq!(settled(&mut presenter), [CENTRED, BELOW]);
+
+    activate_step(&mut presenter, next, 1, row("r1", 100), now);
+    assert_eq!(
+        settled(&mut presenter),
+        [CENTRED, BELOW, down(BELOW, 180.0)],
+        "its own step doesn't move it"
+    );
+    end(&mut presenter, next, now);
+    presenter.set_stage(at(32.0, 32.0, 2400.0, 1336.0));
+    presenter.set_stage(DISPLAY);
+    assert_eq!(
+        settled(&mut presenter),
+        [CENTRED, BELOW, down(BELOW, 180.0)],
+        "a stage change finds the same room"
+    );
+    let edit = commit(&mut presenter, LIVE, 1, row("r1", 40), now).expect("commit");
+    end(&mut presenter, LIVE, now);
+    activate_step(&mut presenter, next, 2, row("r2", 30), now);
+    let rows = [BELOW, down(BELOW, 180.0), down(BELOW, 40.0)];
+    assert_eq!(
+        settled(&mut presenter)[1..],
+        rows,
+        "a waiting edit doesn't move it"
+    );
+    // The first grows by that edit: 60 of the 114 left between them is taken, then the rest.
+    show(&mut presenter, LIVE, 1, edit, now);
+    assert_eq!(
+        settled(&mut presenter)[2..],
+        rows,
+        "nor does one that leaves it clear"
+    );
+    activate_step(&mut presenter, LIVE, 2, row("r2", 60), now);
+    assert_eq!(
+        settled(&mut presenter)[3..],
+        rows.map(|row| down(row, 50.0))
+    );
+}
+
+/// Mutation: look beside the reserved cards again before keeping the place it has.
+#[test]
+fn a_drawing_beside_what_the_first_shows_stays_when_a_wider_place_opens() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(32.0, 32.0, 3800.0, 1336.0));
+    let ids = [0, 1, 2, 3].map(|more| SceneId(LIVE.0 + more));
+    for (id, others) in
+        ids.into_iter()
+            .zip([Others::Clear, Others::Keep, Others::Keep, Others::Keep])
+    {
+        begin_row(&mut presenter, RUN, id, others, now);
+        end(&mut presenter, id, now);
+        settled(&mut presenter);
+    }
+    let drawn = settled(&mut presenter);
+    assert_disjoint(&drawn);
+    let [first, _, third, fourth] = drawn[..] else {
+        panic!("four rows");
+    };
+    assert_eq!(fourth.origin, first.origin + Vec2::new(0.0, 214.0));
+    let scenes = vec![ids[1]];
+    data(&mut presenter, DataToShell::ScenesRemoved { scenes }, now).expect("removed");
+    assert_eq!(settled(&mut presenter), [first, third, fourth]);
+}
+
+/// Mutations: count a drawing as written before a later one of its run draws, or when another
+/// run's does; move a drawing that is on screen over another at its own next step.
+#[test]
+fn a_drawing_shown_over_another_runs_unfinished_one_never_jumps() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(DISPLAY);
+    let next = SceneId(LIVE.0 + 1);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    begin_row(&mut presenter, RunId(6), next, Others::Keep, now);
+    assert_eq!(settled(&mut presenter), [CENTRED, CENTRED], "as before");
+
+    end(&mut presenter, LIVE, now);
+    end(&mut presenter, next, now);
+    activate_step(&mut presenter, next, 1, row("r1", 60), now);
+    assert_eq!(
+        settled(&mut presenter),
+        [CENTRED, CENTRED, down(CENTRED, 100.0)],
+        "finishing the first moves nothing already on screen"
+    );
+}
+
+/// The stage under the dock on a 2560 by 1440 display: a centred canvas starts at 412.5.
+const UNDER_DOCK: Rect = Rect {
+    origin: Vec2::new(32.0, 177.0),
+    size: Vec2::new(2496.0, 1191.0),
+};
+
+fn begin_empty(presenter: &mut Presenter, id: SceneId, others: Others, now: std::time::Instant) {
+    let mut header = header();
+    header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+    header.begin.others = others;
+    header.begin.size = Some([600.0, 360.0].map(|axis| axis.try_into().expect("canvas axis")));
+    let begin = DataToShell::SceneBegin { scene: id, header };
+    data(presenter, begin, now).expect("begin");
+}
+
+fn prepare_row(
+    presenter: &mut Presenter,
+    id: SceneId,
+    index: u32,
+    y: u16,
+    now: std::time::Instant,
+) {
+    let effects = commit(presenter, id, index, row(&format!("r{index}"), y), now).expect("commit");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepare");
+}
+
+/// Mutations: count a drawing as unfinished until its call ends; leave out the steps it hasn't
+/// shown; ask for room for the second one's whole canvas.
+#[test]
+fn two_drawings_of_one_reply_stay_apart_in_either_order_and_never_move() {
+    // Below a card whose last row is at 20 a canvas's 760 fits. Below one at 55 only 745 is left.
+    for [first, second] in [[20, 55], [55, 20]] {
+        for together in [true, false] {
+            let (mut presenter, now) = live();
+            presenter.set_stage(UNDER_DOCK);
+            let ids = [LIVE, SceneId(LIVE.0 + 1)];
+            let consume = |presenter: &mut Presenter, id, index| {
+                presenter
+                    .consume_ready(id, index, now, 0, 0)
+                    .expect("activate");
+                settled(presenter)
+            };
+            for (id, others, last) in [
+                (ids[0], Others::Clear, first),
+                (ids[1], Others::Keep, second),
+            ] {
+                begin_empty(&mut presenter, id, others, now);
+                for (index, y) in [(0, 10), (1, last)] {
+                    prepare_row(&mut presenter, id, index, y, now);
+                    if !together {
+                        consume(&mut presenter, id, index);
+                    }
+                }
+                if !together {
+                    end(&mut presenter, id, now);
+                }
+            }
+            if together {
+                consume(&mut presenter, ids[0], 0);
+                let shown = consume(&mut presenter, ids[1], 0);
+                consume(&mut presenter, ids[0], 1);
+                let drawn = consume(&mut presenter, ids[1], 1);
+                assert_eq!([drawn[0], drawn[2]], shown[..], "nothing shown moves");
+                for id in ids {
+                    end(&mut presenter, id, now);
+                }
+            }
+            let drawn = settled(&mut presenter);
+            let [upper, lower] = [&drawn[..2], &drawn[2..]].map(|rows| rows[0].union(rows[1]));
+            assert_eq!(upper.origin, Vec2::new(1080.0, 432.5));
+            assert!(
+                lower.origin.y >= upper.max().y + 40.0,
+                "their cards are apart: {first} then {second}, together: {together}"
+            );
+        }
+    }
+}
+
+/// Mutations: leave out a first drawing whose entrance is delayed, or that hasn't started; leave
+/// it out only when the stage changes.
+#[test]
+fn a_second_drawing_is_clear_of_a_first_whose_ink_comes_later() {
+    let cases = [(200, true), (800, true), (0, false)];
+    for ((delay, started), across) in cases.into_iter().flat_map(|c| [(c, 0.0), (c, 1.0)]) {
+        let (mut presenter, now) = live();
+        presenter.set_stage(UNDER_DOCK);
+        let next = SceneId(LIVE.0 + 1);
+        begin_empty(&mut presenter, LIVE, Others::Clear, now);
+        let picture = step(&format!(
+            r#"{{"step":{{"id":"r0","put":[{{"shape":{{"id":"r0","kind":"rect","box":[200,10,200,40],"enter":"fade","dur":100,"delay":{delay}}}}}]}}}}"#
+        ));
+        let effects = commit(&mut presenter, LIVE, 0, picture, now).expect("commit");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("prepare");
+        let start = |presenter: &mut Presenter, id| {
+            presenter.consume_ready(id, 0, now, 0, 0).expect("activate");
+        };
+        if started {
+            start(&mut presenter, LIVE);
+        }
+        prepare_second(&mut presenter, next, now);
+        start(&mut presenter, next);
+        presenter.frames.borrow_mut().shown = true;
+        presenter.sample(0);
+        let mut before = painted_rects(&presenter);
+        let moved = UNDER_DOCK.origin + Vec2::new(across, 0.0);
+        presenter.set_stage(Rect {
+            origin: moved,
+            ..UNDER_DOCK
+        });
+        before.last_mut().expect("the second's ink").origin.x += across;
+        if !started {
+            start(&mut presenter, LIVE);
+        }
+        let after = settled(&mut presenter);
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].origin, Vec2::new(1080.0 + across, 432.5));
+        assert!(after[1].origin.y >= after[0].max().y + 40.0, "{delay}");
+        assert_eq!(before.last(), Some(&after[1]), "only the stage moves it");
+    }
+}
+
+fn prepare_second(presenter: &mut Presenter, id: SceneId, now: std::time::Instant) {
+    begin_empty(presenter, id, Others::Keep, now);
+    prepare_row(presenter, id, 0, 10, now);
+}
+
+/// Mutation: search beside the reserved card of now, without the steps already prepared.
+#[test]
+fn a_second_drawing_leaves_room_for_the_firsts_prepared_growth() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    draw(&mut presenter, LIVE, Others::Clear, [100, 100], now);
+    let growth = step(
+        r#"{"step":{"id":"more","put":[{"shape":{"id":"more","kind":"rect","box":[100,0,100,100]}}]}}"#,
+    );
+    let effects = commit(&mut presenter, LIVE, 1, growth, now).expect("commit");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepare");
+    let next = SceneId(LIVE.0 + 1);
+    draw(&mut presenter, next, Others::Keep, [120, 100], now);
+    let second = *settled(&mut presenter).last().expect("the second's ink");
+    presenter
+        .consume_ready(LIVE, 1, now, 0, 0)
+        .expect("activate");
+    let after = settled(&mut presenter);
+    assert_eq!(after.last(), Some(&second), "the first grows beside it");
+    assert_disjoint(&[after[0].union(after[1]), second]);
+}
+
+/// Mutation: don't wait for a first drawing that is replacing another.
+#[test]
+fn a_second_drawing_waits_for_a_first_still_replacing_another() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(UNDER_DOCK);
+    let generation = presenter.generation.expect("live");
+    let [first, second] = [1, 2].map(|more| SceneId(LIVE.0 + more));
+    begin_row(&mut presenter, RunId(1), LIVE, Others::Clear, now);
+    settled(&mut presenter);
+    let marker = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: first,
+    };
+    data(&mut presenter, marker, now).expect("replace");
+    begin_empty(&mut presenter, first, Others::Clear, now);
+    prepare_row(&mut presenter, first, 0, 10, now);
+    prepare_second(&mut presenter, second, now);
+    let limit = now + std::time::Duration::from_millis(250);
+    assert_eq!(presenter.waits_for_older(second), Some(limit));
+    presenter.advance(generation, now).expect("advance");
+    assert_eq!(presenter.scenes[&second].view.activated(), 0);
+    let shown = settled(&mut presenter);
+    assert_eq!(presenter.waits_for_older(second), None);
+    presenter.advance(generation, now).expect("advance");
+    let both = settled(&mut presenter);
+    assert_eq!(both[..1], shown[..]);
+    assert!(both[1].origin.y >= both[0].max().y + 40.0);
+}
+
+/// The same display with the chat open: a centred canvas starts at 602.5.
+const OVER_CHAT: Rect = Rect {
+    origin: Vec2::new(32.0, 597.0),
+    size: Vec2::new(2496.0, 771.0),
+};
+
+/// The first drawing's rows across its whole canvas, which leave less beside them than below.
+fn wide_row(name: &str, y: u16) -> kumochi_scene::Step {
+    step(&format!(
+        r#"{{"step":{{"id":"{name}","put":[{{"shape":{{"id":"{name}","kind":"rect","box":[0,{y},600,40]}}}}]}}}}"#
+    ))
+}
+
+/// Shows a drawing whose ink ends at `last` plus 40, then a second one, and returns what is
+/// painted and the scale of the second.
+fn over_chat(
+    stage: Rect,
+    last: u16,
+    second: kumochi_scene::Step,
+) -> (Presenter, std::time::Instant, f32) {
+    let (mut presenter, now) = live();
+    presenter.set_stage(stage);
+    begin_empty(&mut presenter, LIVE, Others::Clear, now);
+    activate_step(&mut presenter, LIVE, 0, wide_row("r0", 10), now);
+    activate_step(&mut presenter, LIVE, 1, wide_row("r1", last), now);
+    let next = SceneId(LIVE.0 + 1);
+    begin_empty(&mut presenter, next, Others::Keep, now);
+    activate_step(&mut presenter, next, 0, second, now);
+    presenter.sample(60_000);
+    let scale = scale_of(&presenter, next);
+    (presenter, now, scale)
+}
+
+fn scale_of(presenter: &Presenter, id: SceneId) -> f32 {
+    let frames = presenter.frames.borrow();
+    let mut slots = frames.slots.iter().flatten();
+    let (_, slot) = slots.find(|(peer, _)| *peer == id).expect("its slot");
+    slot.frame.items()[0].transform.0[0]
+}
+
+/// Mutations: never shrink; take the first free region instead of the largest; fit it again at
+/// each step.
+#[test]
+fn a_second_drawing_shrinks_beside_the_first_when_the_chat_is_open_and_keeps_its_size() {
+    type Row = fn(&str, u16) -> kumochi_scene::Step;
+    let cases: [(Row, u16, u16, f32); 4] = [
+        (wide_row, 20, 55, 565.5 / 360.0),
+        (wide_row, 55, 20, 495.5 / 360.0),
+        // Narrower ones leave more at their left.
+        (row, 20, 55, 988.0 / 600.0),
+        (row, 55, 20, 988.0 / 600.0),
+    ];
+    for (row_of, first, second, scale) in cases {
+        let (mut presenter, now) = live();
+        presenter.set_stage(OVER_CHAT);
+        let next = SceneId(LIVE.0 + 1);
+        begin_empty(&mut presenter, LIVE, Others::Clear, now);
+        begin_empty(&mut presenter, next, Others::Keep, now);
+        let kept: Row = row;
+        for (id, row_of, last) in [(LIVE, row_of, first), (next, kept, second)] {
+            for (index, y) in [(0, 10), (1, last)] {
+                let picture = row_of(&format!("r{index}"), y);
+                let effects = commit(&mut presenter, id, index, picture, now).expect("commit");
+                presenter
+                    .completed(only_job(effects).run(&mut Shaper), now)
+                    .expect("prepare");
+            }
+        }
+        let mut consume = |id, index| {
+            presenter
+                .consume_ready(id, index, now, 0, 0)
+                .expect("activate");
+            settled(&mut presenter)
+        };
+        consume(LIVE, 0);
+        let shown = consume(next, 0);
+        consume(LIVE, 1);
+        let drawn = consume(next, 1);
+        assert_eq!([drawn[0], drawn[2]], shown[..], "nothing shown moves");
+        let [older, newer] = [&drawn[..2], &drawn[2..]].map(|rows| rows[0].union(rows[1]));
+        assert_eq!(older.origin.y.to_bits(), 642.5_f32.to_bits());
+        for ink in &drawn[..2] {
+            assert_eq!(ink.size.y.to_bits(), 80.0_f32.to_bits(), "its usual size");
+        }
+        for ink in &drawn[2..] {
+            assert!((ink.size.y - 40.0 * scale).abs() < 0.01, "{first}: {ink:?}");
+        }
+        let apart = Vec2::new(39.9, 39.9);
+        let around = Rect {
+            origin: older.origin - apart,
+            size: older.size + apart * 2.0,
+        };
+        assert!(!around.intersects(newer), "{first} then {second}");
+    }
+}
+
+/// Mutations: drop either limit; leave out how far the words are already scaled, by themselves or
+/// by what holds them or by its fit, or how far they once were; always round the scale down.
+#[test]
+fn a_second_drawing_too_small_to_read_is_centred_at_its_usual_size() {
+    let usual = 2.0_f32.to_bits();
+    let (.., least) = over_chat(OVER_CHAT, 86, row("r0", 10));
+    assert!((least - 433.5 / 360.0).abs() < 1e-5, "{least}");
+    let (.., past) = over_chat(OVER_CHAT, 87, row("r0", 10));
+    assert_eq!(past.to_bits(), usual, "under 60% of its size");
+
+    let words = |size, more: &str| {
+        let text = format!(
+            r#"{{"step":{{"id":"t","put":[{{"text":{{"id":"t","at":[200,10],"text":"hi","size":{size}}}}}{more}]}}}}"#
+        );
+        let (.., scale) = over_chat(OVER_CHAT, 55, step(&text));
+        scale
+    };
+    assert!((words(9, "") - 495.5 / 360.0).abs() < 1e-5, "12.4 px");
+    assert_eq!(words(8, "").to_bits(), usual, "they would be 11 px");
+    let halved = r#",{"anim":{"target":"t","track":"scale","keys":[[0,1],[100,0.5]]}}"#;
+    assert_eq!(
+        words(16, halved).to_bits(),
+        1.0_f32.to_bits(),
+        "and so would these"
+    );
+    let grown = r#",{"anim":{"target":"t","track":"scale","keys":[[0,0.5],[2000,0.5],[2100,1]]}}"#;
+    assert_eq!(
+        words(16, grown).to_bits(),
+        usual,
+        "and these, for two seconds"
+    );
+    let held = r#"{"step":{"id":"t","put":[{"diagram":{"id":"d","enter":"none"}},{"text":{"id":"t","in":"d","at":[200,10],"text":"hi","size":16}},{"anim":{"target":"d","track":"scale","keys":[[0,0.5],[2000,0.5],[2100,1]]}}]}}"#;
+    let (.., scale) = over_chat(OVER_CHAT, 55, step(held));
+    assert_eq!(scale.to_bits(), usual, "or in a diagram that is");
+
+    // Five of these nodes need the diagram shrunk to fit its canvas, and four don't.
+    for (nodes, limited) in [(4, true), (5, false)] {
+        let edge = |n| {
+            format!(
+                r#"{{"edge":{{"id":"e{n}","from":"n{n}","to":"n{}"}}}},"#,
+                n + 1
+            )
+        };
+        let nodes: String = (0..nodes)
+            .map(|n| {
+                format!(r#"{{"node":{{"id":"n{n}","in":"d","label":"A longer label {n}"}}}},"#)
+            })
+            .chain((0..nodes - 1).map(edge))
+            .collect();
+        let picture = format!(
+            r#"{{"step":{{"id":"t","put":[{{"diagram":{{"id":"d","dir":"right"}}}},{nodes}{{"text":{{"id":"t","in":"d","at":[0,0],"text":"hi","size":10}}}}]}}}}"#
+        );
+        let (presenter, ..) = over_chat(OVER_CHAT, 55, step(&picture));
+        let view = &presenter.scenes[&SceneId(LIVE.0 + 1)].view;
+        let most = view.band().expect("a place").most;
+        assert_eq!(most.is_finite(), limited, "{most}");
+    }
+
+    let exact = Rect {
+        size: Vec2::new(2496.0, 860.0),
+        ..OVER_CHAT
+    };
+    let text =
+        r#"{"step":{"id":"t","put":[{"text":{"id":"t","at":[200,10],"text":"hi","size":8}}]}}"#;
+    let (.., scale) = over_chat(exact, 55, step(text));
+    assert_eq!(scale.to_bits(), 1.5_f32.to_bits(), "exactly 12 px");
+}
+
+/// Mutation: try its last place at its last size.
+#[test]
+fn a_second_drawing_not_yet_shown_takes_its_usual_size_when_room_opens() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(OVER_CHAT);
+    let next = SceneId(LIVE.0 + 1);
+    begin_empty(&mut presenter, LIVE, Others::Clear, now);
+    activate_step(&mut presenter, LIVE, 0, wide_row("r0", 55), now);
+    settled(&mut presenter);
+    begin_empty(&mut presenter, next, Others::Keep, now);
+    activate_step(&mut presenter, next, 0, row("r0", 10), now);
+    let scale = |presenter: &Presenter| {
+        let (card, _) = presenter.scenes[&next]
+            .view
+            .card_geometry()
+            .expect("a card");
+        (card.0.size.y - 40.0) / 360.0
+    };
+    assert!(scale(&presenter) < 1.5);
+    presenter.set_stage(UNDER_DOCK);
+    assert_eq!(scale(&presenter).to_bits(), 2.0_f32.to_bits());
+    presenter.set_stage(OVER_CHAT);
+    assert!(scale(&presenter) < 1.5);
+    let scenes = vec![LIVE];
+    data(&mut presenter, DataToShell::ScenesRemoved { scenes }, now).expect("removed");
+    let alone = settled(&mut presenter);
+    assert_eq!(alone, [at(1080.0, 642.5, 400.0, 80.0)]);
+}
+
+/// Mutation: let the scale that fits a band round up.
+#[test]
+fn a_drawing_fits_every_band_at_the_scale_that_fits_it_there() {
+    let (mut presenter, now) = live();
+    draw(&mut presenter, LIVE, Others::Clear, [100, 960], now);
+    let layout = &presenter.scenes[&LIVE].rest;
+    for height in 0_u16..2000 {
+        let free = at(0.0, 0.0, 4000.0, 1000.0 + f32::from(height) / 100.0);
+        let stage = at(0.0, 0.0, 4000.0, 4000.0);
+        assert!(layout.fitted(stage, free.into()).is_some(), "{height}");
+    }
+}
+
+/// Mutation: size it again when it next shows something, or keep the size of a stage that is gone.
+#[test]
+fn a_smaller_drawing_emptied_and_drawn_again_keeps_its_size() {
+    let next = SceneId(LIVE.0 + 1);
+    let (mut presenter, now, scale) = over_chat(OVER_CHAT, 55, row("r0", 10));
+    assert!(scale < 1.5, "{scale}");
+    let scenes = vec![LIVE];
+    data(&mut presenter, DataToShell::ScenesRemoved { scenes }, now).expect("removed");
+    settled(&mut presenter);
+    let empty = step(r#"{"step":{"id":"empty","remove":["r0"]}}"#);
+    activate_step(&mut presenter, next, 1, empty, now);
+    assert_eq!(settled(&mut presenter), []);
+    activate_step(&mut presenter, next, 2, row("r2", 10), now);
+    settled(&mut presenter);
+    assert_eq!(scale_of(&presenter, next).to_bits(), scale.to_bits());
+
+    let empty = step(r#"{"step":{"id":"none","remove":["r2"]}}"#);
+    activate_step(&mut presenter, next, 3, empty, now);
+    settled(&mut presenter);
+    presenter.set_stage(UNDER_DOCK);
+    activate_step(&mut presenter, next, 4, row("r4", 10), now);
+    settled(&mut presenter);
+    assert_eq!(scale_of(&presenter, next).to_bits(), 2.0_f32.to_bits());
+}
+
+/// Mutations: shrink a drawing at its own next step; let one grow back there; keep the size of a
+/// stage that is gone.
+#[test]
+fn a_second_drawing_is_sized_for_each_stage_and_keeps_its_size_on_it() {
+    let next = SceneId(LIVE.0 + 1);
+    let (mut presenter, now, usual) = over_chat(UNDER_DOCK, 55, row("r0", 10));
+    assert_eq!(usual.to_bits(), 2.0_f32.to_bits());
+    presenter.set_stage(OVER_CHAT);
+    let apart = settled(&mut presenter);
+    assert!(apart[2].origin.y >= apart[1].max().y + 40.0);
+    let smaller = scale_of(&presenter, next);
+    assert!((smaller - 495.5 / 360.0).abs() < 1e-5, "{smaller}");
+    activate_step(&mut presenter, next, 1, row("r1", 60), now);
+    assert_eq!(settled(&mut presenter)[..3], apart[..]);
+    presenter.set_stage(UNDER_DOCK);
+    settled(&mut presenter);
+    assert_eq!(scale_of(&presenter, next).to_bits(), usual.to_bits());
+    presenter.set_stage(OVER_CHAT);
+    settled(&mut presenter);
+    let outside = step(
+        r#"{"step":{"id":"out","put":[{"shape":{"id":"out","kind":"rect","box":[200,360,200,60]}}]}}"#,
+    );
+    activate_step(&mut presenter, next, 2, outside, now);
+    settled(&mut presenter);
+    assert_eq!(scale_of(&presenter, next).to_bits(), smaller.to_bits());
+}
+
+/// Mutation: put the second drawing at the bottom though it still covers what the first shows.
+#[test]
+fn two_drawings_on_a_stage_too_short_for_both_are_centred_and_never_move() {
+    let (mut presenter, now) = live();
+    // The same display with the chat open.
+    presenter.set_stage(at(32.0, 597.0, 2496.0, 771.0));
+    let next = SceneId(LIVE.0 + 1);
+    let centred = down(CENTRED, 282.5);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    // Then even a drawing at 60% of its size has no room.
+    let tall = step(
+        r#"{"step":{"id":"tall","put":[{"shape":{"id":"tall","kind":"rect","box":[0,60,600,90]}}]}}"#,
+    );
+    activate_step(&mut presenter, LIVE, 1, tall, now);
+    begin_row(&mut presenter, RUN, next, Others::Keep, now);
+    let first = [centred, at(680.0, 742.5, 1200.0, 180.0)];
+    assert_eq!(settled(&mut presenter), [first[0], first[1], centred]);
+    activate_step(&mut presenter, next, 1, row("r1", 60), now);
+    end(&mut presenter, LIVE, now);
+    end(&mut presenter, next, now);
+    assert_eq!(
+        settled(&mut presenter),
+        [first[0], first[1], centred, down(centred, 100.0)]
+    );
+}
+
+/// Mutation: centre a drawing that grows into another when no other place is clear.
+#[test]
+fn a_drawing_that_grows_into_another_with_nowhere_clear_to_go_stays() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(UNDER_DOCK);
+    let next = SceneId(LIVE.0 + 1);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    activate_step(&mut presenter, LIVE, 1, row("r1", 55), now);
+    begin_row(&mut presenter, RUN, next, Others::Keep, now);
+    let before = settled(&mut presenter);
+    assert_eq!(before[2].origin, Vec2::new(1080.0, 648.0), "at the bottom");
+    activate_step(&mut presenter, next, 1, row("r1", 0), now);
+    let after = settled(&mut presenter);
+    assert_eq!(after[..3], before[..]);
+    assert_eq!(
+        after[3],
+        down(before[2], -20.0),
+        "its card now covers the first's"
+    );
+}
+
+/// Mutations: don't wait; wait past the limit, or for a drawing that is gone, stopped or another
+/// run's; sleep past the end of the wait.
+#[test]
+fn a_second_drawing_waits_briefly_for_the_firsts_steps() {
+    let next = SceneId(LIVE.0 + 1);
+    let shown = |presenter: &Presenter| presenter.scenes[&next].view.activated();
+    let ms = std::time::Duration::from_millis;
+    let waiting = |run: RunId| {
+        let (mut presenter, now) = live();
+        presenter.set_stage(UNDER_DOCK);
+        begin_empty(&mut presenter, LIVE, Others::Clear, now);
+        prepare_row(&mut presenter, LIVE, 0, 10, now);
+        let late = commit(&mut presenter, LIVE, 1, row("r1", 60), now).expect("commit");
+        begin_empty(&mut presenter, next, Others::Keep, now);
+        let effects = commit_as(&mut presenter, run, next, 0, row("r0", 10), now).expect("commit");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("prepare");
+        let generation = presenter.generation.expect("live");
+        presenter.advance(generation, now).expect("advance");
+        (presenter, now, generation, only_job(late))
+    };
+
+    let (mut presenter, now, generation, late) = waiting(RUN);
+    assert_eq!(shown(&presenter), 0);
+    let ready = now + ms(20);
+    presenter
+        .completed(late.run(&mut Shaper), ready)
+        .expect("prepare");
+    assert!(presenter.next_wake(ready).is_some_and(|at| at <= ready));
+    presenter.advance(generation, ready).expect("advance");
+    assert_eq!(shown(&presenter), 1, "the first's last step is ready");
+
+    let (mut presenter, now, generation, _never) = waiting(RUN);
+    let [before, limit] = [249, 250].map(|after| now + ms(after));
+    presenter.advance(generation, before).expect("advance");
+    assert_eq!(shown(&presenter), 0);
+    presenter.sample(60_000);
+    assert_eq!(presenter.next_wake(before), Some(limit));
+    presenter.advance(generation, limit).expect("advance");
+    assert_eq!(shown(&presenter), 1, "it never becomes ready");
+    let drawn = settled(&mut presenter);
+    assert_eq!(drawn[0], drawn[1], "so how far it reaches isn't known");
+
+    let (mut presenter, now, generation, _never) = waiting(RUN);
+    let other = SceneId(LIVE.0 + 2);
+    begin_empty(&mut presenter, other, Others::Keep, now);
+    let effects = commit_as(&mut presenter, RunId(6), other, 0, row("r0", 10), now);
+    presenter
+        .completed(only_job(effects.expect("commit")).run(&mut Shaper), now)
+        .expect("prepare");
+    presenter.advance(generation, now).expect("advance");
+    assert_eq!(shown(&presenter), 0);
+    let bound = presenter.scenes[&other].view.activated();
+    assert_eq!(bound, 1, "another run's third doesn't wait");
+
+    let (mut presenter, now) = live();
+    begin_empty(&mut presenter, LIVE, Others::Clear, now);
+    prepare_row(&mut presenter, LIVE, 0, 10, now);
+    let _never = commit(&mut presenter, LIVE, 1, row("r1", 60), now).expect("commit");
+    begin_empty(&mut presenter, next, Others::Keep, now);
+    let frame = DataToShell::SceneStepCommit {
+        run: RUN,
+        scene: next,
+        index: 0,
+        step: row("r0", 10),
+        speech: None,
+    };
+    let effects = arrive(&mut presenter, frame, now).expect("commit");
+    presenter
+        .completed(super::only_admission(effects).run(), now + ms(100))
+        .expect("admit");
+    let until = presenter.waits_for_older(next);
+    assert_eq!(until, Some(now + ms(250)), "however long admission takes");
+
+    let (mut presenter, now) = live();
+    begin_empty(&mut presenter, LIVE, Others::Clear, now);
+    let _never = commit(&mut presenter, LIVE, 0, row("r0", 10), now).expect("commit");
+    begin_empty(&mut presenter, next, Others::Clear, now);
+    prepare_row(&mut presenter, next, 0, 10, now);
+    let until = presenter.waits_for_older(next);
+    assert_eq!(until, None, "one that keeps nothing doesn't wait");
+
+    let (mut presenter, now, generation, _never) = waiting(RUN);
+    let scenes = vec![LIVE];
+    data(&mut presenter, DataToShell::ScenesRemoved { scenes }, now).expect("removed");
+    presenter.advance(generation, now).expect("advance");
+    assert_eq!(shown(&presenter), 1, "the first is dismissed");
+
+    let (mut presenter, now, generation, _never) = waiting(RUN);
+    presenter.stop(RUN, now).expect("stop");
+    presenter
+        .advance(generation, now + ms(250))
+        .expect("advance");
+    assert_eq!(shown(&presenter), 0, "Stop ends the second too");
+    assert!(presenter.waits_for_older(next).is_none());
+
+    let (mut presenter, now, ..) = waiting(RUN);
+    presenter.clear(now).expect("clear");
+    assert!(presenter.scenes.is_empty(), "erase takes both");
+
+    let (mut presenter, now, _, _never) = waiting(RunId(6));
+    assert_eq!(shown(&presenter), 1, "another run's doesn't wait");
+    let third = SceneId(LIVE.0 + 2);
+    begin_empty(&mut presenter, third, Others::Keep, now);
+    prepare_row(&mut presenter, third, 0, 10, now);
+    let waits = [next, third].map(|id| presenter.waits_for_older(id));
+    assert_eq!(waits, [None, Some(now + ms(250))], "only first ink waits");
+}
+
+/// Mutation: place again only the drawings after the one about to show.
+#[test]
+fn a_drawing_not_yet_shown_when_the_first_finishes_goes_beside_it() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(DISPLAY);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    assert_eq!(settled(&mut presenter), [CENTRED]);
+    let next = SceneId(LIVE.0 + 1);
+    begin_row(&mut presenter, RunId(6), next, Others::Keep, now);
+    end(&mut presenter, LIVE, now);
+    assert_eq!(settled(&mut presenter), [CENTRED, BELOW]);
+}
+
+/// Mutations: ignore the end of the first's call; count it as unwritten again once an edit ends.
+#[test]
+fn a_later_runs_drawing_goes_beside_a_finished_one_even_while_an_edit_waits() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(DISPLAY);
+    let next = SceneId(LIVE.0 + 1);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    end(&mut presenter, LIVE, now);
+    let _unprepared = commit(&mut presenter, LIVE, 1, row("r1", 40), now).expect("commit");
+    end(&mut presenter, LIVE, now);
+    begin_row(&mut presenter, RunId(6), next, Others::Keep, now);
+    assert_eq!(settled(&mut presenter), [CENTRED, BELOW]);
+}
+
+/// Mutation: count a stopped or a reopened drawing as still being drawn.
+#[test]
+fn a_stopped_or_reopened_drawing_counts_as_finished() {
+    let next = SceneId(LIVE.0 + 1);
+    let (mut presenter, now) = live();
+    presenter.set_stage(DISPLAY);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    settled(&mut presenter);
+    presenter.stop(RUN, now).expect("stop");
+    let cut = presenter.scenes[&LIVE].cut_now();
+    acknowledge(&mut presenter, LIVE, 1, cut, now).expect("the cut");
+    begin_row(&mut presenter, RunId(6), next, Others::Keep, now);
+    assert_eq!(settled(&mut presenter), [CENTRED, BELOW], "stopped");
+
+    let mut presenter = super::presenter();
+    presenter.set_stage(DISPLAY);
+    described(&mut presenter, &[next, LIVE], now);
+    let mut effects = Vec::new();
+    for (id, name, others) in [(next, "new", Others::Keep), (LIVE, "old", Others::Clear)] {
+        let mut frame = snapshot(id, row("r0", 10));
+        let DataToShell::SceneSnapshotV1 { chunk } = &mut frame else {
+            panic!("a snapshot chunk");
+        };
+        let begin = &mut chunk.header.as_mut().expect("first chunk header").begin;
+        begin.scene = WireId::try_from(name.to_owned()).expect("scene name");
+        begin.others = others;
+        begin.size = Some([600.0, 360.0].map(|axis| axis.try_into().expect("canvas axis")));
+        effects.extend(data(&mut presenter, frame, now).expect("a snapshot chunk"));
+    }
+    presenter
+        .completed(recovery(effects).run(&mut Shaper), now)
+        .expect("recovered both");
+    assert_eq!(settled(&mut presenter), [CENTRED, BELOW], "reopened");
 }
 
 #[test]
@@ -2087,18 +2946,18 @@ fn a_kept_card_takes_the_gap_the_older_cards_union_would_hide() {
     );
 }
 
-/// The control: a fourth card the gap can't hold takes the whole stage, centred over the
-/// older cards, at its normal scale.
+/// The control: a fourth card the gap can't hold at 60% of its size takes the whole stage, centred
+/// over the older cards, at its normal scale.
 #[test]
 fn a_kept_card_too_wide_for_any_gap_is_centred_over_the_older_cards() {
-    let (mut presenter, _) = gap_beside_the_second([120, 45]);
+    let (mut presenter, _) = gap_beside_the_second([190, 45]);
     assert_eq!(
         shown_cards(&mut presenter),
         [
             FIRST,
             SECOND,
             THIRD,
-            CardRect(at(160.0, 185.0, 280.0, 130.0))
+            CardRect(at(90.0, 185.0, 420.0, 130.0))
         ]
         .map(Some)
     );

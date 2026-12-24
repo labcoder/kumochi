@@ -157,7 +157,7 @@ fn fixture_list(
                 manage_usage: computed(|| true),
                 pick_model: computed(move || picks.get()),
             },
-            || false,
+            crate::platform::typing_view::Room::fixture(),
         ),
     );
     view().size_full().flex_col().child(history).child(recovery)
@@ -298,6 +298,7 @@ fn receive_history(
                         format!("Row {id} with text that wraps at a narrow width.")
                     },
                     cut: false,
+                    written: false,
                 })
                 .collect(),
             next: next.map(EventId),
@@ -1662,6 +1663,7 @@ fn a_history_reply_keeps_its_drawn_name_while_a_live_reply_is_paced() {
                     kind: PageEventKind::AssistantText,
                     text: "**Old.**".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -2087,6 +2089,7 @@ fn a_measurement_cannot_name_an_event_in_a_replaced_mapping() {
                     kind: PageEventKind::SceneStep,
                     text: "Diagram".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -2536,6 +2539,7 @@ fn a_held_chat_thumb_survives_the_live_answer_becoming_stored() {
             kind: PageEventKind::AssistantText,
             text: "Stored words.".into(),
             cut: false,
+            written: false,
         }];
         events.extend(threads.events.iter().take(49).cloned());
         let next = events.last().map(|e| e.id);
@@ -2784,6 +2788,10 @@ fn page_keys_move_the_list_by_its_own_viewport_inside_a_tall_message() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one gesture from the live answer to its stored row"
+)]
 fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_place_on_close() {
     let mut m = Mounted::new(0);
     let run = RunId(7);
@@ -2803,6 +2811,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
                     kind: PageEventKind::AssistantText,
                     text: format!("{first}{growth}Stored ending."),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -3136,6 +3145,7 @@ fn reply_unseen(
                     kind: PageEventKind::Note,
                     text: String::new(),
                     cut: false,
+                    written: false,
                 })
                 .collect(),
             next: next.map(EventId),
@@ -3842,6 +3852,7 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
                     kind: PageEventKind::SceneStep,
                     text: "Diagram".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: Some(EventId(id)),
             },
@@ -3990,6 +4001,7 @@ fn store_answer(m: &mut Mounted, run: RunId, id: u64, text: &str) {
             kind: PageEventKind::AssistantText,
             text: text.into(),
             cut: false,
+            written: false,
         }];
         events.extend(threads.events.iter().cloned());
         threads.receive(
@@ -4112,6 +4124,7 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
                     kind: PageEventKind::AssistantText,
                     text: "Stored words".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -4125,6 +4138,126 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
         m.selected_message(),
         "You: Row 1 with text that wraps at a narrow width."
     );
+}
+
+fn focused_live_code() -> (Mounted, NodeId) {
+    let mut m = stored(&[(PageEventKind::User, "Earlier message")]);
+    m.core.set_viewport(Size::new(px(700.0), px(600.0)));
+    stream(&mut m, "```\nlet x = 1;\n```\n\nLive words.");
+    m.change(Change::Publish);
+    let copy = m.control("Copy code").expect("live code block");
+    m.core.set_input_modality(InputModality::Keyboard);
+    m.core.set_states(copy, state::FOCUSED);
+    m.settle();
+    m.focused.clear();
+    (m, copy)
+}
+
+#[test]
+fn the_finishing_answers_code_focus_returns_to_its_message_without_pressing() {
+    let (mut m, copy) = focused_live_code();
+    let before = m.physical_sample().offset.y;
+    let moves = m.applied.get(&m.list()).copied();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.changes.try_send(Change::Publish).unwrap();
+    m.flush(Frames::Hold);
+    assert!(m.core.measure(copy).is_none());
+    let list = m.list();
+    assert_eq!(m.focused, [list]);
+    assert_eq!(m.selected_message(), "Kumo: Final words.");
+    assert_eq!(m.physical_sample().offset.y, before);
+    assert_eq!(m.applied.get(&list).copied(), moves);
+    assert!(!m.core.listens(list, EventKind::Press));
+    for (key, event) in [("Enter", "Enter"), ("Space", " ")] {
+        assert!(!m.core.key_captured(
+            list,
+            Some(&Keystroke::parse(key, Os::Windows).expect("valid key")),
+        ));
+        m.key(event);
+    }
+    assert_eq!(m.selected_message(), "Kumo: Final words.");
+    assert!(m.inputs.is_empty());
+    m.core
+        .set_states(m.control_labelled("Message box"), state::FOCUSED);
+    m.settle();
+    assert_eq!(m.focused, [list], "no delayed second move");
+}
+
+#[test]
+fn the_finishing_answer_leaves_settled_message_box_focus_alone() {
+    let (mut m, copy) = focused_live_code();
+    m.core.set_states(copy, 0);
+    m.core
+        .set_states(m.control_labelled("Message box"), state::FOCUSED);
+    m.settle();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    assert!(m.core.measure(copy).is_none());
+    assert!(m.focused.is_empty(), "{:?}", m.focused);
+}
+
+#[test]
+fn the_finishing_answer_does_not_take_focus_back_from_the_message_box() {
+    let (mut m, copy) = focused_live_code();
+    m.core.set_states(copy, 0);
+    m.core
+        .set_states(m.control_labelled("Message box"), state::FOCUSED);
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    assert!(m.core.measure(copy).is_none());
+    assert!(m.focused.is_empty(), "{:?}", m.focused);
+}
+
+#[test]
+fn the_finishing_answer_yields_to_the_box_after_publication_before_commit() {
+    let (mut m, copy) = focused_live_code();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.changes.try_send(Change::Publish).unwrap();
+    m.core.run_component_tasks();
+    m.core
+        .set_states(m.control_labelled("Message box"), state::FOCUSED);
+    m.core.set_states(copy, 0);
+    m.settle();
+    assert!(m.core.measure(copy).is_none());
+    assert!(m.focused.is_empty(), "{:?}", m.focused);
+}
+
+#[test]
+fn the_finishing_answer_does_not_take_focus_on_closing_the_host() {
+    let (mut m, _) = focused_live_code();
+    m.changes.try_send(Change::Open(false)).unwrap();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    m.change(Change::Open(true));
+    assert!(m.focused.is_empty(), "reopening starts without a handoff");
+}
+
+#[test]
+fn the_finishing_answer_returns_focus_only_once_if_storage_arrives_later() {
+    let (mut m, copy) = focused_live_code();
+    m.chat.fixture_update(|threads, runs| {
+        runs.apply_state(RunId(7), MAIN, Phase::Done, None);
+        threads.settled(MAIN, RunId(7));
+        threads.run_state(MAIN);
+    });
+    m.change(Change::Publish);
+    assert!(m.core.measure(copy).is_none());
+    assert_eq!(m.focused, [m.list()]);
+    assert!(m.selected_message().contains("Live words."));
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    assert_eq!(m.focused, [m.list()]);
+    assert_eq!(m.selected_message(), "Kumo: Final words.");
+}
+
+#[test]
+fn the_finishing_answer_never_reclaims_focus_for_a_departed_visit() {
+    let (mut m, _) = focused_live_code();
+    m.changes.try_send(Change::Active(false)).unwrap();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    m.change(Change::Active(true));
+    assert!(m.focused.is_empty(), "the old visit has no say");
 }
 
 #[test]
@@ -4165,6 +4298,7 @@ fn finishing_an_answer_keeps_keyboard_focus_on_an_older_code_block() {
             kind: PageEventKind::AssistantText,
             text: "Later answer".into(),
             cut: false,
+            written: false,
         }];
         events.extend(threads.events.iter().take(49).cloned());
         let next = events.last().map(|e| e.id);
@@ -4263,6 +4397,7 @@ fn the_live_drawing_preamble_keeps_its_message_cursor_when_storage_takes_over() 
             kind,
             text: text.into(),
             cut: false,
+            written: false,
         };
         threads.receive(
             DataToShell::Page {
@@ -4317,6 +4452,7 @@ fn background_stored(run: RunId, first: u64, note: &str) -> Vec<PageEvent> {
         kind,
         text: text.into(),
         cut: false,
+        written: false,
     };
     let call = |call, outcome| PageEventKind::ToolCall {
         call,
@@ -4444,6 +4580,7 @@ fn a_row_of_drawing_steps_alone_is_a_line_not_a_button() {
         kind,
         text: text.into(),
         cut: false,
+        written: false,
     };
     let mut m = Mounted::new(0);
     m.chat.fixture_update(|threads, _| {
@@ -4527,6 +4664,7 @@ fn a_turn_stopped_on_its_work_keeps_that_row_open_through_the_handoff() {
             kind,
             text: text.into(),
             cut: false,
+            written: false,
         };
         threads.receive(
             DataToShell::Page {
@@ -4587,6 +4725,7 @@ fn a_settled_answer_reads_its_markdown_once_for_its_view_and_its_name() {
                     kind: PageEventKind::AssistantText,
                     text: text.clone(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -4622,6 +4761,7 @@ fn page(threads: &mut Threads, events: &[(PageEventKind, &str)]) {
             kind: kind.clone(),
             text: (*text).into(),
             cut: false,
+            written: false,
         })
         .collect();
     page.reverse();
@@ -5240,6 +5380,7 @@ fn a_turn_that_fell_back_shows_why_and_who_answered() {
         why: FallbackReason::PlanUsedUp,
         from: ConnectionKind::ChatGpt,
         model: ModelName::new("Qwen3 8B").expect("name"),
+        without_screen: false,
     };
     let m = stored(&[
         (PageEventKind::User, MINE),
@@ -5668,6 +5809,7 @@ fn a_multipart_answers_card_shows_only_under_the_part_that_linked_it() {
         kind: PageEventKind::AssistantText,
         text: text.to_owned(),
         cut: false,
+        written: false,
     };
     let mut m = Mounted::new(0);
     m.chat.fixture_update(|threads, _| {
@@ -5793,6 +5935,7 @@ fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its
         kind: PageEventKind::AssistantText,
         text: format!("Read [the guide]({LINK}) today."),
         cut: false,
+        written: false,
     };
     let page_with_link = |threads: &mut Threads| {
         let request = request(threads, &older(None));

@@ -24,7 +24,7 @@ richest one it can, or Solid when transparency is reduced or a Windows contrast 
 own window, from **Open as window**, is always solid. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
 save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc
-closes the panel. **How Kumo should help** is one box for anything you want Kumo to keep in
+closes the panel. Under the label each says **Unsaved** or **Saved**. **How Kumo should help** is one box for anything you want Kumo to keep in
 mind, like a language or a tone: up to 2000 characters over several lines. It saves when you
 leave the box; if the save fails your text stays so you can try again, and Esc puts the saved
 text back. It joins each chat request to your chosen model, not the titles or summaries Kumo
@@ -40,8 +40,9 @@ a task** in **General** to bring the warning back. On Windows, **Open when Windo
 adds Kumochi to the apps Windows opens when you sign in, or takes it off. The switch shows what
 Windows has: if you turned Kumochi off in Task Manager's **Startup apps**, it says so, and you turn
 it back on there. **Kumo’s frame rate** offers **Balanced**
-(every refresh when Kumo has your attention, and slower when it's small beside other things) or **Uncapped** (the display's refresh rate everywhere while Kumo is animating). Each setting shows **Saving…** and keeps its previous choice
-until the save settles. Confirmed changes take effect without restarting.
+(every refresh when Kumo has your attention, and slower when it's small beside other things) or **Uncapped** (the display's refresh rate everywhere while Kumo is animating). A setting whose save takes a moment shows **Saving…** in place of its description, and a refused
+save goes back to the saved choice and says **Not saved. Try again.** there; point at it to see why. Nothing on the page moves meanwhile. The description returns once a save of
+that setting succeeds, or once you edit a refused name. Confirmed changes take effect without restarting.
 
 In the GPUI shell's Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous
 one, wrapping at either end. Focus returns to the Settings frame; use Tab or Shift+Tab to
@@ -137,9 +138,10 @@ The taskbar button opens Chat or restores its open window; **Close window** uses
 quit path, including its working-task confirmation.
 
 **Version and build** identifies the running app. Its copy button copies that complete value.
-In NativeShell, **About** shows the version, with links to Help and the source code. In an
-installed Windows build or a Mac app bundle, it also opens the packaged **License** and
-**Third-party notices** in your usual text viewer.
+In NativeShell, **About** shows Kumo and the version, with links to Help and the source code. In an
+installed Windows build or a Mac app bundle, **Licenses and notices** opens a list: Kumochi's
+license, the third-party notices, and the license of each voice and speech model. Each opens in
+your usual text viewer. The list is closed again the next time you open Settings.
 **Quit** ends Kumochi through the same shutdown path as the tray, and remains available offline.
 
 Settings stays open when you switch to another app. Esc first stops active work or clears a

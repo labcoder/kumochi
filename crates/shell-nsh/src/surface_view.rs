@@ -35,7 +35,7 @@ use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
-use crate::ui::button::{Kind, compact, compact_icon};
+use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_icon};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
 use crate::words::catalog;
@@ -75,6 +75,11 @@ impl ViewState {
             refusal: signal(None),
             tasks: TasksState::new(Editors::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_refuses(self, text: Text) {
+        self.refusal.set(Some(text));
     }
 
     /// Each host's box and each card's reply field, as custody's editors.
@@ -210,8 +215,8 @@ impl ViewState {
             Landing::Settings(target) => {
                 navigation.settings(Some(target));
             }
-            Landing::Tab(tab) => {
-                navigation.choose(tab, Intent::Roved);
+            Landing::Tab(_) | Landing::NewTask => {
+                navigation.choose(landing.tab(), Intent::Roved);
             }
         }
         self.navigation.set(navigation);
@@ -455,7 +460,7 @@ impl ChatMount {
         field: ElementRef,
         moves: chat_view::Moves,
         connections: impl Fn() + 'static,
-        shares_footer: impl Fn() -> bool + Copy + 'static,
+        room: typing_view::Room,
     ) -> (impl IntoElement, impl IntoElement) {
         let Self {
             conversation,
@@ -482,11 +487,13 @@ impl ChatMount {
                 drop(natives.try_send(NativeEvent::Chat(visit, input)));
             },
             connections,
-            (moves, shares_footer),
+            (moves, room),
         );
         (
             view()
-                .size_full()
+                .flex_grow(1.0)
+                .flex_shrink_0()
+                .flex_col()
                 .style_with(move |s| if active() { s } else { s.hidden() })
                 .accessibility_elements_hidden(move || !active())
                 .child(history),
@@ -881,15 +888,18 @@ impl Mount {
                 n.settings(Some(SettingsTarget::Section(Section::Connections)))
             });
         };
-        let room = signal(None);
-        let shares_footer = computed(move || {
-            room.with(|height| {
-                height.is_some_and(|height| {
-                    height < boxed.minimum_room() + chat_view::recovery_viewport_min()
-                })
-            })
-        });
-        let shares_footer = move || shares_footer.get();
+        let conversation = chat.as_ref().map(|mount| mount.conversation);
+        let room = typing_view::Room::new(
+            &boxed,
+            move || conversation.is_some_and(Conversation::carded),
+            move || tasks.renaming.with(Option::is_some),
+        );
+        let choose = move |tab, intent| {
+            if tab == Tab::Tasks && !inactive(Tab::Tasks) {
+                room.show_heading();
+            }
+            choose(tab, intent);
+        };
         let (history, recovery) = chat
             .map(|mount| {
                 mount.content(
@@ -900,7 +910,7 @@ impl Mount {
                         pick_model: picks(boxed.composer),
                     },
                     open_connections,
-                    shares_footer,
+                    room,
                 )
             })
             .unzip();
@@ -972,42 +982,59 @@ impl Mount {
                                     .min_w(px(0.0))
                                     .h_full()
                                     .flex_col()
-                                    .children(dismiss_row)
-                                    .child(when(task_open, move || {
-                                        tasks_view::task_header(tasks, wide, heading.clone())
-                                    }))
-                                    .child(when(task_open, move || {
-                                        tasks_view::stopped_line(tasks, carry.clone(), field)
+                                    .children(dismiss_row.map(|row| {
+                                        view()
+                                            .flex_shrink_0()
+                                            .min_h(move || {
+                                                px(if end.icons() || room.tight() {
+                                                    0.0
+                                                } else {
+                                                    COMPACT_ICON
+                                                })
+                                            })
+                                            .child(row)
                                     }))
                                     .child(
-                                        view()
-                                            .flex_1()
-                                            .min_h(px(0.0))
-                                            .on_layout(
-                                                move |frame: &nsh_core::Bounds<
-                                                    nsh_core::Points,
-                                                >| {
-                                                    if frame.size.height > px(0.0) {
-                                                        room.set(Some(frame.size.height));
-                                                    }
-                                                },
-                                            )
-                                            .child(typing_view::field(
-                                                field,
-                                                &boxed,
-                                                wide,
-                                                view().size_full().children(history).child(when(
-                                                    move || fresh.is_some_and(|fresh| fresh.get()),
-                                                    tasks_view::new_prompt,
-                                                )),
-                                                (recovery, shares_footer),
-                                                typing_view::BoxEvents {
-                                                    changed: move |_: &str| state.edited(),
-                                                    focused,
-                                                    dismiss: move || dismiss(),
-                                                    compose,
-                                                },
-                                            )),
+                                        view().flex_1().min_h(px(0.0)).child(typing_view::field(
+                                            field,
+                                            &boxed,
+                                            wide,
+                                            (
+                                                [
+                                                    when(task_open, move || {
+                                                        tasks_view::task_header(
+                                                            tasks,
+                                                            wide,
+                                                            move || room.short_name(),
+                                                            heading.clone(),
+                                                        )
+                                                    }),
+                                                    when(task_open, move || {
+                                                        tasks_view::stopped_line(
+                                                            tasks,
+                                                            carry.clone(),
+                                                            field,
+                                                        )
+                                                    }),
+                                                ],
+                                                view()
+                                                    .flex_grow(1.0)
+                                                    .flex_shrink_0()
+                                                    .flex_col()
+                                                    .children(history)
+                                                    .child(when(
+                                                        move || fresh.is_some_and(|f| f.get()),
+                                                        tasks_view::new_prompt,
+                                                    )),
+                                            ),
+                                            (recovery, room),
+                                            typing_view::BoxEvents {
+                                                changed: move |_: &str| state.edited(),
+                                                focused,
+                                                dismiss: move || dismiss(),
+                                                compose,
+                                            },
+                                        )),
                                     ),
                             ),
                     )
@@ -1043,6 +1070,7 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         }
         settings_view::PreferencePress::Grant(press) => SettingsPress::Grant { generation, press },
         settings_view::PreferencePress::Pick(input) => SettingsPress::Pick { generation, input },
+        settings_view::PreferencePress::Local(press) => SettingsPress::Local { generation, press },
         settings_view::PreferencePress::Open(document) => SettingsPress::OpenDocument {
             generation,
             document,

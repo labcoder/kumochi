@@ -62,6 +62,7 @@ fn listed(cut_title: Option<&str>) -> (Shown, u32) {
         run: None,
         kind: PageEventKind::Issue { draft: DRAFT },
         text: cut_title.unwrap_or("Crash on resume").into(),
+        written: false,
         cut: cut_title.is_some(),
     }])
 }
@@ -583,7 +584,7 @@ fn the_file_issue_confirmation_can_scroll_to_its_consequence() {
                         manage_usage: computed(|| false),
                         pick_model: computed(|| false),
                     },
-                    || false,
+                    crate::platform::typing_view::Room::fixture(),
                 ),
             );
             view().size_full().child(history).child(recovery)
@@ -834,6 +835,7 @@ fn review_to_file_rearms_the_pressed_card_of_two() {
         kind: PageEventKind::Issue { draft },
         text: "Saved".into(),
         cut: false,
+        written: false,
     };
     let (mut s, cards) = listed_page(vec![event(4, DRAFT), event(5, other)]);
     for (draft, version, hash) in [(DRAFT, 6, HASH), (other, 3, ContentHash([9; 32]))] {

@@ -399,11 +399,12 @@ fn spoken_replies_default_appends_a_redacted_settings_snapshot() {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: crate::message::SpokenLanguage::English,
     });
     let bytes = postcard::to_allocvec(&message).unwrap();
     assert_eq!(bytes[0], 37);
-    round_trip(&message, Pipe::Control, 39);
-    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 39);
+    round_trip(&message, Pipe::Control, 40);
+    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 40);
     let debug = format!("{message:?}");
     assert!(!debug.contains(name));
     assert!(!debug.contains(&format!("{:?}", name.as_bytes())));
@@ -1178,6 +1179,39 @@ fn withdraw_attached_appends_control_tag_fifty_one_and_is_tapped_in_full() {
             payload: Some(vec![51, 7]),
         }
     );
+}
+
+/// A held task's app appends control tag 52, and neither Debug nor the tap shows the name. A build
+/// without the tag refuses the frame, as this one does a tag it doesn't know or a broken name.
+/// Mutations: a tag other than 52; list it as content-free; take the name unchecked.
+#[test]
+fn a_held_tasks_app_appends_control_tag_fifty_two_and_its_name_is_never_shown() {
+    let named = ControlToBrain::HoldApp {
+        gesture: GestureId(4),
+        app: super::AppName::new("Notes").unwrap(),
+    };
+    let bytes = [52, 4, 5, b'N', b'o', b't', b'e', b's'];
+    assert_eq!(postcard::to_allocvec(&named).unwrap(), bytes);
+    assert_eq!(frame::decode::<ControlToBrain>(&bytes).unwrap(), named);
+    redacted(&named, Direction::ToBrain, "HoldApp", bytes.len());
+    assert!(!format!("{named:?}").contains("Notes"));
+    for (case, refused) in [
+        (
+            "a tag this build doesn't know",
+            &[0x7f, 4, 5, b'N', b'o', b't', b'e', b's'][..],
+        ),
+        ("cut short", &bytes[..bytes.len() - 1]),
+        ("no name", &[52, 4, 0]),
+        ("a name that breaks its rule", &[52, 4, 1, b'-']),
+    ] {
+        assert!(
+            matches!(
+                frame::decode::<ControlToBrain>(refused),
+                Err(frame::FrameError::Malformed(_))
+            ),
+            "{case}"
+        );
+    }
 }
 
 /// B8. The ask for a hold's screen offer appends control tag 45 after `CancelPictured`'s 44, the

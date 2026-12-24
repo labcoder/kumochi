@@ -11,15 +11,15 @@ use nsh_core::element::{
     Accessible, Element, FluentBuilder, Interactive, IntoElement, ParentElement, Styled, effect,
     element_ref, px, request_animation_frame, signal, use_context, view, when,
 };
-use nsh_core::{EllipsizeMode, LiveRegion, SubmitBehavior};
+use nsh_core::{EllipsizeMode, LiveRegion, RevealOptions, SubmitBehavior};
 
 use super::{Face, TasksState, caption};
 use crate::platform::shell::chat::TasksInput;
 use crate::ui::button::{Kind, compact};
-use crate::ui::control::focus_ring;
+use crate::ui::control::{RING_REACH, focus_ring};
 use crate::ui::focus;
 use crate::ui::question::question;
-use crate::ui::text::{before_buttons, body, heading, muted_on_card};
+use crate::ui::text::{self, before_buttons, body, heading, muted_on_card};
 use crate::ui::theme::{Size, length, text_input};
 use crate::words::catalog;
 
@@ -29,6 +29,7 @@ use crate::words::catalog;
 pub(super) fn name_row(
     state: TasksState,
     open: impl Fn() -> Option<(ThreadId, String)> + Copy + 'static,
+    short: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
@@ -82,20 +83,21 @@ pub(super) fn name_row(
         .child(when(
             move || !editing(),
             move || {
+                let title = move || open().map_or_default(|(_, title)| title);
                 view()
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        view().flex_1().min_w(px(0.0)).child(
-                            heading(
-                                move || open().map_or_default(|(_, title)| title),
-                                Size::TextTitle,
-                                Size::LeadingTitle,
-                            )
-                            .number_of_lines(2u32)
-                            .text_overflow(EllipsizeMode::Tail),
-                        ),
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .tooltip(text::note(move || title().into()))
+                            .child(
+                                heading(title, Size::TextTitle, Size::LeadingTitle)
+                                    .number_of_lines(move || if short() { 1u32 } else { 2 })
+                                    .text_overflow(EllipsizeMode::Tail),
+                            ),
                     )
                     .child(
                         compact(rename_label.clone(), Kind::Secondary, || false)
@@ -134,10 +136,11 @@ fn editor(
 ) -> impl IntoElement {
     let strings = catalog();
     let TasksState { renaming, name, .. } = state;
-    let field = element_ref();
+    let (row, field) = (element_ref(), element_ref());
     drop(request_animation_frame(move |_| {
         field.focus();
         field.select_all();
+        row.reveal(RevealOptions::default().animated(false));
     }));
     let escape = use_context::<focus::Escape>();
     let ended = send.clone();
@@ -155,6 +158,9 @@ fn editor(
         .gap(px(4.0))
         .child(
             view()
+                .element_ref(&row)
+                .mt(px(-RING_REACH))
+                .pt(px(RING_REACH))
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))

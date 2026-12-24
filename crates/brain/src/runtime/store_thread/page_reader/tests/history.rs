@@ -388,7 +388,7 @@ fn two_barriers_fence_late_success_after_a_calling_source_delete_without_a_tool_
         .into_iter()
         .filter_map(|effect| match effect {
             Effect::Store(StoreOp::BuildContext(build)) => Some(build),
-            Effect::Control(_) => None,
+            Effect::Control(_) | Effect::Data(DataToShell::EventsChanged { .. }) => None,
             other => panic!("rebuild only: {other:?}"),
         })
         .collect::<Vec<_>>();

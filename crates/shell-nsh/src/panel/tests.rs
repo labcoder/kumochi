@@ -1,5 +1,6 @@
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, SystemTime};
 
 use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate, Permille};
 use kumochi_shell_core::custody::SlotKey;
@@ -12,6 +13,7 @@ use nsh_core::desktop::{WindowPlacement, WindowState};
 use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyFocus, KeyMatch, Keystroke, Modifiers};
 use nsh_core::platform::Os;
+use nsh_core::time::Clock;
 use nsh_core::{
     AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue,
     Points, PressEvent, ROOT_ID, Size,
@@ -27,6 +29,7 @@ use crate::platform::settings_view::{
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::Told;
 use crate::platform::shell::tray::QuitAction;
+use crate::ui::control::RING_REACH;
 use crate::words::catalog;
 
 #[test]
@@ -58,6 +61,47 @@ fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
     ACTIVE.store(0, Ordering::SeqCst);
     REQUESTED.store(0, Ordering::SeqCst);
     assert_eq!((admitted, late), (true, false));
+}
+
+/// Mutation: open either ask as one that has no lease.
+#[test]
+fn an_ask_whose_lease_ended_before_it_arrived_starts_no_opening() {
+    use crate::platform::shortcut::Lease;
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, reports) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    let ended = || {
+        let lease = Lease {
+            serial: 7,
+            epoch: 0,
+        };
+        PairedLease(lease, Session::detached(3, Incarnation(1)))
+    };
+    let position = Position::Center;
+    for ask in [
+        TypingAsk::OpenShortcut {
+            opening: 1,
+            position,
+            shortcut: ended(),
+        },
+        TypingAsk::NewTask {
+            opening: 1,
+            position,
+            shortcut: Some(ended()),
+        },
+    ] {
+        panel.ask(ask);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Typing(TypingEvent::Unstarted(1)))
+        ));
+        assert_eq!(panel.opening.get(), None);
+    }
 }
 
 #[test]
@@ -266,6 +310,53 @@ impl Component for StartingPanel {
                 }),
         )
     }
+}
+
+/// A panel that lands on New, which the pump shows by then.
+struct LandingPanel;
+
+impl Component for LandingPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        let (send, _reports) = async_channel::unbounded();
+        let state = ViewState::new();
+        state.show_tasks(Cards {
+            list: kumochi_shell_core::tasks::List::Ready,
+            open: Opened::New,
+            ..Cards::default()
+        });
+        let panel = Panel::make(send, Owner::current(), None, None, None, state);
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin_with_lease(1, now, None, Some(Landing::NewTask));
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        bodies
+    }
+}
+
+/// Mutation: land as a press on the Tasks tab does, which leaves the keyboard on the tabs.
+#[test]
+fn a_panel_that_lands_on_a_new_task_gives_its_box_the_focus() {
+    let (mut core, mut items) = mount::<LandingPanel>();
+    items.extend(turn(&mut core));
+    items.extend(next_frame(&mut core));
+    let focused: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused, [labelled(&items, "Start a task")]);
 }
 
 #[test]
@@ -1041,6 +1132,7 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
 fn taskbar_display_fixture<const OFFLINE: bool>() -> TaskbarDisplay {
     TaskbarDisplay {
         choice: (!OFFLINE).then_some(kumochi_shell_core::settings::TaskbarChoice::Hidden),
+        saving: false,
         notice: OFFLINE.then_some(kumochi_shell_core::strings::Text::SettingsTaskbarUnavailable),
         save_notice: None,
     }
@@ -1091,6 +1183,7 @@ impl<
                     value: String::new(),
                     saving: true,
                     status: Some("Saving…".to_owned()),
+                    state: None,
                 },
                 quit_warning: Preference {
                     choice: if WARNING {
@@ -1585,7 +1678,9 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
     let described: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+            MountItem::Text { id, text, .. }
+                if !text.text.is_empty() && path_from_root(&items, *id).contains(&notes) =>
+            {
                 Some(&*text.text)
             }
             _ => None,
@@ -2406,6 +2501,8 @@ struct PanelWithoutModel<const LOCAL_DRAFT: bool, const REDOCK: bool>;
 #[derive(Clone, PartialEq, nsh_core::element::Props)]
 struct PanelWithoutModelProps {
     task: Option<String>,
+    card: bool,
+    stopped: bool,
 }
 
 thread_local! {
@@ -2417,6 +2514,17 @@ enum Redock {
     Arrive(Option<Tab>),
     Admit,
     ShowRecovery,
+    ReadOlder,
+    /// Kumo is writing these words.
+    Write(&'static str),
+    /// The message came back over an image that can't go any more.
+    KeepMessage,
+    /// Enter was pressed over that image.
+    RefuseSend,
+    /// The box's task will be linked to an app.
+    LinkApp,
+    /// Enter was pressed on an empty name.
+    RefuseName,
 }
 
 impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
@@ -2425,10 +2533,17 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
     type Props = PanelWithoutModelProps;
     type Event = NoEvent;
 
-    fn view(PanelWithoutModelProps { task }: Self::Props, _: Scope<NoEvent>) -> impl IntoElement {
-        use crate::platform::shell::chat::tasks::{Cards, Opened};
+    fn view(
+        PanelWithoutModelProps {
+            task,
+            card,
+            stopped,
+        }: Self::Props,
+        _: Scope<NoEvent>,
+    ) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened, Stopped, StoppedBy};
         use crate::platform::shell::chat::{Chat, Input};
-        use kumochi_protocol::message::ThreadId;
+        use kumochi_protocol::message::{RunId, ThreadId};
         use kumochi_shell_core::tasks::Group;
 
         let thread = if task.is_some() {
@@ -2444,7 +2559,7 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
         });
         chat.fixture_input(&Input::Enter);
         let starts_with_card = !REDOCK || task.is_some();
-        if starts_with_card {
+        if starts_with_card && card {
             chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
         }
         let conversation = crate::platform::chat_view::Conversation::new(chat.clone());
@@ -2465,7 +2580,11 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
                     id: thread,
                     title,
                     group: Some(Group::Earlier),
-                    stopped: None,
+                    stopped: stopped.then_some(Stopped {
+                        run: RunId(5),
+                        by: StoppedBy::Unknown,
+                        refused: None,
+                    }),
                     app: None,
                 },
                 ..Cards::default()
@@ -2499,7 +2618,12 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
             RECOVERY_BOX.set(Some((tell, reports)));
         }
         if REDOCK {
-            self::REDOCK.set(Some(redock_steps(panel, stopped, chat, conversation)));
+            self::REDOCK.set(Some(redock_steps(
+                panel,
+                stopped,
+                chat,
+                (conversation, state),
+            )));
         }
         bodies
     }
@@ -2509,7 +2633,7 @@ fn redock_steps(
     panel: Rc<Panel>,
     stopped: async_channel::Receiver<()>,
     chat: crate::platform::shell::chat::Chat,
-    conversation: crate::platform::chat_view::Conversation,
+    (conversation, state): (crate::platform::chat_view::Conversation, ViewState),
 ) -> Sender<Redock> {
     let (tell, steps) = async_channel::unbounded();
     drop(spawn(async move {
@@ -2528,9 +2652,66 @@ fn redock_steps(
                             .is_some()
                     );
                     opening += 1;
-                    (_, _stopped) = panel.begin_with_lease(opening, now, None, tab);
+                    (_, _stopped) =
+                        panel.begin_with_lease(opening, now, None, tab.map(Landing::Tab));
                 }
                 Redock::Admit => panel.finish(opening, TypingEvent::Activated(opening), now),
+                Redock::ReadOlder => conversation.fixture_reads_older(),
+                Redock::Write(words) => {
+                    use kumochi_protocol::message::{
+                        DataToBrain, DataToShell, EventId, PageEvent, PageEventKind, PageOf, Phase,
+                        RunId, ThreadId,
+                    };
+                    let (thread, run) = (ThreadId(4), RunId(9));
+                    chat.fixture_update(|threads, runs| {
+                        for asked in threads.requests() {
+                            if let DataToBrain::PageRequest {
+                                request,
+                                page: PageOf::Events { .. },
+                            } = asked
+                            {
+                                let page = DataToShell::Page {
+                                    request,
+                                    thread,
+                                    events: vec![PageEvent {
+                                        id: EventId(1),
+                                        created_ms: 0,
+                                        run: None,
+                                        kind: PageEventKind::User,
+                                        text: "Where does the river go?".into(),
+                                        cut: false,
+                                        written: false,
+                                    }],
+                                    next: None,
+                                };
+                                threads.receive(page, 1);
+                            }
+                        }
+                        runs.apply_state(run, thread, Phase::Answering, None);
+                        let delta = words.into();
+                        runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
+                    });
+                    conversation.changed();
+                }
+                step @ (Redock::KeepMessage | Redock::LinkApp) => {
+                    state.composer(crate::platform::shell::chat::compose::Composer {
+                        online: true,
+                        held: Some(kumochi_shell_core::custody::Why::NotSent),
+                        held_for: Some(kumochi_protocol::message::ErrorKey::ImageUnavailable),
+                        image: Some(crate::platform::attach_view::tests::refused_image()),
+                        app: matches!(step, Redock::LinkApp).then(|| {
+                            kumochi_protocol::message::AppName::new("Notes").expect("a name")
+                        }),
+                        ..Default::default()
+                    });
+                }
+                Redock::RefuseName => state.renamed(
+                    kumochi_protocol::message::ThreadId(4),
+                    Some(kumochi_shell_core::strings::Text::RenameEmpty),
+                ),
+                Redock::RefuseSend => {
+                    state.fixture_refuses(kumochi_shell_core::strings::Text::AttachChoose);
+                }
                 Redock::ShowRecovery => {
                     chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
                     conversation.changed();
@@ -2547,7 +2728,7 @@ fn recovery_and_composer_share_the_short_viewport_without_replacing_the_editor()
     let placement = Placement::from(panel_at(1, [0, 0, 1280, 696], ratio));
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
-    let near = size(px(width), px(195.0));
+    let near = size(px(width), px(320.0));
     let tall = size(px(520.0), px(600.0));
     recovery_panel_cases(
         Os::Windows,
@@ -2577,7 +2758,7 @@ fn mac_short_dock_keeps_recovery_reachable_at_default_text_size() {
 #[test]
 fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
     let ratio = 1.0;
-    let placement = Placement::from(panel_at(1, [0, 0, 1920, 538], ratio));
+    let placement = Placement::from(panel_at(1, [0, 0, 1920, 470], ratio));
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
     recovery_panel_cases(
@@ -2600,7 +2781,7 @@ fn back_to_short_chat_reveals_its_focused_composer() {
 
 #[test]
 fn back_to_short_task_detail_reveals_its_focused_composer() {
-    let [_, _, width, height] = Placement::from(panel_at(1, [0, 0, 1920, 538], 1.0)).points();
+    let [_, _, width, height] = Placement::from(panel_at(1, [0, 0, 1920, 470], 1.0)).points();
     assert_focused_redock(
         Some("Focus check task"),
         OpeningPath::Back(Tab::Tasks),
@@ -2829,6 +3010,578 @@ fn a_footer_hidden_with_its_page_is_not_scrolled() {
     }
 }
 
+/// Moves each viewport where its last command put it, and no further than its end, as the platform
+/// does, until none is asked.
+fn follow_scrolls(core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, from: usize) {
+    let mut seen = from;
+    while seen < items.len() {
+        let asked: Vec<_> = items[seen..]
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::ScrollTo { y, .. },
+                } => Some((*id, *y)),
+                _ => None,
+            })
+            .collect();
+        seen = items.len();
+        for (id, y) in asked {
+            let end = recovery_scroll_chain(items, &[id])
+                .first()
+                .map_or(y, |&(_, end)| end);
+            core.set_scroll_offset(id, point(px(0.0), y.min(end)), 0);
+        }
+        items.extend(settle_recovery_panel(core));
+    }
+}
+
+/// The parts of a mounted panel that share its height.
+struct Shared {
+    list: NodeId,
+    page: (NodeId, Points),
+    composer: NodeId,
+    footer: NodeId,
+}
+
+fn shared_parts(items: &[MountItem], title: &str) -> Shared {
+    let input = labelled(items, &format!("Message {title}"));
+    let path = path_from_root(items, input);
+    let [(footer, _)] = recovery_scroll_chain(items, &path)[..] else {
+        panic!("the box has one footer");
+    };
+    let list = labelled(items, "Conversation with Kumo");
+    let page = *recovery_scroll_chain(items, &path_from_root(items, list))
+        .last()
+        .expect("the conversation has a page");
+    Shared {
+        list,
+        page,
+        composer: path[path.len() - 2],
+        footer,
+    }
+}
+
+/// At large text a task's heading and the no-model card left its conversation no height, and in
+/// a short dock its message box went too.
+#[test]
+fn an_open_task_keeps_its_conversation_and_box_at_every_dock_height() {
+    let panels = [
+        (520.0, 600.0),
+        (520.0, 444.0),
+        (520.0, 336.0),
+        (520.0, 264.0),
+        (403.0, 184.0),
+    ];
+    for title in ["Focus check task", "Plan the trip to Lisbon in March"] {
+        for (width, height) in panels {
+            for scale in [1.0, 1.5, 2.25] {
+                for card in [false, true] {
+                    let extent = size(px(width), px(height));
+                    assert_task_shares_its_dock((title, card), extent, scale);
+                    assert_carry_on_scrolls_back((title, card), extent, scale);
+                }
+            }
+        }
+    }
+}
+
+fn assert_task_shares_its_dock(
+    (title, card): (&'static str, bool),
+    extent: Size<Points>,
+    scale: f32,
+) {
+    let case = format!("{title:?}, {extent:?}, text x{scale}, card {card}");
+    let environment = Environment {
+        font_scale: scale,
+        ..shown_at(Os::Windows, extent, 1.0)
+    };
+    let (mut core, mut items) =
+        mount_panel_without_model::<false, false>(&environment, (Some(title), card));
+    follow_scrolls(&mut core, &mut items, 0);
+    let Shared {
+        list,
+        page: (page, end),
+        composer,
+        footer,
+    } = shared_parts(&items, title);
+
+    let (words, view) = (visible_frame(&core, list), visible_frame(&core, page));
+    let seen = words.bottom().min(view.bottom()) - words.top().max(view.top());
+    // Three lines, and the gap, Copy and the list's end under the newest message.
+    let lines = px(3.0 * 20.0 * scale + 6.0 + 28.0 + 8.0);
+    let least = if extent.height >= px(444.0) {
+        lines
+    } else {
+        lines.min(view.size.height)
+    };
+    assert!(
+        seen > px(0.0) && seen >= least - px(0.5),
+        "{case}: the conversation shows {seen:?} of {least:?}"
+    );
+    let (box_frame, clip) = (visible_frame(&core, composer), visible_frame(&core, footer));
+    assert!(
+        box_frame.top() >= clip.top()
+            && box_frame.bottom() + px(4.0) <= clip.bottom().min(extent.height),
+        "{case}: the box {box_frame:?} is cut by {clip:?}"
+    );
+    if extent.height >= px(600.0) && scale < 2.0 {
+        assert_eq!(end, px(0.0), "{case}: the heading stays put");
+    }
+    if extent.height >= px(600.0) && scale < 1.5 {
+        let kept = px(60.0 + 28.0);
+        assert_eq!(view.top(), kept, "{case}: Dismiss one… keeps its place");
+    }
+    if end > px(0.0) && extent.height >= px(240.0) {
+        let header = px(if scale > 1.0 { 104.0 } else { 60.0 });
+        assert_eq!(view.top(), header, "{case}: the page follows the tabs");
+    }
+    if card {
+        let title = items_text(&items, "I need a model to think with");
+        let path = path_from_root(&items, title);
+        let (top, bottom) = recovery_scroll_chain(&items, &path).iter().fold(
+            (px(0.0), extent.height),
+            |(top, bottom), &(id, _)| {
+                let frame = visible_frame(&core, id);
+                (top.max(frame.top()), bottom.min(frame.bottom()))
+            },
+        );
+        let (title, card) = (
+            visible_frame(&core, title),
+            visible_frame(&core, path[path.len() - 2]),
+        );
+        assert!(
+            (title.top() >= top && title.top() + px(20.0 * scale) <= bottom)
+                || card.bottom() <= top
+                || card.top() >= bottom,
+            "{case}: {card:?} with its title {title:?} is cut by {top:?} to {bottom:?}"
+        );
+    }
+
+    let scrolled = items.len();
+    core.set_scroll_offset(page, point(px(0.0), px(0.0)), 0);
+    items.extend(settle_recovery_panel(&mut core));
+    assert!(
+        !items[scrolled..].iter().any(|item| matches!(
+            item,
+            MountItem::Command {
+                command: Command::ScrollTo { .. },
+                ..
+            }
+        )),
+        "{case}: reading the heading moves nothing else"
+    );
+    assert_eq!(visible_frame(&core, composer), box_frame, "{case}");
+    if end > px(0.0) {
+        let back = visible_frame(&core, items_text(&items, "All tasks"));
+        assert!(
+            back.top() >= view.top(),
+            "{case}: the way back {back:?} is above {view:?}"
+        );
+        core.set_scroll_offset(page, point(px(0.0), end), 0);
+        items.extend(settle_recovery_panel(&mut core));
+        let pressed = items.len();
+        activate_tab(&mut core, tab_node(&items, "Tasks"));
+        items.extend(settle_recovery_panel(&mut core));
+        assert!(
+            items[pressed..].iter().any(|item| matches!(item,
+                MountItem::Command { id, command: Command::ScrollTo { y, .. } }
+                if *id == page && *y == px(0.0))),
+            "{case}: the Tasks tab brings the heading back"
+        );
+    }
+}
+
+/// A stopped task's Carry on scrolls away with the heading, and stays a Tab stop the page can show.
+fn assert_carry_on_scrolls_back(
+    (title, card): (&'static str, bool),
+    extent: Size<Points>,
+    scale: f32,
+) {
+    let case = format!("{title:?}, {extent:?}, text x{scale}, card {card}");
+    let environment = Environment {
+        font_scale: scale,
+        ..shown_at(Os::Windows, extent, 1.0)
+    };
+    let (mut core, mut items) =
+        mount_task_panel::<false, false>(&environment, (Some(title), card, true));
+    follow_scrolls(&mut core, &mut items, 0);
+    let (page, end) = shared_parts(&items, title).page;
+    let button = pressable(&items, "Carry on");
+    let order = items.iter().rev().find_map(|item| match item {
+        MountItem::TreeOrder(order) => Some(order),
+        _ => None,
+    });
+    assert!(
+        order.is_some_and(|order| order.contains(&button)),
+        "{case}: Tab reaches Carry on"
+    );
+    let view = visible_frame(&core, page);
+    let below = visible_frame(&core, button).top() - view.top();
+    let at = (end + below).max(px(0.0)).min(end);
+    core.set_scroll_offset(page, point(px(0.0), at), 0);
+    let shown = visible_frame(&core, button);
+    assert!(
+        shown.top() >= view.top() && shown.top() < view.bottom(),
+        "{case}: Carry on {shown:?} can't be scrolled into {view:?}"
+    );
+}
+
+/// The control that holds `label`.
+fn pressable(items: &[MountItem], label: &str) -> NodeId {
+    let path = path_from_root(items, items_text(items, label));
+    path[path.len() - 2]
+}
+
+/// Mutation: let the page follow its end while the name is edited, or reveal the field alone.
+#[test]
+fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
+    let title = "Focus check task";
+    for (height, card, scrolled) in [
+        (600.0, true, false),
+        (444.0, false, true),
+        (444.0, true, true),
+        (444.0, true, false),
+    ] {
+        let environment = Environment {
+            font_scale: 2.25,
+            ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+        };
+        let (mut core, mut items) =
+            mount_panel_without_model::<false, true>(&environment, (Some(title), card));
+        let redock = REDOCK.take().expect("mounted dock");
+        follow_scrolls(&mut core, &mut items, 0);
+        let page = shared_parts(&items, title).page.0;
+        let rename = pressable(&items, "Rename");
+        let hidden = visible_frame(&core, page).top() - visible_frame(&core, rename).top();
+        if scrolled {
+            let end = shared_parts(&items, title).page.1;
+            core.set_scroll_offset(page, point(px(0.0), end - hidden), 0);
+            items.extend(settle_recovery_panel(&mut core));
+        }
+        let pressed = items.len();
+        activate_tab(&mut core, rename);
+        for _ in 0..3 {
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+        }
+        follow_scrolls(&mut core, &mut items, pressed);
+        let field = labelled(&items, "Rename");
+        let asked: Vec<_> = items[pressed..]
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command { id, command } if *id == field => Some(command),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(asked[..], [Command::Focus, Command::SelectAll]),
+            "{height}, card {card}: {asked:?}"
+        );
+        let in_view = |core: &Core<TextEngine>| {
+            let (editor, view) = (visible_frame(core, field), visible_frame(core, page));
+            let ring = px(RING_REACH);
+            assert!(
+                editor.top() - ring >= view.top() && editor.bottom() + ring <= view.bottom(),
+                "{height}, card {card}: {editor:?} and its ring are out of {view:?}"
+            );
+        };
+        in_view(&core);
+        let refused = items.len();
+        redock
+            .try_send(Redock::RefuseName)
+            .expect("refuse the name");
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        follow_scrolls(&mut core, &mut items, refused);
+        in_view(&core);
+    }
+}
+
+/// Mutation: give Latest a slot of its own in a tight page as it comes.
+#[test]
+fn latest_comes_without_moving_the_words_in_a_short_dock() {
+    let title = "Focus check task";
+    for (height, scale) in [
+        (600.0, 1.0),
+        (600.0, 2.25),
+        (444.0, 2.25),
+        (336.0, 2.25),
+        (264.0, 1.5),
+    ] {
+        for card in [false, true] {
+            let case = format!("{height}, text x{scale}, card {card}");
+            let environment = Environment {
+                font_scale: scale,
+                ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+            };
+            let (mut core, mut items) =
+                mount_panel_without_model::<false, true>(&environment, (Some(title), card));
+            let redock = REDOCK.take().expect("mounted dock");
+            follow_scrolls(&mut core, &mut items, 0);
+            items.extend(settle_recovery_panel(&mut core));
+            let Shared { list, page, .. } = shared_parts(&items, title);
+            let words = visible_frame(&core, list);
+            let from = items.len();
+            redock.try_send(Redock::ReadOlder).expect("leave the end");
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+            follow_scrolls(&mut core, &mut items, from);
+            assert_eq!(visible_frame(&core, list), words, "{case}: the words stay");
+            let latest = visible_frame(&core, pressable(&items, "Latest ↓"));
+            let view = visible_frame(&core, page.0);
+            if !card || height < 600.0 {
+                assert!(
+                    latest.top() >= view.top() && latest.bottom() <= view.bottom(),
+                    "{case}: Latest {latest:?} is out of {view:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Where the list's rows show at full strength, from its top.
+fn opaque(items: &[MountItem]) -> [Points; 2] {
+    let stops = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewStyle { style, .. } => {
+            Some(&style.effects.as_ref()?.mask_images.first()?.stops)
+        }
+        _ => None,
+    });
+    let full = stops.expect("the list's mask").iter();
+    let full = full.filter(|stop| stop.color == nsh_core::color::black().into());
+    let places: Vec<_> = full
+        .map(|stop| {
+            let at = stop.position.expect("a place");
+            at.to_points(px(0.0).into(), px(16.0))
+        })
+        .collect();
+    places.try_into().expect("where it starts and ends")
+}
+
+/// Three lines of an answer still being written show at full strength above Latest, whose label
+/// and the strip under it cover none of them, at the end and a little further up.
+/// Mutations: fade the top of a list at its least height; end the rows lower than the strip's top;
+/// end the list right after the words.
+#[test]
+fn three_opaque_lines_stay_clear_of_latest_in_a_short_dock() {
+    let title = "Focus check task";
+    let words =
+        "The river bends twice before the old mill, then runs straight to the harbour. ".repeat(8);
+    let words: &'static str = words.leak();
+    for (height, scale, card) in [
+        (444.0, 2.25, false),
+        (444.0, 2.25, true),
+        (336.0, 1.5, false),
+        (336.0, 1.5, true),
+        (300.0, 1.0, false),
+        (300.0, 1.0, true),
+    ] {
+        let case = format!("{height}, text x{scale}, card {card}");
+        let environment = Environment {
+            font_scale: scale,
+            ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+        };
+        let (mut core, mut items) =
+            mount_panel_without_model::<false, true>(&environment, (Some(title), card));
+        let redock = REDOCK.take().expect("mounted dock");
+        redock
+            .try_send(Redock::Write(words))
+            .expect("a live answer");
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        follow_scrolls(&mut core, &mut items, 0);
+        let list = shared_parts(&items, title).list;
+        let host = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == list => props.native_id.clone(),
+            _ => None,
+        });
+        let host = host.expect("the list's mark");
+        let scope = items.iter().rev().find_map(|item| match item {
+            MountItem::ScrollBehavior { id, behavior } if *id == list => behavior.reader_scope,
+            _ => None,
+        });
+        for back in [12.0, 30.0] {
+            let end = recovery_scroll_chain(&items, &[list])[0].1;
+            let moves = items.iter().filter(|item| {
+                matches!(item, MountItem::ScrollBy { id, .. } | MountItem::Command {
+                        id, command: Command::ScrollTo { .. },
+                    } if *id == list)
+            });
+            let applied = u32::try_from(moves.count()).expect("few moves");
+            let view = visible_frame(&core, list).size;
+            let older = nsh_core::element::ReaderScrollEvent {
+                scope: scope.expect("the list's reader"),
+                offset_installed: true,
+                geometry_available: true,
+                host: host.to_string(),
+                row: None,
+                inset: px(0.0),
+                row_size: Size::default(),
+                size: view,
+                content_size: size(view.width, view.height + end),
+                offset: point(px(0.0), end - px(back)),
+                delta: point(px(0.0), px(-12.0)),
+            };
+            assert!(core.reader_scrolled(list, applied, older));
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+
+            let label = items_text(&items, "Kumo is answering ↓");
+            let path = path_from_root(&items, label);
+            let [slot, button] = [path[path.len() - 3], path[path.len() - 2]];
+            let strip = items.iter().find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *parent == slot && *child != button => {
+                    Some(*child)
+                }
+                _ => None,
+            });
+            let strip = strip.unwrap_or_else(|| panic!("{case}: no strip under Latest"));
+            let line = items_text(&items, &format!("{words}\u{fffc}"));
+            let [line, label, button, strip, view] =
+                [line, label, button, strip, list].map(|part| visible_frame(&core, part));
+            let [from, to] = opaque(&items).map(|at| view.top() + at);
+            let clear = line.bottom().min(to) - line.top().max(from);
+            assert!(
+                clear >= px(3.0 * 20.0 * scale),
+                "{case}: {clear:?} of the words show at {back} back"
+            );
+            let covers = strip.top().min(label.top()).min(button.top());
+            assert!(to <= covers, "{case}: rows end at {to:?}, under {covers:?}");
+        }
+    }
+}
+
+/// A message that came back, an image that can't go, Enter's refusal and a linked app, all at the
+/// box. While the page has any room, nothing at the box scrolls, so no scroll position can cut it.
+/// Mutations: leave the box's rows, or only the linked app's, out of what the page may take.
+#[test]
+fn a_refused_image_keeps_a_tasks_box_whole_at_large_text() {
+    let title = "Focus check task";
+    for height in [600.0, 444.0] {
+        for scale in [1.0, 1.5, 2.25] {
+            for card in [false, true] {
+                let environment = Environment {
+                    font_scale: scale,
+                    ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+                };
+                let (mut core, mut items) =
+                    mount_panel_without_model::<false, true>(&environment, (Some(title), card));
+                let redock = REDOCK.take().expect("mounted dock");
+                for step in [Redock::KeepMessage, Redock::RefuseSend, Redock::LinkApp] {
+                    redock.try_send(step).expect("the box's state");
+                    items.extend(settle_recovery_panel(&mut core));
+                    items.extend(next_frame(&mut core));
+                    items.extend(settle_recovery_panel(&mut core));
+                    follow_scrolls(&mut core, &mut items, 0);
+                    let case = format!("{height}, text x{scale}, card {card}");
+                    assert_box_is_whole(&core, &items, title, &case);
+                    let parts = shared_parts(&items, title);
+                    let end = recovery_scroll_chain(&items, &[parts.footer])[0].1;
+                    assert!(
+                        card || end <= px(0.5)
+                            || visible_frame(&core, parts.page.0).size.height <= px(0.5),
+                        "{case}: {end:?} of the box's part is past the dock"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The whole box is in view, or as much of its end as the dock has room for.
+fn assert_box_is_whole(core: &Core<TextEngine>, items: &[MountItem], title: &str, case: &str) {
+    let parts = shared_parts(items, title);
+    let (shown, clip) = (
+        visible_frame(core, parts.composer),
+        visible_frame(core, parts.footer),
+    );
+    let page = visible_frame(core, parts.page.0).size.height;
+    assert!(
+        shown.bottom() + px(4.0) <= clip.bottom() + px(0.5)
+            && (shown.top() >= clip.top() || page <= px(0.5)),
+        "{case}: the box {shown:?} is cut by {clip:?}, with {page:?} for the page"
+    );
+}
+
+/// Mutation: split the scrolling before the rows over the box are counted.
+#[test]
+fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
+    let environment = shown_at(Os::Windows, size(px(403.0), px(320.0)), 1.0);
+    let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
+    let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+    let input = labelled(&items, "Message Kumo");
+    let lines = px(3.0 * 20.0 + 6.0 + 28.0 + 8.0);
+    let read = |core: &Core<TextEngine>, items: &[MountItem]| {
+        let list = labelled(items, "Conversation with Kumo");
+        let page = *recovery_scroll_chain(items, &path_from_root(items, list))
+            .last()
+            .expect("the conversation has a page");
+        visible_frame(core, page.0).size.height
+    };
+    assert!(read(&core, &items) >= lines);
+    assert_eq!(
+        recovery_action(&items).2[1].1,
+        px(0.0),
+        "the card has its room"
+    );
+    show_local_reminder(&mut core, &mut items, input, &receipt, || {
+        recovery_box_input(&reports)
+    });
+    assert!(
+        read(&core, &items) >= lines,
+        "the reminder leaves the conversation {:?}",
+        read(&core, &items)
+    );
+    for scale in [1.5, 2.25] {
+        let environment = Environment {
+            font_scale: scale,
+            ..shown_at(Os::Windows, size(px(520.0), px(600.0)), 1.0)
+        };
+        let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
+        let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+        let input = labelled(&items, "Message Kumo");
+        let from = items.len();
+        show_local_reminder(&mut core, &mut items, input, &receipt, || {
+            recovery_box_input(&reports)
+        });
+        follow_scrolls(&mut core, &mut items, from);
+        assert_box_is_whole(&core, &items, "Kumo", &format!("reminder x{scale}"));
+    }
+}
+
+/// Mutation: count a whole line back for a cut name, though its buttons hold most of it.
+#[test]
+fn a_task_name_keeps_two_lines_when_they_just_fit() {
+    let title = "Plan the long trip to Lisbon and Porto in March";
+    let environment = shown_at(Os::Windows, size(px(340.0), px(428.0)), 1.0);
+    let (core, items) =
+        mount_panel_without_model::<false, false>(&environment, (Some(title), false));
+    let name = visible_frame(&core, items_text(&items, title)).size.height;
+    assert_eq!(name, px(2.0 * 22.0));
+    assert_eq!(shared_parts(&items, title).page.1, px(0.0));
+}
+
+#[test]
+fn a_task_name_is_cut_to_one_line_before_its_heading_scrolls() {
+    let title = "Plan the long trip to Lisbon and Porto in March";
+    for (height, scale, lines) in [(600.0, 1.5, 2.0), (444.0, 1.5, 1.0), (444.0, 2.25, 1.0)] {
+        let environment = Environment {
+            font_scale: scale,
+            ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+        };
+        let (core, items) =
+            mount_panel_without_model::<false, false>(&environment, (Some(title), false));
+        let name = visible_frame(&core, items_text(&items, title)).size.height;
+        let line = 22.0 * scale;
+        assert_eq!(
+            (name.0 / line).round(),
+            lines,
+            "{height} at x{scale}: {name:?}"
+        );
+    }
+}
+
 #[test]
 fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
     for answer in [LocalAnswer::Enter, LocalAnswer::Send] {
@@ -2840,7 +3593,7 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(520.0), px(336.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(340.0), px(500.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
@@ -2861,7 +3614,7 @@ fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
     assert!(matches!(recovery_action(&items).2.as_slice(),
         [(card_id, card_end), (footer_id, footer_end)]
-            if *card_id == card && *footer_id == footer && *card_end > px(0.0) && *footer_end > px(0.0)
+            if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
     ));
     assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
 
@@ -2993,18 +3746,17 @@ fn assert_visible_warning_start(
     footer: NodeId,
     reminder: NodeId,
 ) {
-    let position = shown
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            MountItem::Command {
-                id,
-                command: Command::ScrollTo { y, .. },
-            } if *id == footer => Some(*y),
-            _ => None,
-        })
-        .unwrap_or(px(0.0));
-    core.set_scroll_offset(footer, point(px(0.0), position), u32::MAX);
+    let position = shown.iter().rev().find_map(|item| match item {
+        MountItem::Command {
+            id,
+            command: Command::ScrollTo { y, .. },
+        } if *id == footer => Some(*y),
+        _ => None,
+    });
+    // Without a command the core's own offset stands, which follows words that wrap again above it.
+    if let Some(position) = position {
+        core.set_scroll_offset(footer, point(px(0.0), position), u32::MAX);
+    }
     let viewport = visible_frame(core, footer);
     let start = visible_frame(core, reminder).top();
     assert!(
@@ -3164,6 +3916,20 @@ fn mount_recovery_panel<const LOCAL_DRAFT: bool, const REDOCK: bool>(
     environment: &Environment,
     task: Option<&'static str>,
 ) -> (Core<TextEngine>, Vec<MountItem>) {
+    mount_panel_without_model::<LOCAL_DRAFT, REDOCK>(environment, (task, true))
+}
+
+fn mount_panel_without_model<const LOCAL_DRAFT: bool, const REDOCK: bool>(
+    environment: &Environment,
+    (task, card): (Option<&'static str>, bool),
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    mount_task_panel::<LOCAL_DRAFT, REDOCK>(environment, (task, card, false))
+}
+
+fn mount_task_panel<const LOCAL_DRAFT: bool, const REDOCK: bool>(
+    environment: &Environment,
+    (task, card, stopped): (Option<&'static str>, bool, bool),
+) -> (Core<TextEngine>, Vec<MountItem>) {
     let mut core = Core::new(TextEngine::default(), environment.window);
     core.set_content_culling(true);
     core.set_tree_order_tracking(true);
@@ -3172,6 +3938,8 @@ fn mount_recovery_panel<const LOCAL_DRAFT: bool, const REDOCK: bool>(
     core.mount_root(&Root::new::<PanelWithoutModel<LOCAL_DRAFT, REDOCK>>(
         move || PanelWithoutModelProps {
             task: task.map(str::to_owned),
+            card,
+            stopped,
         },
     ));
     let mut items = settle_recovery_panel(&mut core);
@@ -4462,7 +5230,7 @@ fn a_custom_bar_position_can_be_replaced_by_its_nearest_named_anchor() {
             .expect("the position dropdown has notes");
         let has_hint = items.iter().any(|item| {
             matches!(item, MountItem::Text { id, text, .. }
-                if text.text == "Nearest preset: Top left" && path_from_root(&items, *id).contains(&notes))
+                if text.text == "Nearest: Top left" && path_from_root(&items, *id).contains(&notes))
         });
 
         choose_bar_position(
@@ -4519,6 +5287,23 @@ fn choose_bar_position(
     }
 }
 
+/// Whether screen readers pass over `id`, by its latest style and properties.
+fn unread(items: &[MountItem], id: NodeId) -> bool {
+    let hidden = |of: fn(&MountItem) -> Option<(NodeId, bool)>| {
+        let mut latest = items.iter().rev().filter_map(of);
+        latest
+            .find(|(node, _)| *node == id)
+            .is_some_and(|(_, hidden)| hidden)
+    };
+    hidden(|item| match item {
+        MountItem::ViewStyle { id, style } => Some((*id, style.hidden)),
+        _ => None,
+    }) || hidden(|item| match item {
+        MountItem::ViewProps { id, props } => Some((*id, props.accessibility.hidden)),
+        _ => None,
+    })
+}
+
 fn assert_bar_position(items: &[MountItem], trigger: NodeId, value: &str, notes: &[&str]) {
     let order = items
         .iter()
@@ -4554,13 +5339,17 @@ fn assert_bar_position(items: &[MountItem], trigger: NodeId, value: &str, notes:
     let described_by = access.described_by.expect("the picker has notes");
     let described: Vec<_> = order
         .iter()
-        .filter(|&&id| path_from_root(items, id).contains(&described_by))
+        .filter(|&&id| {
+            let path = path_from_root(items, id);
+            path.contains(&described_by) && !path.iter().any(|&around| unread(items, around))
+        })
         .filter_map(|node| {
             items.iter().rev().find_map(|item| match item {
                 MountItem::Text { id, text, .. } if id == node => Some(&*text.text),
                 _ => None,
             })
         })
+        .filter(|text| !text.is_empty())
         .collect();
     assert_eq!(
         described.as_slice(),
@@ -4574,18 +5363,20 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
 
-    const HELP: &str = "Or drag the bar along any edge";
+    const HELP: &str = "Or drag it along any edge";
     const CUSTOM: &str = "Custom position";
-    const NEAREST: &str = "Nearest preset: Top center";
+    const NEAREST: &str = "Nearest: Top center";
 
     GENERAL_PRESSES.with_borrow_mut(Vec::clear);
     let (send, receive) = async_channel::bounded(1);
     POSITION_UPDATES.set(Some(receive));
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
     let (mut core, mut items) = mount_on::<BareSettings<false, true, false, true>>(Os::MacOs);
     let trigger = labelled(&items, "Bar position");
     core.set_tree_order_tracking(true);
     items.extend(core.commit().expect("initial tree order").items);
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, "Nearest preset: Top left"]);
+    assert_bar_position(&items, trigger, CUSTOM, &["Nearest: Top left"]);
 
     let update =
         |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, change: PositionUpdate| {
@@ -4611,7 +5402,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             prefs.set_view(view, Update::Unsolicited);
         }),
     );
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, NEAREST]);
+    assert_bar_position(&items, trigger, CUSTOM, &[NEAREST]);
     assert!(
         GENERAL_PRESSES.take().is_empty(),
         "a new hint isn't a selection"
@@ -4648,6 +5439,10 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
         }),
     );
     assert_bar_position(&items, trigger, "Top center", &[HELP]);
+    clock.advance_to(clock.now() + Duration::from_millis(200));
+    core.run_component_tasks();
+    items.extend(core.commit().expect("the save shows").items);
+    assert_bar_position(&items, trigger, "Top center", &["Saving…"]);
 
     update(
         &mut core,
@@ -4657,7 +5452,12 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             prefs.set_view(saved, Update::Answer);
         }),
     );
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, NEAREST, "Check settings"]);
+    assert_bar_position(
+        &items,
+        trigger,
+        CUSTOM,
+        &["Couldn't save that setting. Try again."],
+    );
     assert!(
         GENERAL_PRESSES.take().is_empty(),
         "a refusal isn't a selection"
@@ -4668,7 +5468,6 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
 fn a_refused_preset_save_restores_the_custom_projection() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
-    use kumochi_shell_core::strings::Text;
 
     let custom = DockPosition::Along {
         edge: DockEdge::Top,
@@ -4692,7 +5491,10 @@ fn a_refused_preset_save_restores_the_custom_projection() {
 
     let restored = GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit);
     assert_eq!(prefs.dock_position_choice(), Some(custom));
-    assert_eq!(restored.position_notice, Some(Text::DockError));
+    assert_eq!(
+        restored.position_save.error,
+        Some(ErrorKey::SettingsRefused.into())
+    );
     assert_eq!(restored.position, None);
 }
 
@@ -4897,6 +5699,8 @@ fn a_pending_quit_warning_keeps_its_focus_stop_and_announces_refusal() {
     use nsh_core::{Checked, LiveRegion, tailwind::state::FOCUSED};
 
     GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
     let (mut core, mut items) = mount::<BareSettings<false, true, true>>();
     let switch = labelled(&items, "Ask before quitting during a task");
     let state = |items: &[MountItem]| {
@@ -4915,6 +5719,9 @@ fn a_pending_quit_warning_keeps_its_focus_stop_and_announces_refusal() {
     };
     core.set_states(switch, FOCUSED);
     activate_tab(&mut core, switch);
+    core.run_component_tasks();
+    clock.advance_to(clock.now() + Duration::from_millis(200));
+    core.run_component_tasks();
     items.extend(core.commit().expect("the warning is saving").items);
     let (focusable, checked, notes) = state(&items);
     assert!(focusable, "saving must not remove the focused switch");
@@ -5086,7 +5893,9 @@ fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
     let described: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+            MountItem::Text { id, text, .. }
+                if !text.text.is_empty() && path_from_root(&items, *id).contains(&notes) =>
+            {
                 Some(text.text.as_str())
             }
             _ => None,
@@ -5270,7 +6079,7 @@ impl Component for AboutPage {
             screen: signal(Screen {
                 appearance_generation: Some(3),
                 about: AboutDisplay {
-                    shipped: [true, false],
+                    shipped: [true, false, false, false, true],
                     failed: false,
                 },
                 ..Screen::default()
@@ -5294,12 +6103,34 @@ impl Component for AboutPage {
     }
 }
 
-/// About names the app and this build's version, links Help and the source, and offers only the
-/// documents the platform found; pressing one asks for it under the settings view shown.
+/// About names the app and this build's version and links Help and the source. The licenses stay
+/// closed until asked for, then offer only the documents the platform found, and pressing one asks
+/// for it under the settings view shown.
 #[test]
-fn about_offers_only_the_documents_found_and_asks_for_them_by_name() {
+fn about_opens_to_the_documents_found_and_asks_for_them_by_name() {
+    fn says(items: &[MountItem], words: &str) -> bool {
+        let said =
+            |item: &MountItem| matches!(item, MountItem::Text { text, .. } if text.text == words);
+        items.iter().any(said)
+    }
+    fn button(items: &[MountItem], words: &str) -> (NodeId, Option<bool>) {
+        let path = path_from_root(items, items_text(items, words));
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if path.contains(id)
+                        && props.accessibility.role == AccessibilityRole::Button =>
+                {
+                    Some((*id, props.accessibility.state.expanded))
+                }
+                _ => None,
+            })
+            .expect("a button")
+    }
     OPENED.with(|all| all.borrow_mut().clear());
-    let (mut core, items) = mount::<AboutPage>();
+    let (mut core, mut items) = mount::<AboutPage>();
     for text in [
         "Kumochi",
         &format!("Version {}", env!("CARGO_PKG_VERSION")),
@@ -5308,32 +6139,33 @@ fn about_offers_only_the_documents_found_and_asks_for_them_by_name() {
     ] {
         items_text(&items, text);
     }
-    assert!(
-        !items.iter().any(|item| matches!(
-            item,
-            MountItem::Text { text, .. } if &*text.text == "Third-party notices"
-        )),
-        "the notices weren't found"
-    );
-    let license = path_from_root(&items, items_text(&items, "License"))
-        .into_iter()
-        .rev()
-        .find(|node| {
-            items.iter().any(|item| {
-                matches!(item, MountItem::ViewProps { id, props }
-                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+    let mut press = |items: &mut Vec<MountItem>, id| {
+        assert!(core.component_event(
+            id,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
             })
-        })
-        .expect("License is a button");
-    assert!(core.component_event(
-        license,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent {
-            clicks: 1,
-            ..PressEvent::default()
-        })
-    ));
-    assert_eq!(OPENED.take(), [(3, Document::License)]);
+        ));
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+    };
+    let supertonic = "Supertonic voice";
+    let (line, expanded) = button(&items, "Licenses and notices");
+    assert_eq!(expanded, Some(false));
+    assert!(!says(&items, supertonic), "closed until asked for");
+
+    press(&mut items, line);
+    assert_eq!(button(&items, "Licenses and notices"), (line, Some(true)));
+    for missing in ["Third-party notices", "Parakeet speech input"] {
+        assert!(!says(&items, missing), "{missing} wasn't found");
+    }
+    let (document, _) = button(&items, supertonic);
+    press(&mut items, document);
+    assert_eq!(OPENED.take(), [(3, Document::Supertonic)]);
+
+    press(&mut items, line);
+    assert_eq!(button(&items, "Licenses and notices"), (line, Some(false)));
 }
 
 /// Every place the Delete everything help shows: the Settings row's refusal, the app window's

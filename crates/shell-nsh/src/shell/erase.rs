@@ -291,6 +291,7 @@ impl Shell {
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
         let general = self.general_display();
+        let local = self.local_chat.then(|| self.prefs.local_section());
         let (privacy, grants) = (self.privacy_display(), self.grants_display());
         let old = &self.screen;
         if old.page == self.page
@@ -307,6 +308,7 @@ impl Shell {
             && old.voice.as_deref() == Some(&voice)
             && *old.general == general
             && *old.models == models
+            && old.local.as_deref() == local.as_ref()
             && (&*old.privacy, &*old.grants) == (&privacy, &grants)
             && old.about == self.about
         {
@@ -329,6 +331,7 @@ impl Shell {
             voice: Some(std::sync::Arc::new(voice)),
             general: std::sync::Arc::new(general),
             models: std::sync::Arc::new(models),
+            local: local.map(std::sync::Arc::new),
             privacy: std::sync::Arc::new(privacy),
             grants: std::sync::Arc::new(grants),
             about: self.about,
@@ -430,15 +433,20 @@ impl Shell {
             {
                 Save::SttUnload(policy)
             }
+            VoicePress::Language(language)
+                if section
+                    .languages
+                    .as_ref()
+                    .is_some_and(|languages| !languages.language.pending) =>
+            {
+                Save::SpokenLanguage(language)
+            }
             VoicePress::Model(intent)
                 if host.offers(intent.action)
-                    && [
-                        section.hearing_you.setup,
-                        section.hearing_you.remove,
-                        section.talking_back.setup,
-                        section.talking_back.remove,
-                    ]
-                    .contains(&Some(intent)) =>
+                    && [&section.hearing_you, &section.talking_back]
+                        .into_iter()
+                        .chain(section.languages.as_ref().map(|languages| &languages.model))
+                        .any(|model| [model.setup, model.remove].contains(&Some(intent))) =>
             {
                 Save::Voice(intent)
             }

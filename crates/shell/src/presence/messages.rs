@@ -715,6 +715,7 @@ mod tests {
             kind: PageEventKind::AssistantText,
             text: format!("message {id}"),
             cut: false,
+            written: false,
         }
     }
 
@@ -728,6 +729,7 @@ mod tests {
             },
             text: String::new(),
             cut: false,
+            written: false,
         }
     }
 
@@ -1286,6 +1288,7 @@ mod tests {
                 kind: PageEventKind::TaskDeleted,
                 text: String::new(),
                 cut: false,
+                written: false,
             }];
             cx.notify();
         });

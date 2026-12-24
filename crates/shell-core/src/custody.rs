@@ -435,7 +435,12 @@ impl Custody {
     /// What brought `slot`'s draft back, while it is those words, unsent and untouched as far as
     /// custody has heard: a field reports its edits only as it presses, answers or leaves.
     pub fn given_back(&self, slot: SlotKey) -> Option<Back> {
-        self.slot(slot)?.given_back()
+        Some(self.slot(slot)?.given_back()?.0)
+    }
+
+    /// Whether a hold's picture was lost with the words [`Self::given_back`] speaks of.
+    pub fn given_back_pictured(&self, slot: SlotKey) -> bool {
+        (self.slot(slot).and_then(Slot::given_back)).is_some_and(|(_, pictured)| pictured)
     }
 
     /// The brain's reason for turning down the unsent item `slot` holds, if it gave one.
@@ -443,11 +448,23 @@ impl Custody {
         self.slot(slot)?.held_for()
     }
 
+    /// Whether a hold's picture was lost with words of the unsent item `slot` holds.
+    pub fn held_pictured(&self, slot: SlotKey) -> bool {
+        self.slot(slot).is_some_and(Slot::held_pictured)
+    }
+
     /// The brain turned down the words [`Self::heard`] just brought home to `slot`, for `reason`
     /// if it gave one.
     pub fn turned_down(&mut self, slot: SlotKey, reason: Option<ErrorKey>) {
         if let Some(slot) = self.slot_mut(slot) {
             slot.turned_down(reason);
+        }
+    }
+
+    /// The hold whose words just came home to `slot` had a picture, which didn't come with them.
+    pub fn picture_lost(&mut self, slot: SlotKey) {
+        if let Some(slot) = self.slot_mut(slot) {
+            slot.picture_lost();
         }
     }
 

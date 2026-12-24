@@ -1,4 +1,4 @@
-// Modified for Kumochi: wake owned file choices without copying paths.
+// Modified for Kumochi: wake owned file choices without copying paths; unclaimed focus.
 //! Async tasks ([`super::spawn`]): futures run on the engine thread (they
 //! may hold signals and other `!Send` handles) by a small executor of the
 //! core, polled inside a tokio runtime's context, so the tokio ecosystem
@@ -579,6 +579,7 @@ pub(crate) struct Executor {
     pub(crate) menus: Rc<RefCell<super::menus::ViewMenus>>,
     /// The views' watches of nodes they did not make.
     pub(crate) watches: Rc<RefCell<super::watch::Watches>>,
+    pub(crate) focus_fallback: std::cell::Cell<Option<Box<dyn FnOnce()>>>,
     /// The timers tasks wait for ([`super::timer`]): the core fires them as
     /// they come due, and the engine's loop wakes for the soonest, as it does
     /// for JS's timers.

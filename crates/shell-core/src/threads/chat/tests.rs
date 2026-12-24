@@ -56,6 +56,7 @@ fn event(id: u64, bytes: usize) -> PageEvent {
         kind: PageEventKind::User,
         text: "x".repeat(bytes),
         cut: false,
+        written: false,
     }
 }
 
@@ -802,6 +803,7 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
                 asking,
                 for_local: false,
                 asked_below: false,
+                written: false,
             }),
         )
     };
@@ -1835,6 +1837,7 @@ fn drawing_handoff_does_not_guess_from_a_cut_utf8_tail() {
         &shown,
         vec![PageEvent {
             cut: true,
+            written: false,
             ..drawing_text(run, 5, "café")
         }],
         Some(5),
@@ -1978,6 +1981,7 @@ fn drawing_handoff_keeps_the_proven_prefix_before_a_later_cut() {
         id,
         vec![PageEvent {
             cut: true,
+            written: false,
             ..drawing_text(run, 4, "βeta")
         }],
         Some(4),
@@ -2236,6 +2240,172 @@ fn an_issue_event_projects_its_own_draft() {
     );
 }
 
+/// A draft is told of while its run goes on, and its card is stored among text and work the live
+/// answer still stands for as one piece. The card waits for the saved answer, so it never shows above
+/// words that came before it, and the open chat ends as a reopened one. Mutation: show it at once.
+#[test]
+fn a_card_drafted_after_live_text_waits_for_the_saved_answer() {
+    let drafted = |call| Work::CallStarted {
+        call,
+        tool: Tool::DraftIssue,
+    };
+    let mut said = vec![
+        Ok("First."),
+        Err(search(0)),
+        Err(ended(0, CallOutcome::Done)),
+        Err(drafted(0)),
+        Err(ended(0, CallOutcome::Done)),
+    ];
+    let shown = turn(said.clone());
+    let run = shown.run;
+    let preview = |answer, shown| RunPreview {
+        answer: Some(LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer,
+        }),
+        clearing: None,
+        shown: Some(shown),
+    };
+    let facts = |_| MineFacts::default();
+    let of = |id| RowKey::Event(EventId(id));
+    let call = |id, tool| {
+        let done = PageEventKind::ToolCall {
+            call: 0,
+            tool,
+            outcome: CallOutcome::Done,
+        };
+        of_run(run, id, done)
+    };
+    let mut card = event(6, 5);
+    card.kind = PageEventKind::Issue { draft: DraftId(9) };
+    let mut stored = vec![
+        call(7, Tool::DraftIssue),
+        card,
+        call(3, Tool::SearchHistory),
+        drawing_text(run, 2, "First."),
+        event(1, 1),
+    ];
+
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(1..=1), None);
+    chat.update(&threads, preview(Answer::Writing, &shown), day, facts);
+    let live = [
+        RowKey::Day(Day(1)),
+        of(1),
+        RowKey::Answer(run),
+        RowKey::Work(run, 0),
+    ];
+    assert_eq!(keys(&chat), live);
+
+    threads.events_changed(MAIN);
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, stored.clone(), None);
+    chat.update(&threads, preview(Answer::Writing, &shown), day, facts);
+    assert_eq!(keys(&chat), live, "the card waits");
+    assert!(matches!(
+        threads.requests()[..],
+        [DataToBrain::IssueCardsRequest { .. }]
+    ));
+
+    said.push(Ok("Drafted."));
+    let shown = turn(said);
+    threads.settled(MAIN, run);
+    chat.update(&threads, preview(Answer::Done, &shown), day, facts);
+    assert_eq!(keys(&chat)[..4], live);
+    assert_eq!(keys(&chat)[4..], [RowKey::AnswerAfter(run, 0)]);
+
+    stored.insert(0, drawing_text(run, 8, "Drafted."));
+    threads.run_state(MAIN);
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, stored.clone(), None);
+    let handoff = chat
+        .update(&threads, preview(Answer::Done, &shown), day, facts)
+        .expect("the saved answer takes over");
+    assert_eq!(
+        *handoff.keys,
+        [
+            (RowKey::AnswerAfter(run, 0), of(8)),
+            (RowKey::Answer(run), of(2)),
+        ]
+    );
+    let saved = [
+        RowKey::Day(Day(1)),
+        of(1),
+        of(2),
+        of(3),
+        RowKey::Notice(Notice::Issue, Some(EventId(6))),
+        of(7),
+        of(8),
+    ];
+    assert_eq!(keys(&chat), saved);
+
+    let mut threads = open();
+    let mut reopened = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, stored, None);
+    update(&mut reopened, &threads);
+    assert_eq!(keys(&reopened), saved);
+}
+
+/// What was stored during an answer waits only while its preview is to hand over. One that was cut
+/// short never does, nor a finished one this history wasn't told of, so it follows those. Mutation:
+/// wait whatever became of the answer.
+#[test]
+fn what_was_stored_during_an_answer_follows_a_preview_that_never_hands_over() {
+    let run = RunId(9);
+    let shown = turn(vec![Ok("First.")]);
+    let mut card = event(3, 1);
+    card.kind = PageEventKind::Issue { draft: DraftId(9) };
+    let mut deleted = event(4, 0);
+    deleted.kind = PageEventKind::TaskDeleted;
+    deleted.created_ms = 2 * DAY_MS;
+    let stored = vec![deleted, card, drawing_text(run, 2, "First."), event(1, 1)];
+    let mut threads = open();
+    let live = [
+        RowKey::Day(Day(1)),
+        RowKey::Event(EventId(1)),
+        RowKey::Answer(run),
+    ];
+    let later = [
+        RowKey::Notice(Notice::Issue, Some(EventId(3))),
+        RowKey::Day(Day(2)),
+        RowKey::Notice(Notice::TaskDeleted, Some(EventId(4))),
+    ];
+    for (answer, settled, follows) in [
+        (Answer::Writing, false, false),
+        (Answer::Stopped, false, true),
+        (Answer::BrokeOff, false, true),
+        (Answer::Done, true, false),
+        (Answer::Done, false, true),
+    ] {
+        threads.select(Some(MAIN));
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, stored.clone(), None);
+        if settled {
+            threads.settled(MAIN, run);
+        }
+        let preview = RunPreview {
+            answer: Some(LiveAnswer {
+                thread: MAIN,
+                run,
+                created_ms: DAY_MS,
+                answer,
+            }),
+            clearing: None,
+            shown: Some(&shown),
+        };
+        let mut chat = ChatRows::default();
+        chat.update(&threads, preview, day, |_| MineFacts::default());
+        let mut expected = live.to_vec();
+        expected.extend(follows.then_some(later).into_iter().flatten());
+        assert_eq!(keys(&chat), expected, "{answer:?} {settled}");
+    }
+}
+
 #[test]
 fn an_answers_rows_above_are_its_own_text_and_unknown_while_older_ones_may_be() {
     let said = |id, run: Option<u64>, kind| PageEvent {
@@ -2279,6 +2449,7 @@ fn fell_back(id: u64, run: u64) -> PageEvent {
             why: FallbackReason::PlanUsedUp,
             from: ConnectionKind::ChatGpt,
             model: ModelName::new("Qwen3 8B").expect("name"),
+            without_screen: false,
         },
         text: String::new(),
         ..event(id, 0)
@@ -2472,10 +2643,20 @@ fn a_fell_back_line_says_why_and_which_model_answered() {
         (Unavailable, AnthropicKey, "Anthropic wasn't available."),
         (PlanUsedUp, ClaudeCode, "Claude Code wasn't available."),
     ] {
-        assert_eq!(
-            fell_back_line(&strings, why, from, &model),
-            format!("{sentence} I moved this one to Qwen3 8B on this computer."),
-            "{why:?} {from:?}"
-        );
+        for (without_screen, end) in [(false, "."), (true, ", without your screenshot.")] {
+            let line = PageEventKind::FellBack {
+                why,
+                from,
+                model: model.clone(),
+                without_screen,
+            };
+            assert_eq!(
+                fell_back_line(&strings, &line),
+                Some(format!(
+                    "{sentence} I moved this one to Qwen3 8B on this computer{end}"
+                )),
+                "{why:?} {from:?}"
+            );
+        }
     }
 }

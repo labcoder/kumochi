@@ -260,5 +260,8 @@ impl IStream_Impl for FileStream_Impl {
 }
 
 #[cfg(test)]
+#[path = "crafted.rs"]
+mod crafted;
+#[cfg(test)]
 #[path = "open_file_tests.rs"]
 mod tests;

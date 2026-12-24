@@ -3,13 +3,13 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
-    constants::{DEFAULT_ASSISTANT_NAME, DIAGRAM_PICTURES},
+    constants::{CHAT_VIDEO, DEFAULT_ASSISTANT_NAME, DIAGRAM_PICTURES},
     message::{DraftId, EventId, PageEventKind, ScreenRecipient, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
-    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail, fell_back_line,
+    Answer, AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail, fell_back_line,
 };
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
@@ -20,7 +20,7 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
-    KeyCapture, KeyEvent,
+    EdgeInsets, KeyCapture, KeyEvent,
     keymap::{Key, Keystroke, Modifiers},
 };
 use time::{Date, UtcDateTime, macros::format_description};
@@ -29,6 +29,7 @@ use super::shell::chat::{
     Chat, Input, PreviewShown, StoppedRow, Visit,
     issues::{IssueQuestion, IssueRow},
 };
+use super::typing_view::{self, Room};
 use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::focus::keep_focus;
@@ -40,9 +41,12 @@ use crate::words::catalog;
 mod answer;
 #[path = "chat_view/card.rs"]
 mod card;
+#[path = "chat_view/clip.rs"]
+mod clip;
 pub(crate) use answer::LINK_SCHEMES;
 pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
+pub(crate) use row::under_newest;
 #[path = "chat_view/pictures.rs"]
 mod pictures;
 #[path = "chat_view/reading.rs"]
@@ -66,6 +70,8 @@ pub(crate) mod tests;
 const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
 const LIST_TOP: f32 = 20.0;
 const LIST_BOTTOM: f32 = 8.0;
+/// The height Latest's slot takes under the list.
+pub(crate) const LATEST_SLOT: f32 = FLOATING_HEIGHT + LIST_BOTTOM;
 const LIST_SIDE: f32 = 20.0;
 const QUARTER_HOUR_MS: i64 = 900_000;
 
@@ -144,13 +150,15 @@ impl Page {
     }
 }
 
-/// What a change to the conversation already waits for.
+/// What a change to the conversation already waits for, and the visits it had.
 #[derive(Default)]
 struct Pace {
     /// The life whose growing answer is read out next.
     speaking: Option<(u64, ThreadId)>,
     /// A publish on the next frame.
     scheduled: bool,
+    /// Visits to the conversation so far, which number the next.
+    visits: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -168,21 +176,46 @@ pub(crate) struct Conversation {
     pace: Stored<Pace>,
     /// Activity rows the reader opened or closed, by key, until the reading life ends.
     opened: Stored<HashMap<RowKey, bool>>,
-    visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
     today: Signal<Day>,
     pictures: Pictures,
+    /// None while videos are off: no message is read for a path.
+    clips: Stored<Option<clip::Clips>>,
 }
 
 impl Conversation {
-    pub(crate) fn new(chat: Chat) -> Self {
-        let draw = DIAGRAM_PICTURES.then(pictures::in_worker).flatten();
-        Self::with_pictures(chat, Pictures::new(draw))
+    /// The reader left the end of a conversation read to its newest message.
+    #[cfg(test)]
+    pub(crate) fn fixture_reads_older(self) {
+        let mut page = self.chat.with(|chat| Self::page(chat, None));
+        page.tail = Tail::Newest;
+        self.page.set(page);
+        self.reading.set(Reading::Paused);
     }
 
-    fn with_pictures(chat: Chat, pictures: Pictures) -> Self {
+    fn shows_latest(self) -> bool {
+        self.page.with(|p| match p.tail {
+            Tail::Evicted => true,
+            Tail::Newest => self.reading.get() != Reading::Following,
+            Tail::Unknown => false,
+        })
+    }
+
+    /// Whether a card says why Kumo can't answer now.
+    pub(crate) fn carded(self) -> bool {
+        self.page.with(|p| p.card.is_some())
+    }
+
+    pub(crate) fn new(chat: Chat) -> Self {
+        let draw = DIAGRAM_PICTURES.then(pictures::in_worker).flatten();
+        let open = CHAT_VIDEO.then(clip::on_this_device);
+        Self::with_media(chat, Pictures::new(draw), open)
+    }
+
+    fn with_media(chat: Chat, pictures: Pictures, open: Option<clip::Open>) -> Self {
         let page = signal(Self::page(&chat, None));
         pictures.follow(chat.stretch());
+        let clips = stored(open.map(|open| clip::Clips::new(open, chat.stretch())));
         let today = signal(chat.day(now_ms()));
         Self {
             page,
@@ -196,10 +229,18 @@ impl Conversation {
             spoken: signal(0),
             pace: stored(Pace::default()),
             opened: stored(HashMap::new()),
-            visits: stored(0),
             strings: stored(catalog()),
             today,
             pictures,
+            clips,
+        }
+    }
+
+    /// The talk keys went down, so a video's sound stays out of what the person says. It doesn't
+    /// start again by itself.
+    pub(crate) fn hush(self) {
+        if let Some(clips) = self.clips.get() {
+            clips.hush();
         }
     }
 
@@ -265,7 +306,11 @@ impl Conversation {
     }
 
     pub(crate) fn changed(self) {
-        let left = self.pictures.follow(self.chat.with(|chat| chat.stretch()));
+        let stretch = self.chat.with(|chat| chat.stretch());
+        let left = self.pictures.follow(stretch);
+        if let Some(clips) = self.clips.get() {
+            clips.follow(stretch);
+        }
         let (life, writing, sent) = self
             .chat
             .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));
@@ -467,15 +512,8 @@ impl Conversation {
                     .events
                     .iter()
                     .find(|e| e.id == id)
-                    .map_or_default(|e| match &e.kind {
-                        PageEventKind::FellBack { why, from, model } => (
-                            self.strings
-                                .with(|s| fell_back_line(s, *why, *from, model))
-                                .into(),
-                            false,
-                        ),
-                        _ => Default::default(),
-                    }),
+                    .and_then(|e| self.strings.with(|s| fell_back_line(s, &e.kind)))
+                    .map_or_default(|line| (line.into(), false)),
                 RowKey::Event(id) | RowKey::Notice(_, Some(id)) => threads
                     .events
                     .iter()
@@ -527,13 +565,56 @@ enum Viewport {
     OffsetNotInstalled,
 }
 
+/// The list's end.
+#[derive(Clone, Copy)]
+struct Bottom {
+    /// The empty space under the last row, and its height.
+    end: ElementRef,
+    blank: Memo<Points>,
+    /// How much of Latest's slot lies over the list.
+    over: Memo<Points>,
+    /// Latest shows there, and rows end above it.
+    cleared: Memo<bool>,
+}
+
+impl Bottom {
+    fn new(conversation: Conversation, room: Room) -> Self {
+        let over = computed(move || {
+            if room.shares_footer() {
+                under_newest()
+            } else {
+                px(0.0)
+            }
+        });
+        // A settled message brings Copy's height under it, and nothing else has any.
+        let copied = move || {
+            conversation.page.with(|p| match p.rows.last() {
+                Some(&(_, Row::Kumo(answer))) => answer != Answer::Writing,
+                row => matches!(row, Some((_, Row::Mine(_)))),
+            })
+        };
+        Self {
+            end: element_ref(),
+            blank: computed(move || {
+                if copied() {
+                    px(LIST_BOTTOM)
+                } else {
+                    over.get().max(px(LIST_BOTTOM))
+                }
+            }),
+            over,
+            cleared: computed(move || room.clears_latest() && conversation.shows_latest()),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct List {
     conversation: Conversation,
     /// The message box, which takes the focus from a repeat its press turns to Sending….
     field: ElementRef,
     element: ElementRef,
-    bottom: ElementRef,
+    bottom: Stored<Bottom>,
     width: Signal<Points>,
     height: Signal<Points>,
     active: Memo<bool>,
@@ -544,7 +625,9 @@ struct List {
     cursor: Signal<Option<RowKey>>,
     active_message: Signal<Option<(RowKey, ElementRef)>>,
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
-    serial: Stored<u64>,
+    /// Counts what moves the reader, and the presses, page keys and wheel notches, with the diagram
+    /// whose button was pressed since the last of those and its rows.
+    serial: Stored<(u64, u64, Option<pictures::Pressed>)>,
     send: Stored<Rc<dyn Fn(Input)>>,
     /// Opens Settings › Connections, where a failure's cause is mended.
     connections: Stored<Rc<dyn Fn()>>,
@@ -638,7 +721,7 @@ impl List {
                         && self.width.get_untracked() == width
                         && self.height.get_untracked() == height
                         && conversation.page.with_untracked(|p| p.mapping) == mapping
-                        && self.serial.get() == stamp
+                        && self.serial.get().0 == stamp
                     {
                         let reading = conversation.reading.get_untracked();
                         match self
@@ -731,8 +814,46 @@ impl List {
         view.child(row::row(self, &cell.assistant, key, row))
     }
 
+    /// What Latest hides of the list.
+    fn hidden(self) -> EdgeInsets {
+        let bottom = if self.bottom.get().cleared.get() {
+            under_newest()
+        } else {
+            px(0.0)
+        };
+        EdgeInsets {
+            bottom,
+            ..EdgeInsets::default()
+        }
+    }
+
+    /// Rows scrolled under the top fade out over its inset; at rest the fade covers no row. A list
+    /// at its least height has no line to spare for it. Where Latest lies over the list, the rows
+    /// end above it.
+    fn faded(self, list: impl IntoElement) -> impl IntoElement {
+        view()
+            .size_full()
+            .child(list)
+            .mask_linear(deg(180.0), move || {
+                let height = self.height.get();
+                let top = if height < typing_view::reading_min() + px(LIST_TOP) {
+                    px(0.0)
+                } else {
+                    px(LIST_TOP)
+                };
+                let mut stops = vec![(transparent_black(), px(0.0)).into(), (black(), top).into()];
+                let end = height - self.hidden().bottom;
+                if end < height {
+                    stops.push((black(), end).into());
+                    stops.push((transparent_black(), end).into());
+                }
+                stops
+            })
+    }
+
     fn rows(self) -> impl IntoElement {
         let c = self.conversation;
+        let Bottom { end, blank, .. } = self.bottom.get();
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
@@ -740,6 +861,7 @@ impl List {
                 list: self.element,
                 active: self.active,
             });
+            provide_context(self);
             let first_visible = signal(false);
             let list = list(
                 move || c.page.with(|p| p.rows.len()),
@@ -774,7 +896,8 @@ impl List {
             .estimated_item_size(px(82.0))
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
-            .footer(view().h(px(LIST_BOTTOM)).element_ref(&self.bottom))
+            .scrollbar_inset(move || self.hidden())
+            .footer(view().h(move || blank.get()).element_ref(&end))
             .follow_end_while(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)
@@ -825,11 +948,7 @@ impl List {
                     self.width.set(bounds.size.width);
                 }
             });
-            // Rows scrolled under the top fade out over its inset; at rest the fade covers no row.
-            view().size_full().child(list).mask_linear(
-                deg(180.0),
-                [(transparent_black(), px(0.0)), (black(), px(LIST_TOP))],
-            )
+            self.faded(list)
         })
     }
     fn observe_cursor(self) {
@@ -863,8 +982,9 @@ pub(crate) fn content(
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
     connections: impl Fn() + 'static,
-    (moves, shares_footer): (Moves, impl Fn() -> bool + Copy + 'static),
+    (moves, room): (Moves, Room),
 ) -> (impl IntoElement, impl IntoElement) {
+    let shares_footer = move || room.shares_footer();
     let active = computed(active);
     let life = conversation.life;
     let submission = computed(move || conversation.page.with(|p| p.sent));
@@ -874,9 +994,9 @@ pub(crate) fn content(
         }
         let visit = authority.get()?;
         submission.get();
-        let id = conversation.visits.with(|v| {
-            *v = v.wrapping_add(1);
-            *v
+        let id = conversation.pace.with(|pace| {
+            pace.visits = pace.visits.wrapping_add(1);
+            pace.visits
         });
         Some((id, visit))
     });
@@ -890,7 +1010,7 @@ pub(crate) fn content(
         conversation,
         field,
         element: element_ref(),
-        bottom: element_ref(),
+        bottom: stored(Bottom::new(conversation, room)),
         width: signal(px(0.0)),
         height: signal(px(0.0)),
         active,
@@ -907,7 +1027,7 @@ pub(crate) fn content(
         cursor: signal(None),
         active_message: signal(None),
         sizes: stored(HashMap::new()),
-        serial: stored(0),
+        serial: stored((0, 0, None)),
         send: stored(Rc::new(move |input| {
             if let Some((_, visit)) = scope.get_untracked() {
                 send(visit, input);
@@ -926,12 +1046,18 @@ pub(crate) fn content(
             .flatten()
     });
     let history = view()
-        .size_full()
+        .flex_grow(1.0)
+        .flex_shrink_0()
         .flex_col()
-        .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
+        .child(
+            view()
+                .flex_1()
+                .min_h(move || room.list_min())
+                .child(list.rows()),
+        )
         .child(when(
-            move || recovery.with(Option::is_none),
-            move || latest(list),
+            move || recovery.with(Option::is_none) || shares_footer(),
+            move || latest(list, LIST_BOTTOM, move || list.bottom.get().over.get()),
         ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
@@ -946,7 +1072,10 @@ pub(crate) fn content(
                     view()
                         .flex_col()
                         .flex_shrink(0.0)
-                        .child(latest(list))
+                        .child(when(
+                            move || !shares_footer(),
+                            move || latest(list, 0.0, || px(0.0)),
+                        ))
                         .child(card::card(list, shown, shares_footer)),
                 )
         })
@@ -956,17 +1085,35 @@ pub(crate) fn content(
 
 /// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came
 /// with it resized the list each time arriving at the end hid it, moving the extent under the
-/// reader's thumb, and an overlay would cover the last line (OSC-1735).
-fn latest(list: List) -> impl IntoElement {
+/// reader's thumb, and an overlay would cover the last line (OSC-1735). The space `under` it holds
+/// its ring and a label taller than it, which the page would cut or scroll for. A page with no
+/// height to spare for a slot has all of it `over` the list, and Latest still moves nothing.
+fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl IntoElement {
     let conversation = list.conversation;
-    view().h(px(FLOATING_HEIGHT)).items_center().child(when(
-        move || {
-            conversation.page.with(|p| match p.tail {
-                Tail::Evicted => true,
-                Tail::Newest => conversation.reading.get() != Reading::Following,
-                Tail::Unknown => false,
-            })
-        },
+    let shown = computed(move || conversation.shows_latest());
+    // All of it over the list, it is as tall as the blank there, which holds a taller label.
+    let slot = view()
+        .style_with(move |s| {
+            let over = over();
+            let under = if over > px(0.0) { 0.0 } else { under };
+            s.h(over.max(px(FLOATING_HEIGHT))).mt(-over).mb(px(under))
+        })
+        .justify_center()
+        .pointer_events(nsh_core::PointerEvents::BoxNone)
+        .child(when(
+            move || list.bottom.get().cleared.get(),
+            // Rows end above Latest, so what is behind it takes no press.
+            || {
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .on_press(|| {})
+                    .focusable(false)
+                    .accessibility_elements_hidden(true)
+            },
+        ));
+    slot.items_center().child(when(
+        move || shown.get(),
         move || {
             let visit = list.visit.get();
             let label = move || {

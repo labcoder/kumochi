@@ -5,7 +5,9 @@ use kumochi_scene::limits::{MAX_STEP_OPS, MAX_STEPS};
 use kumochi_scene::record::{Edge, Node, NodeShape, Others, Surface};
 use kumochi_scene::text::{Bounded, Text};
 use kumochi_scene::{Op, SceneEvent, SceneState, WireId};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::CallError;
@@ -18,6 +20,10 @@ const MAX_ITEMS: usize = 32;
 pub enum SmallError {
     #[error("Invalid drawing fields.")]
     Invalid,
+    #[error(
+        "Shapes beside links are not drawn, and one has words no link names. Put every box in links, a standalone one as `from` alone, and call draw again."
+    )]
+    LooseBox,
     #[error("Drawing arguments are too large.")]
     TooLarge,
     #[error("Nothing to draw.")]
@@ -38,6 +44,10 @@ pub enum SmallError {
     AmbiguousLink,
     #[error("These box names do not identify one diagram.")]
     AmbiguousTarget(Vec<Text>),
+    #[error(
+        "A box name matches an earlier drawing that cannot be changed. Offer a new drawing with different names, or reuse the names after the user dismisses the earlier drawing."
+    )]
+    EarlierDrawing,
     #[error("The diagram changed while this request was running.")]
     StaleTarget,
     #[error("Drawing is not ready.")]
@@ -102,8 +112,10 @@ struct Args {
     #[serde(default, deserialize_with = "present")]
     links: Option<Bounded<Link, MAX_STEP_OPS>>,
     #[serde(default, deserialize_with = "present")]
-    shapes: Option<Bounded<Shape, MAX_STEP_OPS>>,
+    shapes: Option<Box<RawValue>>,
 }
+
+type Shapes = Bounded<Shape, MAX_STEP_OPS>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +125,12 @@ struct Link {
     to: Option<Text>,
     #[serde(default, deserialize_with = "present")]
     stage: Option<NonZeroUsize>,
+}
+
+impl Link {
+    fn stage(&self) -> usize {
+        self.stage.map_or(1, NonZeroUsize::get)
+    }
 }
 
 #[derive(Deserialize)]
@@ -148,6 +166,8 @@ enum Color {
     Purple,
     Teal,
     Accent,
+    /// What a shape with no color gets, for a model that has to name one.
+    Default,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -393,10 +413,15 @@ pub(super) fn expand(
     expand_inner(raw, new_name, |_| Ok(current), Offer::Redraw)
 }
 
+pub(super) struct Diagram<'a> {
+    pub(super) state: &'a SceneState,
+    pub(super) started_here: bool,
+}
+
 pub(super) fn create_or_add(
     raw: &[u8],
     new_name: &WireId,
-    current: Result<Vec<&SceneState>, SmallError>,
+    current: Result<Vec<Diagram<'_>>, SmallError>,
 ) -> Result<Expansion, SmallError> {
     expand_inner(
         raw,
@@ -407,7 +432,14 @@ pub(super) fn create_or_add(
 }
 
 pub(super) fn screen_safe(raw: &[u8]) -> bool {
-    arguments(raw, Offer::CreateAdd).is_ok()
+    arguments(raw, Offer::CreateAdd).is_ok_and(|args| {
+        args.shapes
+            .is_none_or(|shapes| read_shapes(&shapes).is_ok())
+    })
+}
+
+fn read_shapes(raw: &RawValue) -> Result<Shapes, SmallError> {
+    serde_json::from_str(raw.get()).map_err(|_| SmallError::Invalid)
 }
 
 fn arguments(raw: &[u8], offer: Offer) -> Result<Args, SmallError> {
@@ -442,20 +474,35 @@ fn expand_inner<'a>(
     let redraw = redraw == Some(true);
     let mut notes = Vec::new();
     let links = nonempty(links, "Ignored empty links.", &mut notes);
-    let shapes = nonempty(shapes, "Ignored empty shapes.", &mut notes);
+    // Links win over shapes, so a shape that doesn't read never refuses them.
+    let shapes = match (shapes, &links) {
+        (Some(raw), Some(links)) if serde_json::from_str::<[IgnoredAny; 0]>(raw.get()).is_err() => {
+            if read_shapes(&raw).is_ok_and(|shapes| names_more(&shapes, links)) {
+                return Err(SmallError::LooseBox);
+            }
+            notes.push("Used links and skipped the shapes.");
+            None
+        }
+        (raw, _) => nonempty(
+            raw.map(|raw| read_shapes(&raw)).transpose()?,
+            "Ignored empty shapes.",
+            &mut notes,
+        ),
+    };
     let mut ids = Ids::default();
     let (stages, begin, replace) = match (links, shapes) {
-        (Some(links), shapes) => {
+        (Some(links), _) => {
             if links.len() > MAX_ITEMS {
                 return Err(SmallError::TooLarge);
             }
-            if shapes.is_some() {
-                notes.push("Used links and skipped the shapes.");
-            }
             let chosen = target(&links)?;
+            // An addition may go on with the numbers this answer's drawing began.
+            let first = chosen
+                .and_then(|_| links.iter().map(Link::stage).min())
+                .unwrap_or(1);
             let (graph, begin, replace) =
                 link_target(new_name, chosen, &alt, redraw.then_some(&*links), &mut ids)?;
-            (link_stages(graph, &links, &mut ids)?, begin, replace)
+            (link_stages(graph, &links, first, &mut ids)?, begin, replace)
         }
         (None, Some(shapes)) if !redraw => (
             vec![shape_puts(&shapes, &mut ids, &mut notes)?],
@@ -497,15 +544,31 @@ fn expand_inner<'a>(
     })
 }
 
+/// Whether a shape has words that no link names, so skipping it would lose them.
+fn names_more(shapes: &[Shape], links: &[Link]) -> bool {
+    let mut words = shapes.iter().filter_map(|shape| shape.text.as_ref());
+    words.any(|words| {
+        let words = words.as_str().trim();
+        let names = |name: &Text| name.as_str() == words;
+        !words.is_empty()
+            && !links
+                .iter()
+                .any(|link| names(&link.from) || link.to.as_ref().is_some_and(names))
+    })
+}
+
 fn begin(name: &WireId, alt: &Text, others: Others) -> Value {
     json!({"v":1,"scene":name,"surface":"overlay","alt":alt,"others":others})
 }
 
 fn diagram_for<'a>(
-    diagrams: &[&'a SceneState],
+    diagrams: &[Diagram<'a>],
     links: &[Link],
 ) -> Result<Option<&'a SceneState>, SmallError> {
-    let names: Vec<_> = diagrams.iter().map(|diagram| box_names(diagram)).collect();
+    let names: Vec<_> = diagrams
+        .iter()
+        .map(|diagram| box_names(diagram.state))
+        .collect();
     let known: BTreeMap<_, _> = links
         .iter()
         .flat_map(|link| std::iter::once(&link.from).chain(link.to.as_ref()))
@@ -514,20 +577,24 @@ fn diagram_for<'a>(
         .collect();
 
     if known.is_empty() {
-        return if let [only] = diagrams
-            && matches!(links, [link] if link.to.is_none())
-        {
-            Ok(Some(only))
-        } else {
-            Ok(None)
-        };
+        let mut eligible = diagrams.iter().filter(|diagram| diagram.started_here);
+        return Ok(match (eligible.next(), eligible.next(), links) {
+            (Some(only), None, [link]) if link.to.is_none() => Some(only.state),
+            _ => None,
+        });
     }
-    let mut matches = diagrams
-        .iter()
-        .zip(&names)
-        .filter(|(_, boxes)| known.keys().all(|name| boxes.contains(name)));
+    let mut matches = diagrams.iter().zip(&names).filter(|(diagram, boxes)| {
+        diagram.started_here && known.keys().all(|name| boxes.contains(name))
+    });
     match (matches.next(), matches.next()) {
-        (Some((&diagram, _)), None) => Ok(Some(diagram)),
+        (Some((diagram, _)), None) => Ok(Some(diagram.state)),
+        (None, _)
+            if diagrams.iter().zip(&names).any(|(diagram, boxes)| {
+                !diagram.started_here && known.keys().any(|name| boxes.contains(name))
+            }) =>
+        {
+            Err(SmallError::EarlierDrawing)
+        }
         _ => Err(SmallError::AmbiguousTarget(
             known.into_values().cloned().collect(),
         )),
@@ -576,10 +643,7 @@ fn link_target<'a>(
         (_, error) => error,
     })?;
     if let Some(links) = redraw {
-        if links
-            .iter()
-            .any(|link| link.stage.map_or(1, NonZeroUsize::get) != 1)
-        {
+        if links.iter().any(|link| link.stage() != 1) {
             return Err(SmallError::RedrawStage);
         }
         if !graph.covered_by(links) {
@@ -612,17 +676,24 @@ fn nonempty<T, const N: usize>(
 fn link_stages<'a>(
     mut graph: Graph<'a>,
     links: &'a [Link],
+    first: usize,
     ids: &mut Ids<'_>,
 ) -> Result<Vec<Vec<Value>>, SmallError> {
+    let mut later = links.iter().skip_while(|link| link.stage() == 1);
+    if later.any(|link| link.stage.is_none()) {
+        return Err(SmallError::Stage);
+    }
+    let mut links: Vec<_> = links.iter().collect();
+    links.sort_by_key(|link| link.stage());
     let mut stages = Vec::new();
     for link in links {
-        let stage = link.stage.map_or(1, NonZeroUsize::get);
-        if stage == stages.len() + 1 && stage <= MAX_STEPS {
+        let at = link.stage().checked_sub(first).ok_or(SmallError::Stage)?;
+        if at == stages.len() && at < MAX_STEPS {
             stages.push(Vec::new());
-        } else if stage != stages.len() {
+        } else if at + 1 != stages.len() {
             return Err(SmallError::Stage);
         }
-        let put = &mut stages[stage - 1];
+        let put = &mut stages[at];
         let from = graph.node(&link.from, put, ids)?;
         if let Some(to) = &link.to {
             let to = graph.node(to, put, ids)?;
@@ -684,7 +755,7 @@ fn shape_puts(
                 )
             }
         };
-        if let Some(color) = shape.color {
+        if let Some(color) = shape.color.filter(|color| !matches!(color, Color::Default)) {
             body["color"] = json!(color);
         }
         put.push(json!({(kind):body}));

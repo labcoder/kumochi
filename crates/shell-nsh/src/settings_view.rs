@@ -6,7 +6,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::runs::Models;
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, LocalPress};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::{radio_group, tabs};
@@ -26,18 +26,24 @@ use super::shell::connections::{Input, Projection};
 use crate::platform::grants_view;
 use crate::platform::shell::GrantPress;
 use crate::ui::dropdown::dropdown;
+use crate::ui::kumo::view::about_face;
 use crate::ui::radio::card;
-use crate::ui::setting::{self, large_text, title};
+use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{LiveAppearance, Size, draws, effective, length};
 
 #[path = "settings_view/about.rs"]
 mod about;
+#[cfg(test)]
+#[path = "settings_view/about_tests.rs"]
+mod about_tests;
 #[path = "connections_view.rs"]
 mod connections_view;
 #[path = "settings_view/general.rs"]
 mod general;
+#[path = "settings_view/local.rs"]
+mod local;
 #[path = "settings_view/models.rs"]
 mod models;
 #[path = "settings_view/preview.rs"]
@@ -70,6 +76,7 @@ pub(super) enum PreferencePress {
     /// A press on a permission row.
     Grant(GrantPress),
     Pick(PickInput),
+    Local(LocalPress),
     Open(Document),
 }
 
@@ -325,7 +332,7 @@ pub(super) fn content(
                             });
                             when(visible, move || shortcut(Rc::clone(&ask))).into_element()
                         }
-                        Section::About => about_section(screen, preference.clone()),
+                        Section::About => about_section(settings, visible, preference.clone()),
                         Section::Privacy => {
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
@@ -526,14 +533,21 @@ fn frame_rate(
     let strings = catalog();
     let label = strings.get(Text::AppearanceKumoRate);
     let saving = move || screen.with(|screen| screen.appearance_saving.kumo_rate);
-    let notes = view()
-        .child(caption(strings.get(Text::AppearanceKumoRateHelp)))
-        .child(when(saving, move || {
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .child(caption(catalog().get(Text::SettingsSaving)))
-        }))
-        .child(not_saved(screen, |refused| refused.kumo_rate));
+    let status = move || {
+        let strings = catalog();
+        if saving() {
+            return Some(strings.get(Text::SettingsSaving));
+        }
+        screen.with(|screen| {
+            let unsent = screen.appearance_error.kumo_rate;
+            let refused = screen.general.rate_error.as_ref();
+            refused
+                .map(|error| strings.error(error))
+                .or_else(|| unsent.then(|| strings.get(Text::AppearanceNotSaved)))
+        })
+    };
+    let help = caption(strings.get(Text::AppearanceKumoRateHelp));
+    let notes = setting::saving_notes(help, status, []);
     setting::row(label.clone(), notes, move |notes| {
         dropdown(
             label,
@@ -586,7 +600,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
-                .style_when(large_text, Styled::flex_wrap)
+                .flex_wrap()
                 .gap(px(12.0))
                 .children(choices.into_iter().map(|(value, text, picture)| {
                     let save = save.clone();
@@ -603,10 +617,13 @@ fn appearance_choices<T: Copy + Eq + 'static>(
 
 /// About, whose document presses go under the settings view shown.
 fn about_section(
-    screen: Signal<Screen>,
+    settings: Settings,
+    visible: impl Fn() -> bool + Copy + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
 ) -> AnyElement {
-    about::content(screen, move |document| {
+    let screen = settings.screen;
+    let kumo = about_face(visible, settings.appearance.saved, settings.heard);
+    about::content(screen, visible, kumo, move |document| {
         if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
             preference(generation, PreferencePress::Open(document));
         }

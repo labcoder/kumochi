@@ -472,7 +472,7 @@ than growing the window with the text. The existing Settings content region owns
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
-| `[voice] spoken_language` | `en`, `es`, `fr` or `pt-BR`; read once at start, and nothing in Settings changes it yet | `en` |
+| `[voice] spoken_language` | `en`, `es`, `fr` or `pt-BR`; Settings changes it from the next answer | `en` |
 | `[voice] hold_to_talk` | boolean | `true` |
 | `[voice] show_screen` | boolean | `true`, or `false` when `screen_holds` was refused |
 | `help_instructions` | free text, 1–2000 characters, several lines | absent (none) |
@@ -590,7 +590,7 @@ is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `Loc
 written, though a removal still works. `CheckLocalServer` appends tag 25: it checks the saved server
 again and writes nothing. `ListLocalModels(address)` appends tag 26: it reads what the server at that
 address lists, to pick from, and writes nothing either ([engines](engines.md#the-local-servers-check)).
-No screen sends any of them yet.
+The shell's side is [below](#the-model-server-on-this-computer).
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on
 both sides: trimmed, 1–24 Unicode scalar values, one line, with no control characters and no
@@ -666,14 +666,14 @@ full-width strip beneath the model status.
 
 `shell-core::settings::Settings::voice_section` projects the saved choices and the current
 brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
-Speak answers aloud saves talk-back, and Free up memory when idle sets the speech-input unload
+Speak answers aloud saves talk-back, and Free memory when idle sets the speech-input unload
 policy. All three retain the ordered Settings answer, pending and refusal behavior.
 
 Hearing you and Talking back read their exact installed model-file sizes from the shared
 catalog (670,478,772 and 65,051,089 bytes), and use the brain's checked byte counts while
 downloading. The view passes the offered intent to `Save::Voice`; install and retry use
 `InstallVoice` so the existing downloader can reuse verified files and resume a partial.
-Cancel remains one **global** setup action; when both parts can offer it, Hearing you
+Cancel remains one **global** setup action; when several parts can offer it, the first row
 gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
 it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
 Neither waits on the shell thread, and the row never infers completion from a request answer.
@@ -683,6 +683,12 @@ host-reported loss of Internet suppresses install and retry but not inspecting p
 cancelling, loading installed speech input, or removing an installed part. If reachability
 is unknown, an explicit install can still try and report the brain's actual failure. The
 host can use OS reachability; it never probes a remote endpoint for this section.
+
+**Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
+present, so nowhere while [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) is switched
+off. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
+language.
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
@@ -697,11 +703,67 @@ a failed check says access couldn't be checked. On the Mac, a permission macOS c
 macOS 14, or an undocumented value) is unsupported, not blocked. The dispatcher runs this work only
 where `Aids::MICROPHONES` is on, and each backend names its Blocked button (`MICROPHONE_SETTINGS`).
 Welcome's Check microphone needs a listed microphone and a system whose capture runs
-(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests the single Juniper sample from the host only when Talking back is
+(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests a sample from the host only when the saved language's voice is
 ready and playback is available, independently of Speak answers aloud. These typed host
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off
 the UI thread.
+
+## The model server on this computer
+
+`shell_core::settings::local` holds what Settings › Models says of the user's own model server.
+NativeShell's `settings_view/local.rs` draws `Settings::local_section()` and sends each press as
+`Save::Local(LocalPress)`, only while `LOCAL_CHAT` is on.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Address: none saved
+    Address --> Looking: Find, a loopback address
+    Looking --> Address: nothing answered, with the reason
+    Looking --> Picking: the list arrived
+    Picking --> Saved: Pick
+    Saved --> Saved: Pick, Pictures, Check
+    Saved --> Address: Remove
+```
+
+- **Finding saves nothing.** `Find` sends `ListLocalModels`, and only `Pick` sends `SetLocalServer`.
+- **A list counts only for the address it was read at.** One that arrives after the user typed another
+  address, or for a server no longer saved, isn't shown. The brain answers `ListLocalModels` before
+  it sends that list, and from then on never sends an older one. So a list that arrives while a
+  request is unanswered is an older request's, even at the same address, and is dropped.
+- **Only a listed model is picked,** at the address its row was read at, and never one that runs on
+  Ollama's servers.
+- **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
+  that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
+- **One read of an address at a time.** A list read has its own place in the queue of settings
+  answers, so a refused read ends the wait and never marks a setting as not saved.
+- **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
+  server and model the user saw, so it's dropped once another is saved. The yes is refused while the
+  list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
+  so with no list a yes can still be given; the brain then sends no pictures. A saved yes can always
+  be taken back.
+- **The saved model always has a row,** even when its server is away or no longer lists it.
+- **The models that fit this computer come first** (`LocalSection::suggested`), strongest first, and
+  the strongest is marked as recommended. The shell calls `fitting` ([the local
+  tiers](engines.md#the-local-tiers)) with the memory that came with the list, so nothing is suggested
+  before a list is read. Nothing is picked for the user. A suggestion the server doesn't list shows, but
+  can't be picked.
+- **A suggested model above what the memory holds can't be picked.** One already saved stays in use and
+  says it's too big: the memory check never changes a saved choice. Memory that couldn't be read
+  suggests the lightest and rules nothing out. The server's other models aren't measured, so they stay
+  open to pick.
+- **A pick moves no row.** When a server lists one suggested model under two names, the suggestion
+  takes the same one whichever is in use.
+- **What was never tried is said.** `LocalTier::tried` knows that both graphics-card models ran only on
+  a 24 GiB card and that none ran on a Mac.
+- **Ready means a turn can be sent.** The server's check doesn't ask where a model runs, so a saved
+  model whose list says it runs on Ollama's servers says that instead.
+- **No answer moves what's under it.** The address's row keeps room for every status it can show
+  (`FINDING`, `SAVED` and `REASONS`). `saving_notes` says "Not saved" for any other, so a new reason a
+  check can give is added there.
+- A dropped connection forgets the server and its list but keeps the typed address.
+- `Debug` prints no address, id or name, since an id can be a path with the user's name in it.
+  `LocalModelId::shown` gives the name to show: the id, or a path's file name.
 
 ## NativeShell appearance
 

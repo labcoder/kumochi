@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; reclaimed list cells; owned file selection; focus rings in scroll views; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; reclaimed list cells and offscreen Tab stops; owned file selection; focus rings in scroll views; unclaimed focus; a video's open file (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -34856,6 +34856,119 @@ mod views {
         c.run_frame(crate::time::now());
         let shown = texts(&c.commit().unwrap());
         assert!(shown.contains(&"log in out in out".into()), "{shown:?}");
+    }
+
+    #[component]
+    fn RowsWithFeedback() -> impl IntoElement {
+        let feedback = signal(false);
+        list(3, move |at| {
+            view()
+                .h(move || {
+                    px(match at.index() {
+                        0 if feedback.get() => 1242.0,
+                        1 => 150.0,
+                        _ => 1200.0,
+                    })
+                })
+                .focusable(move || at.index() != 1)
+                .on_press(move |_: &()| feedback.set(!feedback.get_untracked()))
+                .child(text(move || format!("item {}", at.index())))
+        })
+        .estimated_item_size(px(82.0))
+        .flex_1()
+    }
+
+    #[test]
+    fn a_tab_stop_beyond_a_plain_row_moves_with_the_feedback_above_it() {
+        use crate::tailwind::state::FOCUSED;
+
+        let mut c = core();
+        c.set_viewport(size_pt(320.0, 2600.0));
+        c.mount_root(&Root::new::<RowsWithFeedback>(|| ()));
+        let batch = c.commit().unwrap();
+        let first = native_parent(&c, text_node(&batch, "item 0")).unwrap();
+        let next = native_parent(&c, text_node(&batch, "item 2")).unwrap();
+        let cell = native_parent(&c, next).unwrap();
+        let list = native_parent(&c, cell).unwrap();
+        c.set_states(first, FOCUSED);
+        c.set_viewport(size_pt(320.0, 215.0));
+        c.commit();
+        let y = |c: &Core<FakeEngine>| c.measure(next).unwrap().page.y.0;
+        assert_eq!(y(&c), 1350.0);
+        let press = |c: &mut Core<FakeEngine>| {
+            assert!(c.component_event(first, EventKind::Press, &EventPayload::None));
+            c.commit();
+            y(c)
+        };
+        let positions = [press(&mut c), press(&mut c), press(&mut c)];
+        c.set_states(first, 0);
+        c.set_states(next, FOCUSED);
+        c.commit();
+        c.set_scroll_offset(list, point(px(0.0), px(940.0)), u32::MAX);
+        let hidden = c.commit().and_then(|batch| hidden_in(&batch, cell).0);
+        let during = (y(&c), hidden);
+        c.set_scroll_offset(list, point(px(0.0), px(1200.0)), u32::MAX);
+        c.commit();
+        assert_eq!(
+            (positions, during),
+            ([1392.0, 1350.0, 1392.0], (452.0, None))
+        );
+        assert_eq!(y(&c), 192.0);
+    }
+
+    #[test]
+    fn a_focus_fallback_runs_only_for_unclaimed_focus_in_the_removal_batch() {
+        use crate::tailwind::state::FOCUSED;
+
+        let recoveries = |move_focus: fn(&mut Core<FakeEngine>, NodeId, NodeId)| {
+            let mut c = core();
+            c.mount_root(&Root::new::<FocusRemount>(|| ()));
+            let batch = c.commit().unwrap();
+            let field = native_parent(&c, text_node(&batch, "field")).unwrap();
+            let toggle = native_parent(&c, text_node(&batch, "toggle")).unwrap();
+            c.set_states(field, FOCUSED);
+            c.commit();
+            let count = std::rc::Rc::new(Cell::new(0));
+            {
+                let _entered = c.components.runtime.enter();
+                let calls = count.clone();
+                crate::element::if_focus_unclaimed(move || calls.set(calls.get() + 1));
+            }
+            assert!(c.component_event(toggle, EventKind::Press, &EventPayload::None));
+            move_focus(&mut c, field, toggle);
+            c.commit();
+            assert!(c.key(field).is_err());
+            let at_removal = count.get();
+            c.set_states(toggle, FOCUSED);
+            c.commit();
+            c.set_states(toggle, 0);
+            c.run_frame(crate::time::now());
+            c.commit();
+            assert_eq!(count.get(), at_removal, "no late retry");
+            at_removal
+        };
+        assert_eq!(recoveries(|_, _, _| {}), 1);
+        assert_eq!(recoveries(|c, _, to| c.set_states(to, FOCUSED)), 0);
+        assert_eq!(recoveries(|c, from, _| c.set_states(from, 0)), 0);
+        let at_root = recoveries(|c, from, _| {
+            c.set_states(from, 0);
+            c.set_states(ROOT_ID, FOCUSED);
+        });
+        let at_frame = recoveries(|c, from, _| {
+            c.set_states(from, 0);
+            c.run_frame(crate::time::now());
+        });
+        assert_eq!((at_root, at_frame), (0, 0), "focus left before removal");
+        assert_eq!(
+            recoveries(|c, _, id| {
+                c.apply(Op::Command {
+                    id,
+                    command: Command::Focus,
+                })
+                .unwrap();
+            }),
+            0
+        );
     }
 
     #[derive(Clone, PartialEq, Props)]

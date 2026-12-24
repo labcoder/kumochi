@@ -382,6 +382,7 @@ fn a_busy_owner_does_not_arm_first_pcm_for_the_rejected_speak() {
             out,
             language: SpokenLanguage::English,
             gpu: None,
+            opening: None,
             supertonic: None,
         }),
         Ok(())
