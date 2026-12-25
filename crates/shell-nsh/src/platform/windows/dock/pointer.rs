@@ -260,9 +260,11 @@ impl Pointer {
     /// ending is told first. A leave held back while the pull had capture is told now.
     fn end_pull(&self, ended: NativeEvent) {
         self.rules.drop_press();
-        if let NativeEvent::Pull(stamp, PullInput::Up(_)) = ended {
+        if let NativeEvent::Pull(stamp, PullInput::Up(_) | PullInput::Clicked) = ended {
             let g = self.geometry.get();
-            let clean = self.release() && self.geometry.get() == g;
+            // A click before its grant took neither.
+            let took = self.lease.borrow().is_some();
+            let clean = (!took || self.release()) && self.geometry.get() == g;
             seat::tell(if clean {
                 ended
             } else {
@@ -303,7 +305,8 @@ impl Pointer {
             self.rules.drop_press();
             return;
         }
-        self.rules.press(Some(press), Some(point));
+        let start = Some(point).filter(|&at| g.shapes.bar_or_corridor(at));
+        self.rules.press(Some(press), start);
         if press.touch_or_pen
             || !native::admitted(&self.keys)
             || native::primary_down(HWND::default()) != Some(true)
@@ -315,7 +318,7 @@ impl Pointer {
             return;
         }
         if press.hit == Hit::Kumo {
-            if let Some(ask) = self.rules.ask_kumo(stamp, Origin::Dock, point)
+            if let Some(ask) = self.rules.ask_kumo(stamp, Origin::Dock, point, g.scale)
                 && !binding::try_tell(ask)
             {
                 self.rules.pulled(Event::SourceClosed);
@@ -376,7 +379,9 @@ impl Pointer {
         }
         let stamp = input(Input::stamp);
         if timer_id(stamp).is_some()
-            && let Some(ask) = self.rules.ask_kumo(stamp, Origin::App(seat), at)
+            && let Some(ask) = self
+                .rules
+                .ask_kumo(stamp, Origin::App(seat), at, seat.scale())
             && !binding::try_tell(ask)
         {
             self.rules.pulled(Event::SourceClosed);
@@ -422,7 +427,9 @@ impl Pointer {
         {
             seat::tell(caught_up);
         } else if self.rules.asked(stamp) {
+            let press = self.rules.may_click();
             self.cancel_pull();
+            self.rules.keep_press(press);
         }
     }
 
@@ -595,10 +602,8 @@ impl Pointer {
             && self.rules.pulling()
             && (escape
                 || released
-                || matches!(
-                    msg,
-                    WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE | WM_CAPTURECHANGED
-                ))
+                || (msg == WM_LBUTTONUP && !native::mouse_message())
+                || matches!(msg, WM_LBUTTONDOWN | WM_MOUSELEAVE | WM_CAPTURECHANGED))
         {
             self.cancel_pull();
         }
@@ -693,6 +698,10 @@ impl Pointer {
                 at: point,
                 pressed: Some(Button::Left),
             });
+        }
+        if msg == WM_LBUTTONUP && !held && self.rules.pulling() {
+            self.dragging(msg, wparam, point, None, g);
+            return Some(LRESULT(0));
         }
         let action = ACTION.with_borrow(|offer| offer.upgrade().as_deref().copied());
         // Touch and pen tap what Kumo stands on; only a mouse pulls him.
@@ -1833,11 +1842,23 @@ pub(super) mod tests {
         let (stamp, press) = requested(&told, at);
         pointer.grant_pull(hwnd, refused);
         send(WM_LBUTTONUP, 0, at);
-        expect(stamp, PullInput::Aborted);
+        expect(stamp, PullInput::Clicked);
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
         assert!(press.upgrade().is_none());
         pointer.grant_pull(hwnd, stamp);
         quiet();
         uncaptured(pointer);
+
+        // The grant finds the button's release queued: no pull, and that release still clicks.
+        send(WM_LBUTTONDOWN, MK_LBUTTON, at);
+        let (stamp, _) = requested(&told, at);
+        native::SAMPLE.set(Some(false));
+        pointer.grant_pull(hwnd, stamp);
+        native::SAMPLE.set(Some(true));
+        expect(stamp, PullInput::Aborted);
+        send(WM_LBUTTONUP, 0, at);
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
+        quiet();
     }
 
     #[test]
@@ -1882,8 +1903,9 @@ pub(super) mod tests {
         assert_eq!(told.try_recv().err(), Some(Empty));
         send(WM_LBUTTONUP, 0, at);
         assert!(
-            matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Up(_))) if id == kept)
+            matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Clicked)) if id == kept)
         );
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
         uncaptured(pointer);
     }
 

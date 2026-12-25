@@ -12,7 +12,7 @@ use kumochi_shell_core::platform::input::Button;
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::drag::bar::{Action, BarDrag, within_tap};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::{self, Click, DockArea, Press};
+use kumochi_shell_core::presence::geometry::peek::{self, Click, DockArea, Hit, Press};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
 use super::peek::sized;
@@ -30,7 +30,7 @@ pub(crate) struct PeekPointer {
     drag: RefCell<BarDrag>,
     release: RefCell<ReleaseWatch>,
     pull: RefCell<Option<Pull>>,
-    /// Where the press on a seated Kumo began and the scale there, while it may still be a click.
+    /// Where the press on Kumo began and the scale there, while it may still be a click.
     click: Cell<Option<([i32; 2], f32)>>,
 }
 
@@ -103,7 +103,8 @@ pub(crate) enum PullInput {
     Move([i32; 2]),
     /// The left button's own release.
     Up([i32; 2]),
-    /// The release of a press that never went far enough to pull him off his seat: he keeps it.
+    /// The release of a press that never went far enough to pull him. He keeps his seat, or on the
+    /// peek the click opens typing, granted or not.
     Clicked,
     /// The release, over the window the label named: he sits there. Never an input surface's own.
     Landed(Perched),
@@ -132,6 +133,16 @@ pub(crate) enum Dragged {
     },
 }
 
+/// `target` as a click takes it: Kumo is the peek he stands on.
+fn clicks(target: Option<Press>) -> Option<Press> {
+    target.map(|mut press| {
+        if press.hit == Hit::Kumo {
+            press.hit = Hit::Peek;
+        }
+        press
+    })
+}
+
 impl PeekPointer {
     /// What to tell as the pointer is `inside` the owned shapes or not: a change only, and no
     /// leave while a preset holds the peek open.
@@ -155,7 +166,7 @@ impl PeekPointer {
 
     /// Holds a press of `target`, begun at `start` when it may become a tap; none drops it.
     pub(crate) fn press(&self, target: Option<Press>, start: Option<[i32; 2]>) {
-        self.pressed.set(target.map(|press| (press, start)));
+        self.pressed.set(clicks(target).map(|press| (press, start)));
     }
 
     /// Lets go of the press without a click.
@@ -167,7 +178,7 @@ impl PeekPointer {
     /// moves off it or too far.
     pub(crate) fn retain_tap(&self, target: Option<Press>, at: [i32; 2], g: DockGeometry) {
         if self.pressed.get().is_some_and(|(press, start)| {
-            Some(press) != target
+            Some(press) != clicks(target)
                 || start.is_some_and(|start| {
                     !g.shapes.bar_or_corridor(at) || !within_tap(start, at, g.scale)
                 })
@@ -176,9 +187,19 @@ impl PeekPointer {
         }
     }
 
+    /// The press on Kumo, while it may still be a click.
+    pub(crate) fn may_click(&self) -> Option<(Press, Option<[i32; 2]>)> {
+        self.pressed.get().filter(|_| self.click.get().is_some())
+    }
+
+    /// Goes on with the `press` a refused pull was asked for, as an ordinary click.
+    pub(crate) fn keep_press(&self, press: Option<(Press, Option<[i32; 2]>)>) {
+        self.pressed.set(press);
+    }
+
     /// Ends the press on a release over `target`: what to tell if it matches.
     pub(crate) fn release(&self, target: Option<Press>) -> Option<NativeEvent> {
-        Some(match self.pressed.take()?.0.released_on(target)? {
+        Some(match self.pressed.take()?.0.released_on(clicks(target))? {
             Click::OpenTyping => NativeEvent::PeekClicked,
             Click::Action(peek::Action::Retry(id)) => NativeEvent::Picked(Pick::Retry(id)),
             Click::Action(peek::Action::Escape(shown)) => NativeEvent::Picked(Pick::Escape(shown)),
@@ -291,18 +312,21 @@ impl PeekPointer {
 /// pointer and plain Esc only when the pump's grant comes, and tells whatever [`Self::pulled`]
 /// answers; a step that ends the pull is answered once.
 impl PeekPointer {
-    /// Asks the pump for a pull by the press `stamp` at `at` on `origin`: what to tell, unless
-    /// the bar or Kumo already has the pointer.
-    pub(crate) fn ask_kumo(&self, stamp: u64, origin: Origin, at: [i32; 2]) -> Option<NativeEvent> {
+    /// Asks the pump for a pull by the press `stamp` at `at` on `origin`, where `scale` pixels make
+    /// a point: what to tell, unless the bar or Kumo already has the pointer.
+    pub(crate) fn ask_kumo(
+        &self,
+        stamp: u64,
+        origin: Origin,
+        at: [i32; 2],
+        scale: f32,
+    ) -> Option<NativeEvent> {
         if self.held_stamp().is_some() || self.awaiting_replay().is_some() || self.pulling() {
             return None;
         }
         let stamp = Arc::new(stamp);
         let told = NativeEvent::GrabKumo(Arc::downgrade(&stamp), origin, at);
-        self.click.set(match origin {
-            Origin::Dock => None,
-            Origin::App(seat) => Some((at, seat.scale())),
-        });
+        self.click.set(Some((at, scale)));
         self.pull.replace(Some(Pull::Asked { stamp, origin, at }));
         Some(told)
     }
@@ -367,7 +391,7 @@ impl PeekPointer {
     }
 
     /// Steps the pull by `event`: what to tell the pump. A press that ends before its grant is
-    /// aborted, whatever ended it, and never had plain Esc.
+    /// aborted, unless it is a click on the peek, and never had plain Esc.
     pub(crate) fn pulled(&self, event: Event<[i32; 2]>) -> Option<NativeEvent> {
         let mut pull = self.pull.borrow_mut();
         let moved = match event {
@@ -381,6 +405,8 @@ impl PeekPointer {
         if let Some(at) = moved {
             self.click.set(self.click.get().filter(near(at)));
         }
+        let clicked = matches!(event, Event::Up { button: Button::Left, at }
+            if self.click.get().filter(near(at)).is_some());
         let (stamp, ended) = match (pull.as_mut()?, moved) {
             (Pull::Asked { at, .. }, Some(moved)) => {
                 *at = moved;
@@ -389,14 +415,15 @@ impl PeekPointer {
             (Pull::Held(stamp, _), Some(moved)) => {
                 return Some(NativeEvent::Pull(*stamp, PullInput::Move(moved)));
             }
+            // Before its grant he never left his seat, and only the peek has a click to tell.
+            (Pull::Asked { stamp, origin, .. }, None) if clicked && *origin == Origin::Dock => {
+                (**stamp, PullInput::Clicked)
+            }
             (Pull::Asked { stamp, .. }, None) => (**stamp, PullInput::Aborted),
             (Pull::Held(stamp, _), None) => (
                 *stamp,
                 match event {
-                    Event::Up {
-                        button: Button::Left,
-                        at,
-                    } if self.click.get().filter(near(at)).is_some() => PullInput::Clicked,
+                    _ if clicked => PullInput::Clicked,
                     Event::Up {
                         button: Button::Left,
                         at,
@@ -637,7 +664,7 @@ mod tests {
         assert!(pointer.settle(3));
         assert_eq!(taller(rest), 48, "the newest height");
 
-        drop(pointer.ask_kumo(4, Origin::Dock, [700, 40]));
+        drop(pointer.ask_kumo(4, Origin::Dock, [700, 40], 1.0));
         assert_eq!(taller(g), 0, "Kumo pressed");
         drop(pointer.pulled(Event::SourceClosed));
         assert_eq!(taller(g), 48);
@@ -803,12 +830,12 @@ mod tests {
         for end in ends {
             let pointer = PeekPointer::default();
             let Some(NativeEvent::GrabKumo(press, Origin::Dock, [3, 4])) =
-                pointer.ask_kumo(7, Origin::Dock, [3, 4])
+                pointer.ask_kumo(7, Origin::Dock, [3, 4], 1.0)
             else {
                 panic!("the press asks for its pull");
             };
             assert_eq!(press.upgrade().as_deref(), Some(&7));
-            assert!(pointer.ask_kumo(8, Origin::Dock, [3, 4]).is_none());
+            assert!(pointer.ask_kumo(8, Origin::Dock, [3, 4], 1.0).is_none());
             assert_eq!(step(pointer.pulled(moved([9, 9]))), None);
             assert_eq!(pointer.held_stamp(), None, "it has no capture yet");
             assert_eq!(step(pointer.pulled(end)), Some((7, PullInput::Aborted)));
@@ -844,7 +871,7 @@ mod tests {
         ] {
             for granted in [false, true] {
                 let pointer = PeekPointer::default();
-                drop(pointer.ask_kumo(7, origin, [3, 4]));
+                drop(pointer.ask_kumo(7, origin, [3, 4], 1.0));
                 assert!(!granted || pointer.hold_kumo(7).is_some());
                 let kept =
                     [open, shut, moved, scaled, None].map(|new| pointer.keeps_pull(open, new));
@@ -855,25 +882,25 @@ mod tests {
 
     /// On him where he sits, 32 points wide at each scale. Mutations: drop him, or send him home, for a
     /// click; forget that the press went away and came back, before its grant or after; measure the
-    /// way in points at another scale; keep a press on the peek from ending as a pull.
+    /// way in points at another scale.
     #[test]
     fn a_press_on_a_seated_kumo_is_a_click_until_it_goes_past_a_tap() {
         use kumochi_shell_core::presence::kumo::Body;
 
-        for scale in [1.0, 2.0] {
+        for scale in [1.0_f32, 2.0] {
             let far = |points: i32| [300 + points * if scale > 1.5 { 2 } else { 1 }, 200];
             let body = Body {
                 floor: [300.0, 200.0],
-                width: 32.0 * scale,
+                width: 32.0 * f64::from(scale),
             };
             let app = Origin::App(Perched { revision: 1, body });
             let quick = PeekPointer::default();
-            drop(quick.ask_kumo(7, app, far(0)));
+            drop(quick.ask_kumo(7, app, far(0), scale));
             let ended = step(quick.pulled(up(far(0))));
             assert_eq!(ended, Some((7, PullInput::Aborted)), "before its grant");
             let ends = |origin, waiting: &[i32], held: &[i32], at: i32| {
                 let pointer = PeekPointer::default();
-                drop(pointer.ask_kumo(7, origin, far(0)));
+                drop(pointer.ask_kumo(7, origin, far(0), scale));
                 for at in waiting {
                     pointer.pulled(moved(far(*at)));
                 }
@@ -893,7 +920,60 @@ mod tests {
             );
             assert_eq!(ends(app, &[], &[6], 0), up(0), "and back");
             assert_eq!(ends(app, &[6], &[], 0), up(0), "before its grant");
-            assert_eq!(ends(Origin::Dock, &[], &[], 0), up(0));
+        }
+    }
+
+    /// Mutations: tell no click before the grant, or after it; tell one past the tap, or for a press
+    /// that went past it and came back; leave a release to click once Esc ended the press.
+    #[test]
+    fn a_press_on_kumo_in_the_peek_is_a_click_until_it_goes_past_a_tap() {
+        for (scale, inside, outside) in [(1.0, 5, 6), (2.0, 11, 12)] {
+            for granted in [false, true] {
+                let pressed = || {
+                    let pointer = PeekPointer::default();
+                    pointer.press(Some(on(Hit::Kumo)), Some([300, 40]));
+                    drop(pointer.ask_kumo(7, Origin::Dock, [300, 40], scale));
+                    assert!(!granted || pointer.hold_kumo(7).is_some());
+                    pointer
+                };
+                let pull = |at| {
+                    if granted {
+                        PullInput::Up(at)
+                    } else {
+                        PullInput::Aborted
+                    }
+                };
+                let [near, far] = [inside, outside].map(|x| [300 + x, 40]);
+                let let_go = |at| step(pressed().pulled(up(at)));
+                assert_eq!(
+                    let_go(near),
+                    Some((7, PullInput::Clicked)),
+                    "{scale} {granted}"
+                );
+                assert_eq!(let_go(far), Some((7, pull(far))), "{scale} {granted}");
+                let back = pressed();
+                back.pulled(moved(far));
+                assert_eq!(step(back.pulled(up(near))), Some((7, pull(near))));
+                let escaped = pressed();
+                assert!(escaped.pulled(Event::Escape).is_some());
+                assert_eq!(step(escaped.pulled(up(near))), None, "{scale} {granted}");
+            }
+        }
+    }
+
+    /// Mutations: drop the press with its refused pull; keep one that already went past a tap.
+    #[test]
+    fn a_press_on_kumo_whose_pull_is_refused_stays_an_ordinary_click() {
+        for (went, clicked) in [([305, 40], Some(Told::Clicked)), ([306, 40], None)] {
+            let pointer = PeekPointer::default();
+            pointer.press(Some(on(Hit::Kumo)), Some([300, 40]));
+            drop(pointer.ask_kumo(7, Origin::Dock, [300, 40], 1.0));
+            pointer.pulled(moved(went));
+            let press = pointer.may_click();
+            drop(pointer.pulled(Event::SourceClosed));
+            pointer.drop_press();
+            pointer.keep_press(press);
+            assert_eq!(told(pointer.release(Some(on(Hit::Kumo)))), clicked);
         }
     }
 
@@ -911,7 +991,7 @@ mod tests {
             (Event::SourceClosed, PullInput::Lost),
         ] {
             let pointer = PeekPointer::default();
-            drop(pointer.ask_kumo(7, Origin::Dock, [3, 4]));
+            drop(pointer.ask_kumo(7, Origin::Dock, [3, 4], 1.0));
             pointer.pulled(moved([9, 9]));
             assert!(pointer.hold_kumo(6).is_none(), "a stale grant");
             let caught_up = Some((7, PullInput::Move([9, 9])));

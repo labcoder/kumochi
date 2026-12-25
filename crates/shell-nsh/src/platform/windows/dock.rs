@@ -832,7 +832,9 @@ pub(super) mod tests {
     use super::super::keys::tests as keys;
     use super::super::tray::tests::NOTIFY;
     use super::*;
+    use crate::platform::Os;
     use crate::platform::shell::peek::sizes_changed;
+    use crate::platform::shell::pointer::PullInput;
     use crate::platform::shell::{KeyEffect, Pick};
 
     pub(super) const DOCK_SURFACE: SurfaceId = SurfaceId {
@@ -1301,20 +1303,38 @@ pub(super) mod tests {
 
         let (notices, told) = async_channel::unbounded();
         binding::watch(notices);
-        with_peek(|_, _, _| {
-            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
-            drag_message(proxy, WM_LBUTTONDOWN, 202);
-            assert!(pointer::native::TIMER.get().is_some(), "capture began");
-            while told.try_recv().is_ok() {}
-            needs(24);
-            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
-            TELL_LOSS.set(true);
-            drag_message(proxy, WM_LBUTTONUP, 202);
-            TELL_LOSS.set(false);
-            assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
-            assert_eq!(fitted(&told), [24]);
-            sizes_changed(|sizes| sizes.taller = 0);
-        });
+        // Beside Kumo, and on him with his pull granted.
+        for (x, on_kumo) in [(182, false), (202, true)] {
+            with_peek(|_, _, _| {
+                let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+                while told.try_recv().is_ok() {}
+                drag_message(proxy, WM_LBUTTONDOWN, x);
+                if on_kumo {
+                    let Ok(NativeEvent::GrabKumo(press, ..)) = told.try_recv() else {
+                        panic!("a press on him asks for his pull");
+                    };
+                    let stamp = *press.upgrade().expect("still down");
+                    assert!(Os::grant_pull(stamp));
+                }
+                assert!(pointer::native::TIMER.get().is_some(), "capture began");
+                while told.try_recv().is_ok() {}
+                needs(24);
+                assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+                TELL_LOSS.set(true);
+                drag_message(proxy, WM_LBUTTONUP, x);
+                TELL_LOSS.set(false);
+                if on_kumo {
+                    let ended = told.try_recv();
+                    assert!(matches!(
+                        ended,
+                        Ok(NativeEvent::Pull(_, PullInput::Clicked))
+                    ));
+                }
+                assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
+                assert_eq!(fitted(&told), [24]);
+                sizes_changed(|sizes| sizes.taller = 0);
+            });
+        }
     }
 
     /// Mutations: fit it under the pointer; don't fit it as the pointer leaves.
@@ -1761,9 +1781,9 @@ pub(super) mod tests {
         };
         for reading in [None, Some(false)] {
             SAMPLE.set(reading);
-            send(WM_LBUTTONDOWN, 1, 182, 40);
+            send(WM_LBUTTONDOWN, 1, 202, 40);
             assert_eq!(TIMER.get(), None, "ineligible press never starts a drag");
-            send(WM_LBUTTONUP, 0, 182, 40);
+            send(WM_LBUTTONUP, 0, 202, 40);
             assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
             assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
         }

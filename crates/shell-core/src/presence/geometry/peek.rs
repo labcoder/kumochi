@@ -79,7 +79,7 @@ pub enum Hit {
     Peek,
     /// The same visible button must still be shown at both ends of the press.
     Action(Action),
-    /// Kumo himself: a press pulls him off, and its release clicks nothing.
+    /// Kumo himself: a press pulls him off. The shell takes a plain click as one on `Peek`.
     Kumo,
 }
 

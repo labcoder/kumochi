@@ -95,7 +95,7 @@ impl Pointer {
         told(self.set(g, native::show(g).unwrap().0, at, HELD))
     }
 }
-/// On the band, in the corridor left of Kumo, on the card, and right of the band at rest.
+/// On the band, in the corridor, on the card, and right of the band at rest.
 const BAND: [i32; 2] = [700, 10];
 const CORRIDOR: [i32; 2] = [700, 40];
 const CARD: [i32; 2] = [720, 110];
@@ -292,8 +292,7 @@ fn the_menu_keeps_all_but_the_mark_and_the_open_corridor_resumes_below_it() {
     for point in [[967, 1], [1032, 1], [1000, 6], [1000, 23]] {
         assert_eq!(pointer.target(point), None);
     }
-    // Beside Kumo, who takes the presses on him.
-    assert_eq!(click(&mut pointer, [954, 24], [954, 24]), CLICKED);
+    assert_eq!(click(&mut pointer, [1000, 24], [1000, 24]), CLICKED);
 }
 
 #[test]
@@ -612,7 +611,7 @@ fn a_new_dock_reads_where_the_pointer_is_now() {
 fn a_card_or_corridor_click_opens_typing_and_a_mouse_click_on_the_bar_does_nothing() {
     let mut open = pointer(Visibility::Open);
     assert_eq!(click(&mut open, CARD, [721, 111]), CLICKED);
-    assert_eq!(click(&mut open, CORRIDOR, [695, 40]), CLICKED);
+    assert_eq!(click(&mut open, CORRIDOR, [705, 40]), CLICKED);
     assert_eq!(click(&mut open, BAND, BAND), None);
     assert_eq!(click(&mut open, CARD, BESIDE), None);
     assert_eq!(click(&mut open, [100, 100], CARD), None);
@@ -712,12 +711,12 @@ fn at_2x_a_tap_and_the_retry_link_scale() {
     let mut open = Pointer::default();
     open.to(Some(doubled), None);
     assert_eq!(
-        click(&mut open, [1400, 80], [1400, 69]),
+        click(&mut open, [1400, 80], [1411, 80]),
         CLICKED,
         "11 px is a tap"
     );
     assert_eq!(
-        click(&mut open, [1400, 80], [1400, 68]),
+        click(&mut open, [1400, 80], [1412, 80]),
         Some(dropped(2)),
         "12 px is not"
     );
@@ -1343,6 +1342,8 @@ fn a_grant_that_finds_no_button_or_no_esc_aborts_the_press_once() {
         native::REFUSE.set(false);
         native::TRUSTED.set(true);
         native::PRESSED.set(true);
+        hear(Contact::Up(KUMO));
+        assert!(matches!(heard.try_recv(), Ok(NativeEvent::PeekClicked)));
         stamp = press_kumo(&heard);
     }
 }

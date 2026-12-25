@@ -168,6 +168,9 @@ Kumo takes no press on the peek and the pump admits none.
   the pointer and plain Esc only when the pump's grant (`Dock::grant_pull`) finds that press still
   waiting. A press that ends first is `Aborted`. A held one ends once: `Up`, `Escaped`, or `Lost`
   for anything else. A step with another stamp does nothing.
+- **A click.** A release that never went past a tap is `Clicked`. On the peek, before the grant or
+  after it, `shell/seat.rs` follows it with `PeekClicked`, which opens typing. On another app's window
+  he keeps his seat. A press on the peek whose grant is refused stays an ordinary click.
 - **Shutdown.** `Dock::cancel_pull` gives back the pointer and Esc before the quit waits on
   anything, and the pump drops the picture at the next step it hears.
 - **On Windows** the dock's proxy takes the bar drag's capture, watch on the button and plain Esc
@@ -175,8 +178,9 @@ Kumo takes no press on the peek and the pump admits none.
   what Kumo stands on. The peek's leave is held back while the pull has the pointer and told as it
   ends. A new opening of the peek, a panel over it, a moved dock and a display change each end the
   pull as `Lost` (`DockGeometry::keeps_pull`), and so does a link on its way out, even if the pump
-  is stuck. An Esc still queued behind the release wins over it. `Up` can drop him, so it is told
-  only once capture and Esc are both given back, and a give-back that fails is `Lost`.
+  is stuck. An Esc still queued behind the release wins over it. `Up` can drop him and
+  `Clicked` can open typing, so each is told only once capture and Esc are both given back, and a
+  give-back that fails is `Lost`.
 - **On the Mac** `AppKit` sends the pressing panel the whole drag, so the grant takes only plain
   Esc, and with Esc refused there is no pull (the bar's drag goes on without it). An Esc the system
   keeps as he is let go makes that release `Lost`. The 100 ms watch on the button starts with the
@@ -411,7 +415,7 @@ GPUI's core tests drive `decide` with a host gone in the first drain and in the 
 ## The seat
 
 A NativeShell drop seats Kumo on the window: 32 points wide, no card. The rules are in shell-core
-(`presence/perch/seat.rs`, `place.rs`'s `stand` and `carry.rs`'s `land`). Nothing calls them yet.
+(`presence/perch/seat.rs`, `place.rs`'s `stand` and `carry.rs`'s `land`). `shell/perch.rs` calls them.
 GPUI keeps `decide`, `place` and its own sizes.
 
 - **The offer.** `seat_target` is `drop_target` for a window he can stand on, so the label never
