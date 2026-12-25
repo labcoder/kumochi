@@ -25,7 +25,7 @@ impl Chat {
 /// screen came off. Mutation: drop the line with any send from its conversation.
 #[test]
 fn a_canned_send_leaves_the_drafts_dropped_screen_line() {
-    use kumochi_shell_core::custody::{Pressed, Reader};
+    use kumochi_shell_core::custody::{Pressed, Reader, SlotKey};
     use kumochi_shell_core::presence::typing::Admission;
 
     let mut shell = Shell::new(LinkHandle::detached());
