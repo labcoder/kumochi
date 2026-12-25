@@ -413,6 +413,14 @@ impl Mounted {
             .expect("a drawing on screen is asked for")
     }
 
+    /// Whether a drawing is out. Its thread can be slow to ask.
+    fn draws(&mut self) -> bool {
+        self.ask(|conversation| {
+            let Pictures(store) = conversation.pictures;
+            store.with(|store| store.running.is_some())
+        })
+    }
+
     pub(in super::super) fn draw_next(&mut self) {
         let asked = self.next();
         self.answer(asked, picture([440, 100], None));
@@ -1343,19 +1351,23 @@ fn an_expanded_picture_leaves_the_chat_still_where_its_button_is_out_of_sight() 
     }
 }
 
-/// Draws whatever is asked for at each of `stops`, and returns the sources in order.
-fn drawn_along(m: &mut Mounted, stops: impl Iterator<Item = u16>) -> Vec<String> {
-    let mut sources = Vec::new();
-    for y in stops {
+/// Draws all that is asked for at each of `stops` before it scrolls on, and returns the sources
+/// each stop drew. Diagrams on screen together can ask in any order, so a stop's are sorted.
+fn drawn_along(m: &mut Mounted, stops: impl Iterator<Item = u16>) -> Vec<Vec<String>> {
+    let stops = stops.map(|y| {
+        let mut sources = Vec::new();
         m.scroll_to(f32::from(y));
         m.look();
-        while let Ok(asked) = m.asked.recv_timeout(Duration::from_millis(50)) {
+        while m.draws() {
+            let asked = m.next();
             sources.push(asked.source.clone());
             m.answer(asked, picture([440, 30], None));
             m.look();
         }
-    }
-    sources
+        sources.sort_unstable();
+        sources
+    });
+    stops.collect()
 }
 
 /// Twelve answers of one diagram each, more than are kept, with `words` either side of each, and
@@ -1376,7 +1388,8 @@ fn twelve(words: &str) -> (Mounted, Vec<String>) {
 #[test]
 fn a_diagram_on_screen_is_drawn_however_many_the_list_keeps_mounted() {
     let (mut m, sources) = twelve("");
-    assert_eq!(drawn_along(&mut m, (0..2_000).step_by(50)), sources);
+    let drawn = drawn_along(&mut m, (0..2_000).step_by(50));
+    assert_eq!(drawn.concat(), sources);
 }
 
 #[test]
