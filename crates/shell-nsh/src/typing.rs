@@ -167,6 +167,14 @@ fn section_tabs(
     )
 }
 
+/// The room between a tab's word and what follows it.
+const GAP: f32 = 6.0;
+
+/// The widest count's place above default text: "99+" in the chip's text, with its padding.
+fn count_width() -> f32 {
+    10.0 + 22.0 * font_scale()
+}
+
 /// What a tab shows: its label, the attention dot and, on Tasks, the count.
 fn tab_face(
     name: String,
@@ -181,10 +189,22 @@ fn tab_face(
     view()
         .relative()
         .flex_row()
-        .gap(px(6.0))
+        .gap(px(GAP))
         .min_h(px(30.0))
-        // Tighter above default text, so Kumo's place and the tabs still share the first row.
-        .px(|| px(if font_scale() > 1.0 { 8.0 } else { 12.0 }))
+        // Tighter above default text, so Kumo's place and the tabs still share the first row. While
+        // no count shows, its place is split around the word, which stays in the middle.
+        .px(move || {
+            if font_scale() <= 1.0 {
+                return px(12.0);
+            }
+            let empty = shown == Tab::Tasks && counted() == 0;
+            px(8.0
+                + if empty {
+                    0.5 * GAP + 0.5 * count_width()
+                } else {
+                    0.0
+                })
+        })
         .items_center()
         .justify_center()
         .focusable(false)
@@ -208,18 +228,17 @@ fn tab_face(
         .children((shown == Tab::Tasks).then(|| count_slot(counted)))
 }
 
-/// The count's place. Above default text it is as wide as the widest count whether or not one
-/// shows, so the count never moves the host's button to another row; at default text, where the
-/// header has room for any count, it takes none until there is one.
+/// The count's place, none until there is one. Above default text it is as wide as the widest count,
+/// and the tab keeps that width without one, so a count never moves the other tabs or the host's
+/// button.
 fn count_slot(count: impl Fn() -> u32 + Copy + 'static) -> impl IntoElement {
     view()
         .items_center()
         .style_with(move |s| {
-            if font_scale() > 1.0 {
-                // "99+" in the chip's text, with its padding.
-                s.w(px(10.0 + 22.0 * font_scale()))
-            } else if count() == 0 {
+            if count() == 0 {
                 s.hidden()
+            } else if font_scale() > 1.0 {
+                s.w(px(count_width()))
             } else {
                 s
             }

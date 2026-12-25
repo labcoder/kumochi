@@ -21,8 +21,8 @@ use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     Accessible, AdaptiveColor, ClipboardWrite, FluentBuilder, InContext, IntoElement, Memo,
     Painter, ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic, each,
-    open_url, provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text,
-    untracked, view,
+    font_scale, open_url, provide_context, px, relative, set_clipboard_text, set_timeout, signal,
+    spawn, text, untracked, view,
 };
 use nsh_core::geometry::{Length, bounds, point, size};
 
@@ -485,6 +485,15 @@ fn styles() {
             .part(TextViewPart::Link, |style| {
                 style.text_color(link_ink).text_decoration_color(link_ink)
             })
+            // The library's places for a list's number, its indent of 21 points and its box of 45,
+            // grow with the text. A task's box shares the marker's style and keeps its own width.
+            .part(TextViewPart::OrderedList, |style| {
+                style.ps(|| px(21.0 * (font_scale() - 1.0).max(0.0)))
+            })
+            .part(TextViewPart::ListMarker, |style| {
+                style.w(|| px(45.0 * font_scale().max(1.0)))
+            })
+            .part(TextViewPart::TaskMarker, |style| style.w(px(15.0)))
             // Hairlines between rows only, at the body's pitch, the first column on the text's edge.
             .part(TextViewPart::Table, |style| {
                 style.line_height(px(length(Size::LeadingBody, 20.0)))
