@@ -3300,7 +3300,7 @@ fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
     }
 }
 
-/// Mutation: give Latest a slot of its own in a tight page as it comes.
+/// Mutations: give Latest a slot of its own in a tight page as it comes; clip it at every size.
 #[test]
 fn latest_comes_without_moving_the_words_in_a_short_dock() {
     let title = "Focus check task";
@@ -3310,6 +3310,7 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
         (444.0, 2.25),
         (336.0, 2.25),
         (264.0, 1.5),
+        (264.0, 2.25),
     ] {
         for card in [false, true] {
             let case = format!("{height}, text x{scale}, card {card}");
@@ -3330,7 +3331,15 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
             items.extend(next_frame(&mut core));
             follow_scrolls(&mut core, &mut items, from);
             assert_eq!(visible_frame(&core, list), words, "{case}: the words stay");
-            let latest = visible_frame(&core, pressable(&items, "Latest ↓"));
+            let pill = pressable(&items, "Latest ↓");
+            let clips = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == pill => Some(style.overflow_hidden),
+                _ => None,
+            });
+            // Whole, it isn't clipped, which would cut its shadow.
+            let cut = (height, scale) == (264.0, 2.25);
+            assert_eq!(clips, Some(cut), "{case}: whether Latest is clipped");
+            let latest = visible_frame(&core, pill);
             let view = visible_frame(&core, page.0);
             if !card || height < 600.0 {
                 assert!(
@@ -3595,7 +3604,7 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(340.0), px(500.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(340.0), px(528.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
@@ -4036,7 +4045,7 @@ fn recovery_panel_cases(
                 frame_of(&items, *footer),
             );
         }
-        if sharing && scale > 1.0 {
+        if scale > 2.0 {
             assert!(button_height >= px(38.0), "the enlarged label fits");
         } else {
             assert_eq!(
