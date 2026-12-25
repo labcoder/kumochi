@@ -718,7 +718,7 @@ impl Presence {
                     self.apply_voice(steps, cx);
                 }
                 Step::Fence(ticket, run) => {
-                    let fenced = self.fence_spoken(run, &ticket.session, cx);
+                    let fenced = self.quiet_spoken(run, &ticket.session, cx);
                     let (mut owner, ctx) = owner!(self);
                     let steps = owner.fenced(&ctx, ticket, fenced);
                     self.apply_voice(steps, cx);

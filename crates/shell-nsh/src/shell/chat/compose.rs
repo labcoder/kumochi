@@ -516,6 +516,7 @@ impl Shell {
         let moving = working || !matches!(stop, MovingStop::Idle);
         self.drive(|driver| match stop {
             MovingStop::Run(message) => owner::stop_run(driver, message),
+            MovingStop::Voice(message) => driver.tell(message),
             MovingStop::Drawing => {
                 driver.place();
                 match escape::stop_drawing(driver.presenter(), now) {
@@ -623,7 +624,7 @@ impl Shell {
             }
             m.runs.stop()
         };
-        for stop in [stop.run, stop.pictured].into_iter().flatten() {
+        for stop in [stop.run, stop.voice, stop.pictured].into_iter().flatten() {
             if !self.tell_stop(session.clone(), stop) {
                 tracing::warn!("couldn't send a typed run's stop");
             }

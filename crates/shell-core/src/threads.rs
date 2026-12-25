@@ -1497,6 +1497,7 @@ impl Threads {
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
             | DataToShell::ReplyUnsegmented { .. }
+            | DataToShell::ReplyWritten { .. }
             | DataToShell::ReplyMood { .. }
             | DataToShell::StepCommit { .. }
             | DataToShell::RunEnd { .. }

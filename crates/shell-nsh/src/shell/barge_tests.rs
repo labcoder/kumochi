@@ -448,3 +448,54 @@ fn chat_stop_while_a_hold_waits_on_its_drain_never_opens_the_microphone() {
         "after Stop the waiting hold never opens the microphone"
     );
 }
+
+/// A hold over an answer Kumo is still reading aloud tells that run's stop: one still being
+/// written is fenced, and a fully written one goes on without its voice. Mutation: fence both.
+#[test]
+fn a_hold_over_a_written_answer_leaves_its_run_going() {
+    use kumochi_protocol::message::{DataToShell, Phase, ThreadId};
+
+    for written in [false, true] {
+        let mut speaking = Speaking::new();
+        speaking.shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: R7,
+            thread: ThreadId(1),
+            phase: Phase::Answering,
+            error: None,
+            origin: None,
+        });
+        if written {
+            speaking.shell.apply(LinkEvent::Data {
+                generation: 1,
+                message: DataToShell::ReplyWritten { run: R7 },
+                bytes: 2,
+            });
+        }
+        (speaking.shell.link.output()).speech_for_tests(|speech| {
+            let pair = speech.pair.as_mut().expect("speech keeps the hold out");
+            pair.active = Some(ActiveRun::Live(R7));
+        });
+        speaking.hold();
+        let told: Vec<_> = std::iter::from_fn(|| speaking.controls.try_recv().ok())
+            .filter(|sent| {
+                matches!(
+                    sent,
+                    ControlToBrain::Stop { .. } | ControlToBrain::StopSpeech { .. }
+                )
+            })
+            .collect();
+        let stop = if written {
+            ControlToBrain::StopSpeech { run: R7 }
+        } else {
+            ControlToBrain::Stop {
+                run: R7,
+                revealed: Vec::new(),
+            }
+        };
+        assert_eq!(told, [stop], "written={written}");
+        assert_eq!(speaking.stops(), [(R7, false)], "written={written}");
+        let live = speaking.shell.chat.runs().stoppable();
+        assert_eq!(live, written.then_some(R7));
+    }
+}

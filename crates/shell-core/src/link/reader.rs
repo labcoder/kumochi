@@ -51,6 +51,7 @@ pub fn scene_naming(message: &DataToShell) -> Option<Naming<'_>> {
         | DataToShell::ReplySpeech { .. }
         | DataToShell::ReplySegment { .. }
         | DataToShell::ReplyUnsegmented { .. }
+        | DataToShell::ReplyWritten { .. }
         | DataToShell::ReplyMood { .. }
         | DataToShell::StepCommit { .. }
         | DataToShell::RunEnd { .. }

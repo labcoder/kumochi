@@ -252,6 +252,7 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
         runs.stop(),
         Stopped {
             run: None,
+            voice: None,
             pictured: None
         }
     );
@@ -268,6 +269,7 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
         runs.stop(),
         Stopped {
             run: None,
+            voice: None,
             pictured: Some(ControlToBrain::CancelPictured { through: 3 })
         }
     );
@@ -275,6 +277,7 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
         runs.stop(),
         Stopped {
             run: None,
+            voice: None,
             pictured: None
         },
         "already cancelled"
@@ -302,6 +305,7 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
                 run: RunId(4),
                 revealed: Vec::new(),
             }),
+            voice: None,
             pictured: None
         },
         "a named run's Stop ends its picture"

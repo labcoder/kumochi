@@ -354,6 +354,11 @@ impl Presence {
                 Interrupt::Gone => return self.end_cut(waiting, Some(Text::HoldFailed), cx),
                 Interrupt::Stop(stop) => {
                     waiting.stopped = true;
+                    let stop = if hold {
+                        stop.sparing_the_drawing()
+                    } else {
+                        stop
+                    };
                     let stopped = self.stop_speech_as(press, stop, cx);
                     if stopped.refresh()
                         && let Err(error) = self.runs_changed(cx)

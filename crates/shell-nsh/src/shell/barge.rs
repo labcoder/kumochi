@@ -247,6 +247,11 @@ impl Shell {
                     self.apply_hold([step], now);
                 }
                 BargeStep::Stop(press, stop) => {
+                    let stop = if self.hold.barge.gesture().is_some() {
+                        stop.sparing_the_drawing()
+                    } else {
+                        stop
+                    };
                     let stopped = self.stop_speech_as(press, stop, now);
                     if matches!(stopped, Stopped::Stale | Stopped::Refused) {
                         let failed = self.hold.barge.stop_failed(&self.hold.gates);
