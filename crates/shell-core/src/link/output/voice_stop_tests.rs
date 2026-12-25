@@ -621,6 +621,6 @@ fn a_second_esc_after_the_voice_stopped_ends_the_drawing() {
         1,
         "the waiting steps never show"
     );
-    let end = RunEnd::Interrupted(Interruption::StoppedUnsent);
+    let end = RunEnd::Interrupted(Interruption::Stop);
     assert_eq!(answer.brain.end(), Some(end), "stopped, as before");
 }

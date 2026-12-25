@@ -436,16 +436,16 @@ impl Shell {
         let Some(session) = self.speech_pair(press) else {
             return Stopped::Stale;
         };
-        match stop {
+        let told = match stop {
             SpeechStop::Speaker => {
                 self.hold
                     .stop_speaker(session, press.run, Told::SpeakerOnly);
-                Stopped::Speaker
+                return Stopped::Speaker;
             }
-            SpeechStop::Run if self.fence_spoken(press.run, session, now) => Stopped::Run,
-            SpeechStop::Voice if self.quiet_spoken(press.run, session, now) => Stopped::Run,
-            SpeechStop::Run | SpeechStop::Voice => Stopped::Refused,
-        }
+            SpeechStop::Run => self.fence_spoken(press.run, session, now),
+            SpeechStop::Voice => self.quiet_spoken(press.run, session, now),
+        };
+        if told { Stopped::Run } else { Stopped::Refused }
     }
 
     /// The open pair `press`'s speech is on.
