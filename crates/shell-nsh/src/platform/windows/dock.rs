@@ -118,10 +118,8 @@ impl DockUi {
             let (tray, destroyed, keys) = (Rc::clone(&tray), Rc::clone(&destroyed), keys.clone());
             Box::new(move |hwnd, message, wparam, lparam| {
                 display.message(message);
-                let answer = pointer.message(hwnd, message, wparam, lparam);
-                pointer.fit();
-                if answer.is_some() {
-                    return answer;
+                if let Some(answer) = pointer.message(hwnd, message, wparam, lparam) {
+                    return Some(answer);
                 }
                 if keys
                     .as_ref()
@@ -1262,7 +1260,7 @@ pub(super) mod tests {
     /// ends.
     #[test]
     fn a_dragged_dock_takes_the_newest_height_only_once_it_is_let_go() {
-        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONUP, WM_RBUTTONUP};
+        use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
 
         with_bound_drag(|_, proxy, told| {
             while told.try_recv().is_ok() {}
@@ -1279,11 +1277,42 @@ pub(super) mod tests {
             assert_eq!(fitted(told), [48]);
             taller_changed(0);
         });
+    }
+
+    /// Mutation: don't fit it as a drag is lost.
+    #[test]
+    fn a_lost_drag_lets_the_waiting_height_in() {
+        use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP;
+
         with_bound_drag(|_, proxy, told| {
             while told.try_recv().is_ok() {}
             needs(24);
             drag_message(proxy, WM_RBUTTONUP, 209);
-            assert_eq!(fitted(told), [24], "a lost drag too");
+            assert_eq!(fitted(told), [24]);
+            taller_changed(0);
+        });
+    }
+
+    /// Mutation: fit it as capture goes, before the click is told.
+    #[test]
+    fn a_click_that_lets_a_new_height_in_is_told_first() {
+        use pointer::native::TELL_LOSS;
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
+
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|_, _, _| {
+            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+            drag_message(proxy, WM_LBUTTONDOWN, 202);
+            assert!(pointer::native::TIMER.get().is_some(), "capture began");
+            while told.try_recv().is_ok() {}
+            needs(24);
+            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+            TELL_LOSS.set(true);
+            drag_message(proxy, WM_LBUTTONUP, 202);
+            TELL_LOSS.set(false);
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
+            assert_eq!(fitted(&told), [24]);
             taller_changed(0);
         });
     }
