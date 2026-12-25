@@ -830,16 +830,16 @@ impl Room {
     /// The heading over the conversation, in one viewport that rests at the conversation.
     fn page(
         self,
-        state: BoxState,
+        (seat, composer_min): (Memo<u64>, Memo<Points>),
         heading: impl IntoElements,
         conversation: impl IntoElements,
     ) -> impl IntoElement {
-        rest_at_end(self.page, state.seat, move || self.naming.get_untracked());
+        rest_at_end(self.page, seat, move || self.naming.get_untracked());
         scroll()
             .element_ref(&self.page)
             .keep_content_mounted()
             .flex_1()
-            .min_h(move || self.page_min(state.composer_min()))
+            .min_h(move || self.page_min(composer_min.get()))
             .child(
                 measured(self.heading)
                     .flex_shrink_0()
@@ -859,18 +859,22 @@ fn measured(height: Signal<Points>) -> View {
 /// Keeps a viewport at its end, where the box or the newest words are, until the reader moves it.
 /// A move to another address starts there again.
 fn rest_at_end(element: ElementRef, seat: Memo<u64>, held: impl Fn() -> bool + 'static) {
-    let (rested, last) = (stored(true), stored(px(0.0)));
+    let (rested, last) = (stored(true), stored((px(0.0), px(0.0))));
     watch_scroll(
         move || element.node(),
         move |sample| {
             // A hidden page has no height, so its end isn't one to go to or keep.
             if sample.size.height <= px(0.0) {
-                last.with(|last| *last = px(0.0));
+                last.with(|last| *last = (px(0.0), px(0.0)));
                 return;
             }
             let end = (sample.content_size.height - sample.size.height).max(px(0.0));
-            if last.replace(end) == end || end <= px(0.0) {
-                rested.with(|rested| *rested = sample.offset.y >= end - px(0.5));
+            let (was, at) = last.replace((end, sample.offset.y));
+            if was == end || end <= px(0.0) {
+                // A layout can come before the platform says it did the last scroll.
+                if sample.offset.y != at || end <= px(0.0) {
+                    rested.with(|rested| *rested = sample.offset.y >= end - px(0.5));
+                }
             } else if rested.get() && !held() {
                 element.scroll_to_end(false);
             }
@@ -989,6 +993,7 @@ pub(crate) fn field(
         })
     };
     let boxed = *state;
+    let composer_min = computed(move || boxed.composer_min());
     let shares_footer = computed(move || room.shares_footer());
     let footer = FooterScroll::new(field, state, shares_footer);
     // A reminder or a question over the box is read from its start.
@@ -1031,7 +1036,7 @@ pub(crate) fn field(
                     room.height.set(Some(frame.size.height));
                 }
             })
-            .child(room.page(boxed, heading, conversation))
+            .child(room.page((address, composer_min), heading, conversation))
             .child(
                 scroll()
                     .element_ref(&footer.element)
@@ -1057,9 +1062,7 @@ pub(crate) fn field(
                                 room.plate.set(frame.size.height);
                             })
                             .style_with(move |s| match room.draft_max() {
-                                Some(draft) => {
-                                    s.flex_shrink(0.0).max_h(boxed.composer_min() + draft)
-                                }
+                                Some(draft) => s.flex_shrink(0.0).max_h(composer_min.get() + draft),
                                 None => s.flex_shrink(1.0),
                             })
                             .mt(px(RING_REACH)),

@@ -2582,6 +2582,7 @@ thread_local! {
     static REDOCK: std::cell::Cell<Option<Sender<Redock>>> = const { std::cell::Cell::new(None) };
 }
 
+#[derive(Clone, Copy)]
 enum Redock {
     Arrive(Option<Tab>),
     Admit,
@@ -2707,6 +2708,40 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
     }
 }
 
+/// Answers the page the chat asked for with one message of `kind`.
+fn answer_page(
+    chat: &crate::platform::shell::chat::Chat,
+    kind: &kumochi_protocol::message::PageEventKind,
+) {
+    use kumochi_protocol::message::{DataToBrain, DataToShell, EventId, PageEvent, PageOf};
+
+    chat.fixture_update(|threads, _| {
+        for asked in threads.requests() {
+            if let DataToBrain::PageRequest {
+                request,
+                page: PageOf::Events { thread, .. },
+            } = asked
+            {
+                let page = DataToShell::Page {
+                    request,
+                    thread,
+                    events: vec![PageEvent {
+                        id: EventId(1),
+                        created_ms: 0,
+                        run: None,
+                        kind: kind.clone(),
+                        text: "Where does the river go?".into(),
+                        cut: false,
+                        written: false,
+                    }],
+                    next: None,
+                };
+                threads.receive(page, 1);
+            }
+        }
+    });
+}
+
 fn redock_steps(
     panel: Rc<Panel>,
     stopped: async_channel::Receiver<()>,
@@ -2737,34 +2772,11 @@ fn redock_steps(
                 Redock::ReadOlder => conversation.fixture_reads_older(),
                 Redock::Write(words) => {
                     use kumochi_protocol::message::{
-                        DataToBrain, DataToShell, EventId, PageEvent, PageEventKind, PageOf, Phase,
-                        RunId, ThreadId,
+                        DataToShell, PageEventKind, Phase, RunId, ThreadId,
                     };
                     let (thread, run) = (ThreadId(4), RunId(9));
-                    chat.fixture_update(|threads, runs| {
-                        for asked in threads.requests() {
-                            if let DataToBrain::PageRequest {
-                                request,
-                                page: PageOf::Events { .. },
-                            } = asked
-                            {
-                                let page = DataToShell::Page {
-                                    request,
-                                    thread,
-                                    events: vec![PageEvent {
-                                        id: EventId(1),
-                                        created_ms: 0,
-                                        run: None,
-                                        kind: PageEventKind::User,
-                                        text: "Where does the river go?".into(),
-                                        cut: false,
-                                        written: false,
-                                    }],
-                                    next: None,
-                                };
-                                threads.receive(page, 1);
-                            }
-                        }
+                    answer_page(&chat, &PageEventKind::User);
+                    chat.fixture_update(|_, runs| {
                         runs.apply_state(run, thread, Phase::Answering, None);
                         let delta = words.into();
                         runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
@@ -2803,44 +2815,22 @@ fn redock_steps(
                     conversation.changed();
                 }
                 Redock::PlanUsedUp => {
+                    use kumochi_protocol::message::{
+                        DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind,
+                    };
                     let connections = panel.settings.expect("the panel's settings").connections;
                     connections.update(|shown| shown.can_manage_usage = true);
-                    use kumochi_protocol::message::{
-                        DataToBrain, DataToShell, DeliveryProof, EventId, HistoryFailure,
-                        HistoryFailureCause, PageEvent, PageEventKind, PageOf,
+                    let failure = HistoryFailure {
+                        cause: HistoryFailureCause::ChatGptUsageLimit,
+                        delivery: DeliveryProof::NotAccepted,
                     };
-                    chat.fixture_update(|threads, _| {
-                        for asked in threads.requests() {
-                            if let DataToBrain::PageRequest {
-                                request,
-                                page: PageOf::Events { thread, .. },
-                            } = asked
-                            {
-                                let failed = PageEvent {
-                                    id: EventId(1),
-                                    created_ms: 0,
-                                    run: None,
-                                    kind: PageEventKind::ConnectionFailed {
-                                        failure: HistoryFailure {
-                                            cause: HistoryFailureCause::ChatGptUsageLimit,
-                                            delivery: DeliveryProof::NotAccepted,
-                                        },
-                                        screen: None,
-                                    },
-                                    text: "Where does the river go?".into(),
-                                    cut: false,
-                                    written: false,
-                                };
-                                let page = DataToShell::Page {
-                                    request,
-                                    thread,
-                                    events: vec![failed],
-                                    next: None,
-                                };
-                                threads.receive(page, 1);
-                            }
-                        }
-                    });
+                    answer_page(
+                        &chat,
+                        &PageEventKind::ConnectionFailed {
+                            failure,
+                            screen: None,
+                        },
+                    );
                     conversation.changed();
                 }
                 Redock::New => {
@@ -3727,11 +3717,11 @@ fn a_tasks_model_card_is_whole_or_out_of_view_beside_a_message_not_sent() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Kumo's chat, or a new task's page, in `environment` once `card` shows and five lines are typed.
+/// Kumo's chat on `Tab::Chat`, or a new task's page, in `environment` once `card` shows and five lines are typed.
 fn with_five_lines(
     environment: &Environment,
     card: Option<Redock>,
-    new: bool,
+    tab: Tab,
 ) -> (Core<TextEngine>, Vec<MountItem>, NodeId) {
     let (mut core, mut items) = mount_panel_without_model::<false, true>(environment, (None, true));
     let redock = REDOCK.take().expect("mounted dock");
@@ -3746,6 +3736,7 @@ fn with_five_lines(
         redock.try_send(card).expect("publish the card");
     }
     settle(&mut core, &mut items);
+    let new = tab == Tab::Tasks;
     if new {
         redock.try_send(Redock::New).expect("open a new task");
         activate_tab(&mut core, tab_node(&items, "Tasks"));
@@ -3765,23 +3756,24 @@ fn a_draft_grows_its_box_while_the_card_over_it_waits_out_of_view() {
     for (display, ratio) in [([1280, 720], 2), ([1920, 1080], 2), ([1366, 768], 1)] {
         for text in [1.0, 1.5, 2.25] {
             let environment = docked_on(display, ratio, text);
-            let field = |card, new| {
-                let (core, _, input) = with_five_lines(&environment, card, new);
+            let field = |card, tab| {
+                let (core, _, input) = with_five_lines(&environment, card, tab);
                 visible_frame(&core, input).size.height
             };
             let case = format!("{:?}, text x{text}", environment.window);
-            let (new, over) = (field(None, true), field(Some(Redock::ShowRecovery), true));
+            let new = field(None, Tab::Tasks);
+            let over = field(Some(Redock::ShowRecovery), Tab::Tasks);
             if new != over {
                 wrong.push(format!(
                     "{case}: a new task's field is {over:?}, not {new:?}"
                 ));
             }
-            let plain = field(None, false);
+            let plain = field(None, Tab::Chat);
             for (card, title) in [
                 (Redock::ShowRecovery, "I need a model to think with"),
                 (Redock::PlanUsedUp, "Your ChatGPT plan is used up for now"),
             ] {
-                let (core, items, input) = with_five_lines(&environment, Some(card), false);
+                let (core, items, input) = with_five_lines(&environment, Some(card), Tab::Chat);
                 let case = format!("{case}, {title:?}");
                 assert_box_is_whole(&core, &items, "Kumo", &case);
                 let parts = shared_parts(&items, "Kumo");
@@ -3812,12 +3804,9 @@ fn a_draft_grows_its_box_while_the_card_over_it_waits_out_of_view() {
 /// the box. Mutation: scroll to the box a frame later.
 #[test]
 fn a_card_without_room_is_never_drawn_over_the_box() {
-    let cards: [(fn() -> Redock, &str); 2] = [
-        (|| Redock::ShowRecovery, "I need a model to think with"),
-        (
-            || Redock::PlanUsedUp,
-            "Your ChatGPT plan is used up for now",
-        ),
+    let cards = [
+        (Redock::ShowRecovery, "I need a model to think with"),
+        (Redock::PlanUsedUp, "Your ChatGPT plan is used up for now"),
     ];
     for (display, text) in [
         ([1280, 720], 1.0),
@@ -3836,7 +3825,7 @@ fn a_card_without_room_is_never_drawn_over_the_box() {
             items.extend(settle_recovery_panel(&mut core));
             follow_scrolls(&mut core, &mut items, 0);
 
-            redock.try_send(card()).expect("publish the card");
+            redock.try_send(card).expect("publish the card");
             let mut drawn = 0;
             for turn in 0..4 {
                 core.run_frame(nsh_core::time::now());
