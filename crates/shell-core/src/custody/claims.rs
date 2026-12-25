@@ -1,7 +1,7 @@
 //! The claims ledger: where each sent turn's words come home, how a run's name and end move a
 //! New draft to its task and back, and what a lost pair returns.
 
-use kumochi_protocol::message::{ErrorKey, RunId, ThreadId};
+use kumochi_protocol::message::{ErrorKey, GestureId, RunId, ThreadId};
 
 use super::slot::{Claim, Slot};
 use super::{
@@ -16,8 +16,8 @@ impl Custody {
     }
 
     /// Settles one event while a clear or erase the user confirmed is unanswered: words sent from a
-    /// slot it `covers` end here instead of coming home. A hold's words take the brain's `reason`
-    /// home with them; a typed turn's is told after ([`Self::turned_down`]).
+    /// slot it `covers` wait for its answer ([`Self::decided`]) instead of coming home. A hold's words
+    /// take the brain's `reason` home with them; a typed turn's is told after ([`Self::turned_down`]).
     #[must_use]
     #[expect(clippy::too_many_lines, reason = "one arm per event custody hears")]
     pub fn heard_under(
@@ -29,7 +29,7 @@ impl Custody {
         let mut told = Vec::new();
         // Only the server on this computer fails so, whatever the shell took the model for.
         let mut local = false;
-        let (pair, run, why) = match event {
+        let (pair, run, unkept) = match event {
             Heard::Ready { pair } => {
                 if let Some(intent) = self
                     .pending
@@ -44,12 +44,7 @@ impl Custody {
                     c.pair == pair && c.turn == turn && c.target == target && c.run.is_none()
                 };
                 if let Some(at) = self.claims.iter().position(matches) {
-                    let claim = self.claims.remove(at);
-                    let gone = covers(claim.slot);
-                    self.settle(&mut told);
-                    if !gone {
-                        self.home(claim, Why::NotSent, &mut told);
-                    }
+                    self.over(at, Back::Turn(reason), covers, &mut told);
                 }
                 return told;
             }
@@ -60,6 +55,15 @@ impl Custody {
                 thread,
             } => {
                 self.named(pair, turn, run, thread, &mut told);
+                return told;
+            }
+            Heard::NamedLate {
+                pair,
+                turn,
+                run,
+                thread,
+            } => {
+                self.name(pair, turn, run, thread);
                 return told;
             }
             Heard::Kept { pair, run } => {
@@ -76,7 +80,7 @@ impl Custody {
                 end: End::Done,
             } => {
                 self.made(pair, thread);
-                (pair, run, None)
+                (pair, run, false)
             }
             Heard::Ended {
                 pair,
@@ -90,24 +94,28 @@ impl Custody {
                         p.unstored = true;
                     }
                 }
-                (pair, run, Some(Why::NotSent))
+                (pair, run, true)
             }
             Heard::Ended {
                 pair,
                 run,
                 end: End::Other,
                 ..
-            } => (pair, run, None),
+            } => (pair, run, false),
         };
         self.ran(pair, run);
-        if why.is_some()
-            && let Some(at) = self.claim(pair, run)
-            && let Some(spoken) = &mut self.claims[at].spoken
-        {
-            if local {
-                spoken.to = Reader::Local;
-            }
-            let back = reason.map_or(Back::Hold, |reason| Back::Turn(Some(reason)));
+        if unkept && let Some(at) = self.claim(pair, run) {
+            let claim = &mut self.claims[at];
+            claim.sent.local |= local;
+            let back = match &mut claim.spoken {
+                Some(spoken) => {
+                    if local {
+                        spoken.to = Reader::Local;
+                    }
+                    reason.map_or(Back::Hold, |reason| Back::Turn(Some(reason)))
+                }
+                None => Back::Turn(reason),
+            };
             self.over(at, back, covers, &mut told);
             return told;
         }
@@ -120,19 +128,53 @@ impl Custody {
                 ..
             }
         );
-        let mut claim = self
+        if let Some(at) = self
             .claim(pair, run)
             .filter(|&at| !waits || self.claims[at].kind == Kind::Canned)
-            .map(|at| self.claims.remove(at))
-            .filter(|claim| !covers(claim.slot));
-        if let Some(claim) = claim.as_mut().filter(|_| local) {
-            claim.sent.local = true;
+        {
+            self.claims.remove(at);
         }
         self.settle(&mut told);
-        if let (Some(claim), Some(why)) = (claim, why) {
-            self.home(claim, why, &mut told);
-        }
         told
+    }
+
+    /// The brain turned the claim `at` down: its words come home as `back`, or once they are here and
+    /// no unanswered clear or erase `covers` them.
+    pub(super) fn over(
+        &mut self,
+        at: usize,
+        back: Back,
+        covers: impl Fn(SlotKey) -> bool,
+        told: &mut Vec<Told>,
+    ) {
+        let claim = &mut self.claims[at];
+        claim.over = Some(back);
+        claim.stopped = true;
+        let comes = claim.has_words() && !covers(claim.slot);
+        let claim = comes.then(|| self.claims.remove(at));
+        self.settle(told);
+        if let Some(claim) = claim {
+            self.home(claim, Why::NotSent, told);
+        }
+    }
+
+    /// Brings home the next turned-down words that waited for a clear or erase and that none still
+    /// unanswered `covers`, with the brain's reason. A granted one took them ([`Self::veto`]), as did a
+    /// loss before its answer ([`Self::forget_sent`]).
+    pub fn decided(
+        &mut self,
+        covers: impl Fn(SlotKey) -> bool,
+    ) -> Option<(Vec<Told>, Option<ErrorKey>)> {
+        let waited = |c: &Claim| c.over.is_some() && c.has_words() && !covers(c.slot);
+        let at = self.claims.iter().position(waited)?;
+        let claim = self.claims.remove(at);
+        let reason = match claim.over {
+            Some(Back::Turn(reason)) => reason,
+            _ => None,
+        };
+        let mut told = Vec::new();
+        self.home(claim, Why::NotSent, &mut told);
+        Some((told, reason))
     }
 
     /// The brain stored the turn of the claim `at`: its words are in the chat, and a task it made is
@@ -143,6 +185,38 @@ impl Custody {
         if let Some(thread) = target {
             self.made(pair, thread);
         }
+    }
+
+    /// Ends each claim whose turn the brain showed it stored, as [`Heard::Kept`] does: one whose run it
+    /// `stored`, or whose turn made a task it `lists`. Returns their pairs, runs and holds.
+    // shortcut: output read before its run is named isn't counted, so if every later word of the run is
+    // lost too, saved words come back as delivery unknown; keep the newest unnamed runs if that's seen.
+    pub fn shown_stored(
+        &mut self,
+        stored: impl Fn(u64, RunId, Option<GestureId>) -> bool,
+        lists: impl Fn(u64, ThreadId) -> bool,
+    ) -> Vec<(u64, RunId, Option<GestureId>)> {
+        let mut shown = Vec::new();
+        while let Some((at, run)) = self.claims.iter().enumerate().find_map(|(at, c)| {
+            let run = c.run?;
+            let listed = || (self.makes(c)).is_some_and(|thread| lists(c.pair, thread));
+            (stored(c.pair, run, c.gesture()) || listed()).then_some((at, run))
+        }) {
+            let claim = &self.claims[at];
+            shown.push((claim.pair, run, claim.gesture()));
+            self.kept(at);
+        }
+        shown
+    }
+
+    /// The task `claim`'s turn makes once it is stored: the one its New draft was named. A later turn
+    /// sent there makes nothing, since the first one's claim ends before it and confirms the task.
+    fn makes(&self, claim: &Claim) -> Option<ThreadId> {
+        let thread = claim.target?;
+        let unconfirmed =
+            |p: &Provisional| (p.pair, p.thread, p.unstored) == (claim.pair, thread, false);
+        let new = matches!(claim.slot, SlotKey::New(_)) || self.provisional.iter().any(unconfirmed);
+        new.then_some(thread)
     }
 
     /// The brain stored a turn in `thread`, so the task a promotion moved a New draft to is real.
@@ -162,17 +236,23 @@ impl Custody {
         }
     }
 
-    fn named(&mut self, pair: u64, turn: u32, run: RunId, thread: ThreadId, told: &mut Vec<Told>) {
-        let Some(claim) = self.claims.iter_mut().find(|c| {
+    /// Gives turn `turn`'s claim its run, once.
+    fn name(&mut self, pair: u64, turn: u32, run: RunId, thread: ThreadId) -> Option<&Claim> {
+        let claim = self.claims.iter_mut().find(|c| {
             c.pair == pair
                 && c.turn == turn
                 && c.run.is_none()
                 && c.target.is_none_or(|target| target == thread)
-        }) else {
-            return;
-        };
+        })?;
         claim.run = Some(run);
         claim.target = Some(thread);
+        Some(claim)
+    }
+
+    fn named(&mut self, pair: u64, turn: u32, run: RunId, thread: ThreadId, told: &mut Vec<Told>) {
+        let Some(claim) = self.name(pair, turn, run, thread) else {
+            return;
+        };
         if let SlotKey::New(new) = claim.slot
             && !claim.stopped
             && self.slot(SlotKey::Task(thread)).is_none()
@@ -237,7 +317,7 @@ impl Custody {
         if let Some(spoken) = claim.spoken {
             if !claim.sent.words.is_empty() {
                 let write = self.spoken_home(claim.slot, claim.sent.words, &spoken.to);
-                if let Some(Back::Turn(reason)) = spoken.over {
+                if let Some(Back::Turn(reason)) = claim.over {
                     self.turned_down(claim.slot, reason);
                 }
                 if spoken.pictured {

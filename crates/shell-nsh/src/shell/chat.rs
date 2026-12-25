@@ -1465,6 +1465,23 @@ impl Shell {
                 return None;
             }
             _ if m.runs.maintenance_connection() => return None,
+            // Read while its pair is held, open or not: the turn is stored whatever closed since.
+            &LinkEvent::TurnKept {
+                generation,
+                run,
+                kept,
+            } => {
+                if self.holds_pair(generation) {
+                    if kept {
+                        m.runs.turn_kept(run);
+                        let pair = generation;
+                        m.box_heard(Some(Heard::Kept { pair, run }), None);
+                    } else {
+                        m.runs.turn_unkept(run);
+                    }
+                }
+                return None;
+            }
             _ if self.session.as_ref().is_none_or(|s| !s.open()) => return None,
             LinkEvent::ActionState { .. }
             | LinkEvent::IssueRefused { .. }
@@ -1491,23 +1508,6 @@ impl Shell {
                     .filter(|s| s.generation() == *generation)?;
                 let reading = m.reading();
                 m.previews.settle(reading, *request, result.clone());
-            }
-            &LinkEvent::TurnKept {
-                generation,
-                run,
-                kept,
-            } => {
-                self.session
-                    .as_ref()
-                    .filter(|s| s.generation() == generation)?;
-                if kept {
-                    m.runs.turn_kept(run);
-                    let pair = generation;
-                    m.box_heard(Some(Heard::Kept { pair, run }), None);
-                } else {
-                    m.runs.turn_unkept(run);
-                }
-                return None;
             }
             &LinkEvent::RunState {
                 generation,
