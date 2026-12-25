@@ -16,6 +16,9 @@ use crate::link::{
 };
 use crate::speaker::conductor::Assignment;
 
+#[path = "voice_stop_tests.rs"]
+mod voice_stop;
+
 /// A registered, acknowledged Plain pair with Talk-back on and Show Screen off.
 fn speaking(deadline: Instant) -> Queued {
     let (ack, _) = mpsc::sync_channel(1);
@@ -912,6 +915,7 @@ fn a_released_runs_stop_does_not_release_its_successor() {
         ..assignment
     };
     assert!(bridge.promised(successor));
+    bridge.run_end(successor.run);
     assert_eq!(
         owner.try_preview_ready(1),
         Ok(false),

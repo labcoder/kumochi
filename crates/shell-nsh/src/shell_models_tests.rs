@@ -177,6 +177,7 @@ fn a_local_server_is_found_and_saved_only_where_the_build_has_one() {
     let address = LoopbackAddress::new("127.0.0.1:11434").expect("an address");
     let model = LocalModelId::new("gemma4:12b").expect("an id");
     let typed = || LocalPress::Address("127.0.0.1:11434".to_owned());
+    shell.local_chat = false;
     local(&mut shell, 1, typed(), now);
     local(&mut shell, 1, LocalPress::Find, now);
     assert_eq!((shell.screen.local.clone(), sent(&heard)), (None, vec![]));

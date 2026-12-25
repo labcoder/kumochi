@@ -948,8 +948,9 @@ sends it now.
 A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
 lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
 at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
-**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. A screen
-reader gets the whole of it either way.
+**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. On a work
+area too small for the full 340 by 92-point card, it can still be cut. A screen reader gets the whole
+of it either way.
 
 The root owns three values:
 
@@ -1999,7 +2000,7 @@ work area.
 Settings holds text up to 225% at every width of the dock and the window. Above 100%, the
 section list's scroll is as wide as its longest name, so a name never breaks inside a word; a
 row's control goes under its label once the label would get less than 160 points
-(`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
+(`ui::setting`); a button's label wraps where the button would be wider
 than its place (`ui::button::growing`); the pictured choices take another line; and the model
 picker's rows grow, its two lists each scrolling. At 100% only two of these rules can show: a
 pictured choice is never narrower than its label, so the choices take another line in the
@@ -2007,6 +2008,11 @@ narrowest panel, and the picker keeps inside the window, as it does at every siz
 `panel/large_text_tests.rs` mounts every section and the open picker at each size, 100% included,
 and both of Privacy's questions at 125, 175 and 225%, and fails on text or a control that is
 shortened, overlaps, or is cut by anything around it.
+
+Every button in words grows with its text, in one place (`height` in `ui/button.rs`): it is never
+shorter than its label's line, so a compact button is 28 points tall up to 150% text and 42 at
+225%. What keeps room for one, such as Latest's slot, Copy's row and the place for Dismiss one…,
+reads `compact_height` and grows with it. An icon button stays 28 points square.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
 its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
@@ -2115,6 +2121,10 @@ has the reason there instead, in `Text::held_screen`'s words as plain text, on e
 whose picture never went (`Unsent`) or wasn't sent yet when history was read has neither; a later
 read adds the mark only if a send may have written the picture.
 
+Your message and every line under it share one column, 85% of the list wide. It has that width whatever
+is in it, not just a largest width: the lines wrap to it, and a row measured before its lines wrap comes
+out too short, so the next one is drawn over them.
+
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
@@ -2201,7 +2211,8 @@ so nothing it hides can be pressed or hovered. The strip is Latest's height with
 beside. The list's top fade is off at that least height, so all three show at full strength. The
 strip isn't inside the list, so a wheel over it scrolls the page with the heading. It is also the
 list's `scrollbar_inset`, which the thumb and a control that Tab reaches keep clear of. A list too
-short for three lines keeps its words under Latest. What stands over the box, such as a reminder or a
+short for three lines keeps its words under Latest, and in one shorter than Latest with its margins,
+as beside a task in the shortest dock at 225% text, Latest stays inside the list. What stands over the box, such as a reminder or a
 kept message, is counted before the split, so the card gives way to it before the conversation does.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
@@ -2598,8 +2609,8 @@ sequenceDiagram
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
-growing to six, then scrolling inside), then a row 28 points tall, or its labels' line at larger
-text (`button::compact_height`, which its buttons share), that ends in the talk keys while the
+growing to six, then scrolling inside), then a row as tall as a compact button
+(`button::compact_height`), that ends in the talk keys while the
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
@@ -3905,8 +3916,9 @@ being chosen; nor is it while Chat is open as a window, which no capture covers 
 A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
 same model included. One line says so, whatever the cause; its text stays mounted, so a screen reader
 hears it change, once a conversation (`said_once`). Windows says nothing for a box that mounts with the
-line already up. It stays with its conversation until that
-box ticks, unticks or sends, so a check dropped while Settings shows is still told on return. A committed clear of Kumo's chat drops it the same way while
+line already up. It stays with its conversation's draft until that
+box ticks or unticks, or the draft's frame goes (`Model::sent`), so a check dropped while Settings shows is
+still told on return, and a press that asks about a working task, or is refused, leaves it. A committed clear of Kumo's chat drops it the same way while
 that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
 its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
 nothing. A press carries the check its box showed (`Seen`), so one

@@ -669,7 +669,8 @@ impl Room {
             let line = length(Size::LeadingTitle, 26.0) * font_scale();
             // The name's row is never shorter than the buttons beside it.
             let cut = if room.short_name.get_untracked() {
-                px((2.0 * line).max(COMPACT_ICON) - line.max(COMPACT_ICON))
+                let buttons = compact_height().0;
+                px((2.0 * line).max(buttons) - line.max(buttons))
             } else {
                 px(0.0)
             };
@@ -678,10 +679,10 @@ impl Room {
             let under = if room.carded.get() {
                 chat_view::recovery_viewport_min()
             } else {
-                px(chat_view::LATEST_SLOT)
+                chat_view::latest_slot()
             };
             let closed = if room.tight.get_untracked() {
-                px(COMPACT_ICON)
+                compact_height()
             } else {
                 px(0.0)
             };
@@ -750,7 +751,7 @@ impl Room {
         if self.carded.get() || self.shares_footer() {
             px(0.0)
         } else {
-            px(chat_view::LATEST_SLOT)
+            chat_view::latest_slot()
         }
     }
 
@@ -1394,7 +1395,6 @@ fn send_row(
     let send = compact(strings.get(Text::MessageSend), Kind::Primary, move || {
         !(shows(Trailing::Send)() && sendable())
     })
-    .h(compact_height)
     .accessibility_label(move || Some(catalog().get(off().unwrap_or(Text::MessageSend)).into()))
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
@@ -1405,7 +1405,6 @@ fn send_row(
     let stop = compact(strings.get(Text::MessageStop), Kind::Secondary, move || {
         !(shows(Trailing::Stop)() && admitted.get())
     })
-    .h(compact_height)
     .on_press(move || {
         if shows(Trailing::Stop)()
             && let Some(stop) = composer.with_untracked(|c| c.stop)
