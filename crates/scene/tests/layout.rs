@@ -2789,6 +2789,56 @@ fn detached_series_updates_keep_the_frozen_scale_and_absorbed_transform() {
     );
 }
 
+/// Mutation: a label dropped whole when only its name has no room.
+#[test]
+fn a_pie_label_without_room_for_its_name_keeps_its_percentage() {
+    let after = chart_picture(&json!([
+        {"chart":{"id":"c","kind":"pie","box":[0,0,160,120],"categories":["Administration"]}},
+        {"series":{"id":"s","in":"c","data":[1]}}
+    ]))
+    .after;
+    text(&item(&after, "s"), "100%");
+}
+
+/// Mutation: a detached series that chooses its pie's radius again, apart from its siblings.
+#[test]
+fn a_detached_pie_series_keeps_the_radius_its_labels_left() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":[
+            {"chart":{"id":"c","kind":"pie","box":[0,0,360,300],
+                "categories":["Southeast Asia","Latin America","Northern Europe"]}},
+            {"series":{"id":"a","in":"c","data":[7,7,7]}},
+            {"series":{"id":"b","in":"c","data":[79]}}
+        ]}),
+    );
+    let radius = |layout: &LayoutState, name: &str| {
+        let series = item(layout, name);
+        let Prim::Fill { points, .. } = &series.primitives[0] else {
+            panic!("a slice");
+        };
+        let spoke = points[1] - points[0];
+        spoke.x.hypot(spoke.y)
+    };
+    let first = picture(&scene, first, &before, &mut Measure::default()).expect("pie");
+    let shared = radius(&first.after, "a");
+    assert!(shared < 120.0, "the labels need room: {shared}");
+    near(radius(&first.after, "b"), shared);
+    cut(&mut scene, &mut budget, 1, &["a", "b"], &first.after);
+    let detached = first.after.cut(&scene).expect("detached series");
+    let next = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"data","set":[{"target":"b","data":[1]}]}),
+    );
+    let next = picture(&scene, next, &detached, &mut Measure::default()).expect("update");
+    near(radius(&next.after, "b"), shared);
+}
+
 #[test]
 fn narrow_chart_labels_do_not_invert_their_rounded_clamp_bounds() {
     let mut scene = SceneState::begin(header()).expect("scene");
@@ -3062,6 +3112,103 @@ fn pie_series_continue_the_slice_palette() {
                 "series {name} has its palette slot {slot} at {probe:?}"
             );
         }
+    }
+}
+
+/// Mutations: a label kept in a slice too thin for it, where a neighbour or a later series covers
+/// it; labels beside the pie on each other; ink that ignores the slice.
+#[test]
+fn a_pie_label_lies_in_its_own_slice_or_clear_of_the_pie_and_every_other_label() {
+    let theme = Theme::default();
+    let near_black = Rgb::try_from(0x0010_1010).expect("RGB");
+    let names = [
+        "Products",
+        "Services",
+        "Southeast Asia",
+        "Latin America",
+        "Other",
+    ];
+    for (size, series, some_beside) in [
+        ([300, 220], vec![vec![45, 5], vec![30, 20]], true),
+        (
+            [300, 220],
+            vec![vec![20, 5], vec![30, 5], vec![35, 5]],
+            true,
+        ),
+        ([400, 300], vec![vec![60, 5, 15, 8, 12]], true),
+        ([400, 300], vec![vec![5; 5]; 4], true),
+        ([300, 300], vec![vec![50, 50]], false),
+        ([300, 300], vec![vec![100]], false),
+    ] {
+        let mut put = vec![json!({"chart":{"id":"c","kind":"pie","categories":names,
+            "box":[8,8,size[0],size[1]]}})];
+        put.extend(series.iter().enumerate().map(|(index, data)| {
+            json!({"series":{"id":format!("s{index}"),"in":"c","data":data,"color":"#101010"}})
+        }));
+        let after = chart_picture(&json!(put)).after;
+        let chart = item(&after, "c");
+        let frame = filled_regions(&chart, None)[0];
+        let mut slices = Vec::new();
+        let mut labels = Vec::new();
+        for item in after.items() {
+            for primitive in item.primitives.iter() {
+                match primitive {
+                    Prim::Fill { points, color } => slices.push((Arc::clone(points), color.rgb)),
+                    Prim::Text { text, color, .. } => {
+                        labels.push((item.handle, text.clone(), color.rgb, ink(primitive)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let shares = series.iter().flat_map(|data| data.iter().zip(names));
+        assert_eq!(labels.len(), slices.len(), "{series:?}: a label a slice");
+        let mut beside = 0;
+        for ((slice, fill), (share, name)) in slices.iter().zip(shares) {
+            let text = format!("{name} {share}%");
+            let at = labels
+                .iter()
+                .position(|(_, label, ..)| label.as_str() == text)
+                .unwrap_or_else(|| panic!("{series:?}: no {text}"));
+            let (owner, _, color, bounds) = labels.swap_remove(at);
+            let samples: Vec<_> = (0..=8_u8)
+                .flat_map(|x| (0..=4_u8).map(move |y| [f32::from(x) / 8.0, f32::from(y) / 4.0]))
+                .map(|[x, y]| bounds.origin + Vec2::new(bounds.size.x * x, bounds.size.y * y))
+                .collect();
+            if samples.iter().all(|at| polygon_covers(slice, *at)) {
+                let readable = if *fill == near_black {
+                    theme.fg
+                } else {
+                    theme.surface
+                };
+                assert_eq!(color, readable, "{series:?}: {text} on {fill:?}");
+            } else {
+                beside += 1;
+                assert_eq!(
+                    (owner, color),
+                    (chart.handle, theme.fg),
+                    "{series:?}: {text}"
+                );
+                assert!(
+                    chart.grounded,
+                    "a color track on the chart leaves {text} readable"
+                );
+                assert!(
+                    samples
+                        .iter()
+                        .all(|at| slices.iter().all(|(slice, _)| !polygon_covers(slice, *at))),
+                    "{series:?}: {text} touches the pie"
+                );
+                assert_eq!(bounds.union(frame), frame, "{series:?}: {text} leaves it");
+            }
+            for (_, other, _, area) in &labels {
+                assert!(
+                    !bounds.intersects(*area),
+                    "{series:?}: {text} and {other:?}"
+                );
+            }
+        }
+        assert_eq!(beside > 0, some_beside, "{series:?}");
     }
 }
 
