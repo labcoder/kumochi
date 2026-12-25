@@ -8,7 +8,6 @@
   {"case":"circle-arrowhead","family":"arrowheads","code":"Unsupported","src":"flowchart TB\nA --o B\n"},
   {"case":"cross-arrowhead","family":"arrowheads","code":"Unsupported","src":"flowchart TB\nA --x B\n"},
   {"case":"invisible-edge","family":"invisible-edges","code":"Unsupported","src":"flowchart TB\nA ~~~ B\n"},
-  {"case":"extra-link-length","family":"link-length","code":"Unsupported","src":"flowchart TB\nA ----> B\n"},
   {"case":"reopened-group","family":"group-reopening","code":"Unsupported","src":"flowchart TB\nsubgraph g[First]\nA\nend\nsubgraph g[Second]\nB\nend\n"},
   {"case":"multiple-group-membership","family":"group-ownership","code":"Unsupported","src":"flowchart TB\nsubgraph first[First]\nA[One]\nend\nsubgraph second[Second]\nA[Two]\nend\n"},
   {"case":"unknown-diagram-kind","family":"diagram-kinds","code":"Unsupported","src":"sequenceDiagram\nAlice->>Bob: Hello\n"},
@@ -33,5 +32,7 @@
   {"case":"arrow-to-an-untitled-group","family":"group-endpoints","code":"Unsupported","src":"flowchart TB\nsubgraph g[\" \"]\nA\nend\nB --> g\n"},
   {"case":"group-named-in-another-group","family":"group-endpoints","code":"Unsupported","src":"flowchart TB\nsubgraph g[First]\nA\nend\nsubgraph h[Second]\ng --> B\nend\n"},
   {"case":"group-named-in-another-before-it-opens","family":"group-endpoints","code":"Unsupported","src":"flowchart TB\nsubgraph h[Second]\ng --> B\nend\nsubgraph g[First]\nA\nend\n"},
-  {"case":"group-declared-as-a-box","family":"group-endpoints","code":"Unsupported","src":"flowchart TB\ng[Box] --> A\nsubgraph g[Group]\nB\nend\n"}
+  {"case":"group-declared-as-a-box","family":"group-endpoints","code":"Unsupported","src":"flowchart TB\ng[Box] --> A\nsubgraph g[Group]\nB\nend\n"},
+  {"case":"unknown-entity","family":"entities","code":"Unsupported","src":"flowchart TB\nA[&copy; Kumo] --> B\n"},
+  {"case":"entity-for-a-line-break","family":"entities","code":"Unsupported","src":"flowchart TB\nA[One&#10;two] --> B\n"}
 ]
