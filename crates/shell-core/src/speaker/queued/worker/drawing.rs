@@ -337,6 +337,18 @@ impl Worker {
         Ok(())
     }
 
+    /// With no device, no one hears the allowed line, so its length isn't run out in silence:
+    /// dropping it ends its step and lets the next one start.
+    pub(super) fn skip_unplayable(&mut self, now: Duration) {
+        if self.drawing_route().1 == Route::Virtual
+            && let Some(source) = self.drawing.as_ref().and_then(|d| d.narration.as_ref())
+            && source.state == SourceState::Allowed
+        {
+            let id = source.assignment.segment;
+            self.engine.discard(id, now);
+        }
+    }
+
     pub(super) fn finish_narration(&mut self) -> Result<(), Fault> {
         let Some(drawing) = &mut self.drawing else {
             return Ok(());
@@ -346,7 +358,7 @@ impl Worker {
         };
         let id = source.assignment.segment;
         if source.state == SourceState::Allowed
-            && self.engine.queue.completed > id.0
+            && (self.engine.queue.completed > id.0 || self.engine.queue.discarded(id))
             && let Some(binding) = source.binding
         {
             let played = self.engine.queue.completed_samples

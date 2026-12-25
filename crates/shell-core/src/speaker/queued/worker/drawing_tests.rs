@@ -99,6 +99,10 @@ impl FakeIo {
         );
     }
 
+    fn events(&self) -> Vec<Ordered> {
+        self.0.lock().unwrap().ordered.clone()
+    }
+
     fn writes(&self) -> usize {
         self.0.lock().unwrap().writes
     }
@@ -293,6 +297,130 @@ fn narrated_pcm_waits_for_local_application_and_exact_allow() {
             }
         ]
     );
+}
+
+/// Reserves and allows `binding`'s line, as the bridge does, in the steps at `now`.
+fn narrate_allowed(
+    worker: &mut Worker,
+    input: &Input,
+    port: &Port,
+    binding: Binding,
+    now: Duration,
+) {
+    input.narrate(binding.assignment).unwrap();
+    step(worker, port, now);
+    assert!(
+        !worker.engine.queue.discarded(binding.assignment.segment),
+        "nothing decides a line before its Allow"
+    );
+    assert!(input.allow(binding));
+    step(worker, port, now);
+}
+
+const fn unheard(binding: Binding) -> Ordered {
+    Ordered::Ended {
+        binding,
+        played: false,
+    }
+}
+
+#[test]
+fn with_no_device_each_step_ends_at_once_before_any_of_its_sound_is_made() {
+    let (mut worker, input, port, requests, replies) = fake();
+    let io = FakeIo::attach(&mut worker, &port);
+    io.0.lock().unwrap().requires_narration = true;
+    input.command(Command::Expect).unwrap();
+    step(&mut worker, &port, ms(0));
+    let Request::Open(generation, _) = requests.try_recv().unwrap() else {
+        panic!("expected an open");
+    };
+    let first = io.view(1, 0, View::Eligible);
+    narrate_allowed(&mut worker, &input, &port, first, ms(1));
+    assert_eq!(
+        io.events(),
+        [Ordered::Applied(first)],
+        "a device still opening may play the line"
+    );
+    assert!(replies.send(Reply::Opened(generation, None)).is_ok());
+    step(&mut worker, &port, ms(2));
+    io.picture(
+        first,
+        RouteStamp::Unstamped,
+        PictureState::Ended(Picture::Silent),
+    );
+
+    let second = io.view(2, 1, View::Eligible);
+    narrate_allowed(&mut worker, &input, &port, second, ms(3));
+    io.picture(
+        second,
+        RouteStamp::Unstamped,
+        PictureState::Ended(Picture::Silent),
+    );
+    assert_eq!(
+        io.events(),
+        [
+            Ordered::Applied(first),
+            unheard(first),
+            Ordered::Applied(second),
+            unheard(second)
+        ]
+    );
+
+    let mut returned = Vec::new();
+    input.submit(packet(9, 0, 2_400, Some(2_400))).unwrap();
+    worker
+        .step(&port, &mut [0; 480], &mut |c| returned.push(c), ms(4))
+        .unwrap();
+    assert_eq!(worker.engine.progress.consumed, 2_400);
+    assert_eq!(worker.engine.progress.heard, 0);
+    assert_eq!(returned.len(), 1, "the late sound's credit goes back once");
+}
+
+#[test]
+fn a_device_lost_mid_line_ends_its_step_once_none_replaces_it() {
+    static OCCUPIED: AtomicBool = AtomicBool::new(false);
+    let (mut worker, input, port, requests, replies) = fake();
+    let io = FakeIo::attach(&mut worker, &port);
+    io.0.lock().unwrap().requires_narration = true;
+    let first = io.view(1, 0, View::Eligible);
+    worker.engine.expect(ms(0));
+    let generation = worker.engine.request(ms(0)).unwrap();
+    assert!(worker.engine.opened(generation, Opened::Physical, ms(0)));
+    let mut playback = physical(&mut worker, generation, &OCCUPIED);
+    narrate_allowed(&mut worker, &input, &port, first, ms(0));
+    input.submit(packet(7, 0, 2_400, None)).unwrap();
+    step(&mut worker, &port, ms(1));
+    playback.fill(&mut [0.0; 480], ms(2));
+    step(&mut worker, &port, ms(20));
+    io.view(1, 0, View::Shown);
+    step(&mut worker, &port, ms(21));
+    assert_eq!(
+        io.events(),
+        [Ordered::Applied(first)],
+        "a line that is playing keeps its step"
+    );
+
+    worker.recover(ms(30));
+    let mut now = 30;
+    let reopened = loop {
+        assert!(now < 1_500, "the worker asks for another device");
+        now += 1;
+        playback.fill(&mut [0.0; 48], ms(now));
+        step(&mut worker, &port, ms(now));
+        match requests.try_recv() {
+            Ok(Request::Retire(lost)) => assert!(replies.send(Reply::Retired(lost)).is_ok()),
+            Ok(Request::Open(generation, _)) => break generation,
+            _ => {}
+        }
+    };
+    assert_eq!(
+        io.events(),
+        [Ordered::Applied(first)],
+        "a device may still replace the lost one"
+    );
+    assert!(replies.send(Reply::Opened(reopened, None)).is_ok());
+    step(&mut worker, &port, ms(now + 1));
+    assert_eq!(io.events(), [Ordered::Applied(first), unheard(first)]);
 }
 
 #[test]
