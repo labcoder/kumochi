@@ -484,10 +484,13 @@ input checks the run again.
   text and drawing step on the same pipe. A run whose speech is already final sends none, and
   neither does one that ended another way. While a pending delete holds back one of its steps the
   run sends none either, so the shell keeps to the rule for an answer still being written.
-- **The shell's `Stop` ends only the speech.** The run stays current until `SpeechStopped`, then
-  ends `done` with everything it wrote. The shell leaves the drawing to finish; a second Esc sends
-  the same `Stop` and the drawing's cuts, and the run still ends `done`. A `Stop` that crosses
-  `ReplyWritten` on the wire has already cut the drawing in the shell, and the run still ends `done`.
+- **The shell's `StopSpeech` ends only the speech.** The first Esc or a hold over a run told
+  `ReplyWritten` sends it. The run stays current until `SpeechStopped`, then ends `done` with
+  everything it wrote, and the shell leaves the drawing to finish. A run still being written goes on
+  unspoken; for one already over it changes nothing.
+- **The shell's `Stop` or `StopScenes` ends the run as ever,** `interrupted(stop)`, and its drawing
+  with it. The box's Stop, a second Esc and a question typed over the speech send one of them, and
+  so does an Esc or a hold that crosses `ReplyWritten` on the wire.
 - **The stall timer.** A draining run that makes no progress for 5 s (no audio made, no progress
   played, no segment started) ends `interrupted(stop)`.
 - **Every other ending revokes the speech.** TTS stops, and the shell gets `SpeechRevoked`,

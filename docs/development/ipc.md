@@ -1064,8 +1064,9 @@ cannot decode the new variant, so the unchanged bootstrap still requires a match
 follows it. The brain sends it at most once, as the run starts to
 [drain](runs.md#draining-a-spoken-run), on the data pipe behind everything the run wrote. The shell
 keeps it with the live run (`Runs`), which decides at once what Esc or a hold stops: `quiet_run`
-returns the run's `Stop` without fencing it, so the drawing goes on, where a run still being written
-is fenced. The Stop button for the box's own turn always fences. The live run goes with its
+returns `StopSpeech { run }` (control tag 53) without fencing the run, so the drawing goes on, where a
+run still being written is fenced and gets `Stop`. The Stop button for the box's own turn and a
+question typed over the speech always fence. The live run goes with its
 connection, and the brain ends the run then, so a reconnect has nothing to learn again. The variant
 is appended, carries no text and stores no payload in the tap.
 
@@ -1696,8 +1697,8 @@ other request, lets nothing go, and it sends no second `EraseProfile` on a conne
 owed one: the brain answers a second request `Busy` whatever became of the first. For every
 send that goes through the outbox (control, data, microphone packets, Talk Back), the fence, the
 debt and the queue change together under its lock, so none queued after the erase gets past it,
-and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearDrawing`,
-`ClearScenes`, `DismissDrawing` and `SceneFailed` skip that lock and check the fence only before
+and an erase that couldn't be queued owes nothing. `Stop`, `StopSpeech`, `StopScenes`,
+`ClearDrawing`, `ClearScenes`, `DismissDrawing` and `SceneFailed` skip that lock and check the fence only before
 they queue. Maintenance's unasked `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
 maintenance connection: one later on the connection, or one that answers a request, changes
 nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
@@ -2360,7 +2361,7 @@ A debug brain records the control frames it sends and receives, and both handsha
 `KUMOCHI_PIPE_TAP` names a file that doesn't exist yet; an existing file is left alone and
 nothing is recorded. The tap fails closed. Each record holds the frame's op name and length, and
 its fields only when the op is on the content-free list in `crates/protocol/src/tap.rs`
-(`Quitting`, `Stop`, `Pong`, `ClearDrawing`, `ClearScenes` and `DeleteThread` from the shell; `Welcome`,
+(`Quitting`, `Stop`, `StopSpeech`, `Pong`, `ClearDrawing`, `ClearScenes` and `DeleteThread` from the shell; `Welcome`,
 `RunState`, `Ping`, `Scenes`, `ThreadDeleted`, `TurnRefused` and `Error` from the brain). Anything
 else, `Hello`, `Settings` and `ThreadOp` included, is never serialized for the tap, and a new op stays
 redacted until someone lists it. `cargo xtask pipe-dump <file>` prints one line per frame: the

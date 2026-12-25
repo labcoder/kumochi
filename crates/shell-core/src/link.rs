@@ -1964,6 +1964,7 @@ impl LinkHandle {
         if matches!(
             &message,
             ControlToBrain::Stop { .. }
+                | ControlToBrain::StopSpeech { .. }
                 | ControlToBrain::StopScenes { .. }
                 | ControlToBrain::ClearDrawing { .. }
                 | ControlToBrain::ClearScenes { .. }

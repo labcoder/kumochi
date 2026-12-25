@@ -311,6 +311,11 @@ pub enum Input {
         /// Indices of the steps whose entrance had finished.
         revealed: Vec<u32>,
     },
+    /// The shell stopped only the voice of `run`: the run and its drawing go on without it.
+    StopSpeech {
+        /// The run whose speech stopped.
+        run: RunId,
+    },
     /// The engine answering an admitted build produced something.
     Engine {
         /// The exact run, round and attempt that started this engine.
@@ -1635,11 +1640,27 @@ impl Coordinator {
                 self.late_stop(run, revealed, &mut effects)?;
             }
             Input::Stop { run, mut revealed } => {
-                let acked = self.current(run)?.acked;
-                revealed.retain(|&index| index < acked);
+                let mut current = self.take(run)?;
+                speech::revoke(
+                    &mut current,
+                    crate::voice::reply::Revoker::Shell,
+                    &mut effects,
+                );
+                revealed.retain(|&index| index < current.acked);
                 revealed.sort_unstable();
                 revealed.dedup();
-                self.stop_current(run, Some(revealed), &mut effects)?;
+                let stopped = RunEnd::Interrupted(Interruption::Stop);
+                self.end(
+                    current,
+                    stopped,
+                    Some(revealed),
+                    Notify::Shell,
+                    &mut effects,
+                );
+            }
+            Input::StopSpeech { run } => {
+                let current = self.current(run)?;
+                speech::revoke(current, crate::voice::reply::Revoker::Shell, &mut effects);
             }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,

@@ -417,10 +417,10 @@ impl Shell {
             SpeechStop::Speaker => {
                 self.stop_speech_as(press, stop, now);
             }
-            SpeechStop::Run if self.speech_pair(press).is_some() => {
+            SpeechStop::Run | SpeechStop::Voice if self.speech_pair(press).is_some() => {
                 self.stop_moving();
             }
-            SpeechStop::Run => {}
+            SpeechStop::Run | SpeechStop::Voice => {}
         }
     }
 
@@ -443,7 +443,8 @@ impl Shell {
                 Stopped::Speaker
             }
             SpeechStop::Run if self.fence_spoken(press.run, session, now) => Stopped::Run,
-            SpeechStop::Run => Stopped::Refused,
+            SpeechStop::Voice if self.quiet_spoken(press.run, session, now) => Stopped::Run,
+            SpeechStop::Run | SpeechStop::Voice => Stopped::Refused,
         }
     }
 
@@ -453,16 +454,23 @@ impl Shell {
             .filter(|pair| press.on(Some(pair.generation())))
     }
 
-    /// Fences `run` alone while it is the moving run, and tells its stop: a run already ended or
-    /// replaced stops nothing, and a fully written one loses only its voice. False when the brain's
-    /// queue refused the stop, which ended the pair.
-    fn fence_spoken(&mut self, run: RunId, session: Session, now: Instant) -> bool {
+    /// [`Self::fence_spoken`], except that a fully written run loses only its voice.
+    fn quiet_spoken(&mut self, run: RunId, session: Session, now: Instant) -> bool {
         if self.moving(now) != Some(run) {
             return true;
         }
         let quieted = self.chat.runs_mut().quiet_run(run);
-        if let Some(message) = quieted {
-            return self.tell_stop(session, message);
+        match quieted {
+            Some(message) => self.tell_stop(session, message),
+            None => self.fence_spoken(run, session, now),
+        }
+    }
+
+    /// Fences `run` alone while it is the moving run, and tells its stop: a run already ended or
+    /// replaced stops nothing. False when the brain's queue refused the stop, which ended the pair.
+    fn fence_spoken(&mut self, run: RunId, session: Session, now: Instant) -> bool {
+        if self.moving(now) != Some(run) {
+            return true;
         }
         let Some(message) = self.chat.runs_mut().fence_run(run) else {
             return true;

@@ -478,11 +478,20 @@ fn a_hold_over_a_written_answer_leaves_its_run_going() {
         });
         speaking.hold();
         let told: Vec<_> = std::iter::from_fn(|| speaking.controls.try_recv().ok())
-            .filter(|sent| matches!(sent, ControlToBrain::Stop { .. }))
+            .filter(|sent| {
+                matches!(
+                    sent,
+                    ControlToBrain::Stop { .. } | ControlToBrain::StopSpeech { .. }
+                )
+            })
             .collect();
-        let stop = ControlToBrain::Stop {
-            run: R7,
-            revealed: Vec::new(),
+        let stop = if written {
+            ControlToBrain::StopSpeech { run: R7 }
+        } else {
+            ControlToBrain::Stop {
+                run: R7,
+                revealed: Vec::new(),
+            }
         };
         assert_eq!(told, [stop], "written={written}");
         assert_eq!(speaking.stops(), [(R7, false)], "written={written}");

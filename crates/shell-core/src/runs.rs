@@ -180,7 +180,7 @@ impl From<SendDenied> for Refused {
 pub struct Stopped {
     /// The moving run's `Stop`, once it is fenced.
     pub run: Option<ControlToBrain>,
-    /// The `Stop` of a fully written run's voice: the run isn't fenced and its drawing goes on.
+    /// A fully written run's `StopSpeech`: the run isn't fenced and its drawing goes on.
     pub voice: Option<ControlToBrain>,
     /// `CancelPictured` when a stopped turn asked for the screen before its run was named.
     pub pictured: Option<ControlToBrain>,
@@ -1288,8 +1288,8 @@ impl Runs {
         })
     }
 
-    /// Stops only the voice of `run`, whose answer is fully written, and returns its `Stop`. The
-    /// run isn't fenced, so its drawing goes on at its own pace. None for any other run.
+    /// Stops only the voice of `run`, whose answer is fully written, and returns its `StopSpeech`.
+    /// The run isn't fenced, so its drawing goes on at its own pace. None for any other run.
     pub fn quiet_run(&mut self, run: RunId) -> Option<ControlToBrain> {
         if self.stoppable() != Some(run) {
             return None;
@@ -1300,10 +1300,7 @@ impl Runs {
             .filter(|live| live.answer != Answer::Writing)?;
         live.answer = Answer::Quieted;
         self.speech_stopped(run);
-        Some(ControlToBrain::Stop {
-            run,
-            revealed: self.drawing.revealed(run),
-        })
+        Some(ControlToBrain::StopSpeech { run })
     }
 
     /// The first Esc: cancels every turn sent and not yet answered and stops the moving run. One

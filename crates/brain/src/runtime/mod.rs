@@ -686,6 +686,7 @@ impl Brain {
         if matches!(
             input,
             Input::Stop { .. }
+                | Input::StopSpeech { .. }
                 | Input::Clear { .. }
                 | Input::ClearScenes { .. }
                 | Input::Delete { .. }

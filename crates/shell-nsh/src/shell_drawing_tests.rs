@@ -1272,11 +1272,7 @@ fn esc_over_a_written_answer_stops_its_voice_and_the_next_stops_its_drawing() {
         output.speech_for_tests(|speech| std::mem::take(&mut speech.stops))
     };
     key_escape(&mut shell, OUTSIDE);
-    let stop = ControlToBrain::Stop {
-        run: RUN,
-        revealed: Vec::new(),
-    };
-    assert_eq!(controls(&heard), [stop]);
+    assert_eq!(controls(&heard), [ControlToBrain::StopSpeech { run: RUN }]);
     assert_eq!(stops(&shell), [(RUN, false)]);
     assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
     prepare(&mut shell, &jobs);

@@ -90,6 +90,7 @@ impl NarratedRun {
     pub fn hear(&mut self, message: ControlToBrain) -> Vec<DataToShell> {
         self.handle(match message {
             ControlToBrain::Stop { run, revealed } => Input::Stop { run, revealed },
+            ControlToBrain::StopSpeech { run } => Input::StopSpeech { run },
             ControlToBrain::StopScenes { run, cuts } => Input::StopScenes { run, cuts },
             ControlToBrain::SpeechDecision(key, decision) => Input::SpeechDecision(key, decision),
             ControlToBrain::SpeechRetired(receipt) => Input::SpeechRetired(receipt),

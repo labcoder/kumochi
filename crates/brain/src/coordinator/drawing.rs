@@ -200,7 +200,15 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
         if self.current_run() == Some(run) {
-            self.stop_current(run, None, effects)?;
+            let mut current = self.take(run)?;
+            speech::revoke(&mut current, crate::voice::reply::Revoker::Shell, effects);
+            self.end(
+                current,
+                crate::store::RunEnd::Interrupted(crate::store::Interruption::Stop),
+                None,
+                super::Notify::Shell,
+                effects,
+            );
         }
         self.drawing_input(Input::StopScenes { run, cuts }, effects)
     }

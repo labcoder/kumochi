@@ -557,7 +557,7 @@ impl Answer {
 }
 
 /// Mutations: the brain never says the answer is written; the shell fences a written run as any
-/// other; the brain ends a written run as stopped.
+/// other; a hold or an Esc sends the run's own `Stop`.
 #[test]
 fn a_stop_over_a_written_answer_ends_its_voice_and_leaves_its_drawing() {
     for (hold, between, written) in [false, true].into_iter().flat_map(|hold| {
@@ -621,7 +621,6 @@ fn a_second_esc_after_the_voice_stopped_ends_the_drawing() {
         1,
         "the waiting steps never show"
     );
-    let cursor = None;
-    answer.tell(ControlToBrain::SpeechStopped { run: a.run, cursor });
-    assert_eq!(answer.brain.end(), Some(RunEnd::Done));
+    let end = RunEnd::Interrupted(Interruption::StoppedUnsent);
+    assert_eq!(answer.brain.end(), Some(end), "stopped, as before");
 }

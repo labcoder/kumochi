@@ -392,7 +392,9 @@ impl Sent {
         open: impl FnOnce() -> bool,
     ) -> Self {
         let run = match &message {
-            ControlToBrain::Stop { run, .. } | ControlToBrain::StopScenes { run, .. } => Some(*run),
+            ControlToBrain::Stop { run, .. }
+            | ControlToBrain::StopSpeech { run }
+            | ControlToBrain::StopScenes { run, .. } => Some(*run),
             _ => None,
         };
         if send(message) {

@@ -127,9 +127,22 @@ pub enum SpeechRoute {
 pub enum SpeechStop {
     /// Only the speaker stops; no brain run is stopped.
     Speaker,
-    /// The brain is told, then its speaker stops. The run is fenced first unless its answer is
-    /// fully written ([`Runs::quiet_run`]).
+    /// The run is fenced and the brain told, then its speaker stops.
     Run,
+    /// As [`Self::Run`], except that a fully written run loses only its voice
+    /// ([`Runs::quiet_run`]).
+    Voice,
+}
+
+impl SpeechStop {
+    /// This stop as Esc or a hold asks it: a typed question ends the old answer's drawing too.
+    #[must_use]
+    pub fn sparing_the_drawing(self) -> Self {
+        match self {
+            Self::Run => Self::Voice,
+            other => other,
+        }
+    }
 }
 
 /// What the shell knows is moving or on screen.
@@ -254,7 +267,7 @@ pub fn run_stop(presenter: &Presenter, message: ControlToBrain, now: Instant) ->
 pub enum MovingStop {
     /// The moving run is fenced; resolve its stop against the drawings at delivery.
     Run(ControlToBrain),
-    /// The moving run is fully written: tell its stop, and leave its drawing.
+    /// The moving run is fully written: tell its `StopSpeech`, and leave its drawing.
     Voice(ControlToBrain),
     /// Only a drawing moves: place the drawings, then [`stop_drawing`].
     Drawing,

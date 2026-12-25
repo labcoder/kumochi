@@ -399,8 +399,7 @@ pub enum ControlToBrain {
     Quitting,
     /// The first Esc, after the shell has already stopped locally. `revealed` lists the steps
     /// whose entrance had finished, so the thread records what stayed; the brain keeps only
-    /// indices of steps the run produced, and the control cap bounds the list. For a run whose
-    /// answer is fully written it ends only the speech, and the run still ends `Done`.
+    /// indices of steps the run produced, and the control cap bounds the list.
     Stop {
         /// The run the shell stopped.
         run: RunId,
@@ -786,6 +785,14 @@ pub enum ControlToBrain {
         gesture: GestureId,
         /// The app's own name.
         app: AppName,
+    },
+    /// The first Esc or a hold over a run told [`DataToShell::ReplyWritten`]: only its speech ends,
+    /// and its drawing goes on. The run ends `Done` once the shell's [`Self::SpeechStopped`] says
+    /// its output is quiet. A run still being written goes on unspoken, and one already over
+    /// changes nothing. Appended.
+    StopSpeech {
+        /// The run.
+        run: RunId,
     },
 }
 
