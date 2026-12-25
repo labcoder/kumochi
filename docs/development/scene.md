@@ -939,7 +939,8 @@ The D1 subset accepts `flowchart` and `graph`, TB/TD/BT/LR/RL directions, box,
 round, pill, diamond, circle and cylinder nodes, chains and spaced `&` fan-out,
 normal/open/dotted/thick labelled links with no, end or both arrowheads, nested
 subgraphs and whole-line `%%` comments. An unquoted label may hold brackets when they
-pair up, as in `a[Sun (hot)]`, and `<br>` in any label is a line break. Subgraphs may set their own direction;
+pair up, as in `a[Sun (hot)]`, and `<br>` in any label is a line break. A longer arrow such as
+`---->` is the ordinary one of its kind. Subgraphs may set their own direction;
 otherwise it inherits from the nearest diagram. Source order determines node
 first-mention order and edge fan-out order.
 
@@ -969,14 +970,19 @@ during fan-out. Other diagrams' ids, non-node ids and retired ids remain
 unavailable. Only new objects consume slots. The log retains
 the original source, so recovery resolves the same references in step order.
 
-Symbolic directions and BR, minimum-length links, edge ids,
-other heads, `@{…}` metadata, accessibility text, other HTML, entity codes,
+Symbolic directions and BR, edge ids,
+other heads, `@{…}` metadata, accessibility text, other HTML, other entity codes,
 Mermaid Markdown strings and non-WireId identifiers return `Unsupported` rather
 than disappearing. Unknown header words, including misspellings, and refused
 statement-leading id bytes also return `Unsupported`; D1 does not distinguish
 an unknown diagram kind from a typo. Malformed or truncated D1 syntax returns `Malformed`, including
 an `import` after an otherwise valid graph. Text and source limits remain enforced;
 labels such as `click style direction end` and `1<2` are ordinary text.
+
+Label text decodes `amp`, `lt`, `gt`, `quot`, `apos`, `nbsp` and decimal or hex character
+numbers, written `&amp;` and `&#38;` or Mermaid's `#amp;` and `#38;`. It decodes once, after
+the tag check, so the result is never markup. A code for a control character or a line
+break is refused.
 
 An arrow may name a subgraph, before or after it opens, and meets that group's titled
 frame. Only an arrow compiled from Mermaid can: a plain `edge` record still joins two

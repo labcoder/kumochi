@@ -894,9 +894,18 @@ fn everyday_forms_draw_the_same_picture_as_the_plain_chart() {
         "flowchart TB\nA[/One\\] --> B[\\\"Two\"/]".to_owned(),
         "flowchart TB\nA(((One))) --> B(-Two-)".to_owned(),
         "flowchart TB\nA>One] --> B[Two]".to_owned(),
+        "flowchart TB\nA[&#79;ne] ----> B[\"Tw#111;\"]".to_owned(),
     ] {
         assert!(drawn(&source) == expected, "{source:?}");
     }
+}
+
+#[test]
+fn an_entity_in_a_bare_group_title_does_not_end_it() {
+    let items = drawn("flowchart TB\nsubgraph Q &amp; A; B\nend\n");
+    labelled(&items, "Q & A");
+    labelled(&items, "B");
+    assert_eq!(items, drawn("flowchart TB\nsubgraph \"Q & A\"\nB\nend\n"));
 }
 
 #[test]

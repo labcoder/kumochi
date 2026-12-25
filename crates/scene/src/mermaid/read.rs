@@ -293,14 +293,22 @@ impl<'a> Reader<'a> {
         }
         let body = &self.src[start..self.pos];
         let end = self.arrow_end()?;
-        let (stroke, whole) = match (body, end) {
-            ("--", Head::End) | ("---", Head::None) => (Stroke::Normal, true),
-            ("-.-" | ".-", _) => (Stroke::Dotted, true),
-            ("==", Head::End) | ("===", Head::None) => (Stroke::Thick, true),
-            ("--", Head::None) => (Stroke::Normal, false),
-            ("-.", Head::None) => (Stroke::Dotted, false),
-            ("==", Head::None) => (Stroke::Thick, false),
-            _ => return Err(longer(body)),
+        // A longer arrow only asks for more room, which the layout decides here.
+        let all = |mark| body.len() >= 2 && body.bytes().all(|b| b == mark);
+        let dots = body
+            .strip_suffix('-')
+            .map(|dots| dots.strip_prefix('-').unwrap_or(dots));
+        let whole = end == Head::End || body.len() > 2;
+        let (stroke, whole) = if all(b'-') {
+            (Stroke::Normal, whole)
+        } else if all(b'=') {
+            (Stroke::Thick, whole)
+        } else if dots.is_some_and(|dots| !dots.is_empty() && dots.bytes().all(|b| b == b'.')) {
+            (Stroke::Dotted, true)
+        } else if body == "-." && end == Head::None {
+            (Stroke::Dotted, false)
+        } else {
+            return Err(ErrorCode::Malformed);
         };
         if !whole {
             return self.text_link(stroke, opening);
@@ -332,7 +340,7 @@ impl<'a> Reader<'a> {
     }
 
     /// `A -- text --> B` and its dotted and thick forms: the text runs to the first closing
-    /// mark for its stroke, which must then be a whole one-length arrow.
+    /// mark for its stroke, which must then be a whole arrow.
     fn text_link(&mut self, stroke: Stroke, opening: Head) -> Result<Link, ErrorCode> {
         self.spaces();
         let content = if self.peek() == Some(b'"') {
@@ -387,17 +395,13 @@ impl<'a> Reader<'a> {
             self.pos += 1;
         }
         let end = self.arrow_end()?;
-        let expected = match (stroke, end) {
+        let shortest = match (stroke, end) {
             (Stroke::Dotted, _) => 1,
             (_, Head::End) => 2,
             _ => 3,
         };
-        if run != expected {
-            return Err(if run > expected {
-                ErrorCode::Unsupported
-            } else {
-                ErrorCode::Malformed
-            });
+        if run < shortest {
+            return Err(ErrorCode::Malformed);
         }
         Ok(Link {
             label: Some(text(content.trim())?).filter(|label| !label.as_str().is_empty()),
@@ -420,21 +424,6 @@ fn heads(opening: Head, end: Head) -> Result<Head, ErrorCode> {
     }
 }
 
-/// Pele's longer arrows only stretch its layout, which D1 has no use for; other runs of link
-/// characters are malformed.
-fn longer(body: &str) -> ErrorCode {
-    let dots = body
-        .strip_suffix('-')
-        .map(|dots| dots.strip_prefix('-').unwrap_or(dots));
-    if (body.len() >= 2 && (body.bytes().all(|b| b == b'-') || body.bytes().all(|b| b == b'=')))
-        || dots.is_some_and(|dots| !dots.is_empty() && dots.bytes().all(|b| b == b'.'))
-    {
-        ErrorCode::Unsupported
-    } else {
-        ErrorCode::Malformed
-    }
-}
-
 /// An id the source names, kept verbatim when it is in `WireId`'s alphabet.
 pub(super) fn source_id(id: &str) -> Result<&str, ErrorCode> {
     if id.is_empty() {
@@ -449,8 +438,8 @@ pub(super) fn source_id(id: &str) -> Result<&str, ErrorCode> {
     Ok(id)
 }
 
-/// Display text, with each `<br>` a line break; other markup and entity codes are refused rather
-/// than drawn literally.
+/// Display text, with each `<br>` a line break and each entity code its character. Other markup is
+/// refused rather than drawn literally, before a decoded `<` could look like any.
 pub(super) fn text(content: &str) -> Result<Text, ErrorCode> {
     let mut lines = String::with_capacity(content.len());
     let mut rest = content;
@@ -460,11 +449,10 @@ pub(super) fn text(content: &str) -> Result<Text, ErrorCode> {
         rest = after;
     }
     lines.push_str(rest.trim());
-    let lines = lines.trim();
-    if markup(lines) || entity(lines) {
+    if markup(&lines) {
         return Err(ErrorCode::Unsupported);
     }
-    Text::try_from(lines.to_owned())
+    Text::try_from(decode(&lines)?.trim().to_owned())
 }
 
 /// What stands before and after the first `<br>`, `<br/>` or `<br />`, in any case.
@@ -505,23 +493,53 @@ fn markup(content: &str) -> bool {
     })
 }
 
-/// An entity code such as `&amp;`, `&#35;` or Mermaid's own `#quot;`, which Pele decodes when
-/// it draws; drawing the code itself would show different text.
-fn entity(content: &str) -> bool {
-    let bytes = content.as_bytes();
-    bytes.iter().enumerate().any(|(start, &b)| {
-        let mut code = start + 1;
-        match b {
-            b'&' if bytes.get(code) == Some(&b'#') => code += 1,
-            b'&' | b'#' => {}
-            _ => return false,
+/// `content` with each entity code as its character, read once so the result is only ever text.
+fn decode(content: &str) -> Result<String, ErrorCode> {
+    let mut text = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(next) = rest.chars().next() {
+        if let Some((code, after)) = split_entity(rest) {
+            text.push(character(code).ok_or(ErrorCode::Unsupported)?);
+            rest = after;
+        } else {
+            text.push(next);
+            rest = &rest[next.len_utf8()..];
         }
-        let first = code;
-        while bytes.get(code).is_some_and(u8::is_ascii_alphanumeric) {
-            code += 1;
+    }
+    Ok(text)
+}
+
+/// An entity code at the start of `rest`, such as `&amp;`, `&#35;` or Mermaid's own `#quot;`,
+/// and what follows it.
+pub(super) fn split_entity(rest: &str) -> Option<(&str, &str)> {
+    let code = rest
+        .strip_prefix("&#")
+        .or_else(|| rest.strip_prefix(['&', '#']))?;
+    let after = code.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    (after.len() < code.len() && after.starts_with(';'))
+        .then(|| rest.split_at(rest.len() - after.len() + 1))
+}
+
+/// The character an entity code names; `None` for one that is unknown or breaks or controls text.
+fn character(code: &str) -> Option<char> {
+    let named = match code.trim_start_matches(['&', '#']) {
+        "amp;" => '&',
+        "lt;" => '<',
+        "gt;" => '>',
+        "quot;" => '"',
+        "apos;" => '\'',
+        "nbsp;" => '\u{a0}',
+        number => {
+            let number = number.strip_suffix(';').filter(|_| code.contains('#'))?;
+            let value = match number.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16),
+                None => number.parse(),
+            };
+            return char::from_u32(value.ok()?)
+                .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'));
         }
-        code > first && bytes.get(code) == Some(&b';')
-    })
+    };
+    (!code.starts_with("&#")).then_some(named)
 }
 
 #[cfg(test)]
@@ -596,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn text_keeps_its_length_limit_and_refuses_markup_and_entities() {
+    fn text_keeps_its_length_limit_decodes_entities_once_and_refuses_markup() {
         let longest = "x".repeat(400);
         assert_eq!(
             text(&longest).as_ref().map(Text::as_str),
@@ -615,12 +633,36 @@ mod tests {
                 "text {plain:?}"
             );
         }
+        for (coded, plain) in [
+            ("a &amp; b #amp; c", "a & b & c"),
+            ("&lt;b&gt;x#lt;/b#gt;", "<b>x</b>"),
+            ("a&lt;br&gt;b", "a<br>b"),
+            ("&quot;a&#39;s&apos; #quot;", "\"a's' \""),
+            ("&#233;&#xE9;#233;#x1F600;", "ééé😀"),
+            ("a&nbsp;b", "a\u{a0}b"),
+            ("&amp;lt; #amp;gt;", "&lt; &gt;"),
+            ("&nbsp;", ""),
+        ] {
+            assert_eq!(
+                text(coded).as_ref().map(Text::as_str),
+                Ok(plain),
+                "{coded:?}"
+            );
+        }
         for refused in [
             "<b>x</b>",
             "a<br/>b<i>c</i>",
-            "a &amp; b",
-            "&#35;",
-            "#quot;",
+            "a &copy; b",
+            "&38;",
+            "&#amp;",
+            "&#x;",
+            "&#0;",
+            "#10;",
+            "&#x7f;",
+            "&#x2028;",
+            "&#xD800;",
+            "&#x110000;",
+            "&#99999999999;",
         ] {
             assert_eq!(
                 text(refused).err(),
@@ -668,6 +710,13 @@ mod tests {
             ("-- go --> B", Stroke::Normal, Head::End, Some("go")),
             ("-.-> B", Stroke::Dotted, Head::End, None),
             ("<==> B", Stroke::Thick, Head::Both, None),
+            ("----> B", Stroke::Normal, Head::End, None),
+            ("---- B", Stroke::Normal, Head::None, None),
+            ("<-..->|go| B", Stroke::Dotted, Head::Both, Some("go")),
+            ("====> B", Stroke::Thick, Head::End, None),
+            ("-- go ----> B", Stroke::Normal, Head::End, Some("go")),
+            ("-. go ...- B", Stroke::Dotted, Head::None, Some("go")),
+            ("== go ==== B", Stroke::Thick, Head::None, Some("go")),
         ] {
             let mut reader = at(src);
             let link = reader.link().expect("a D1 link");
@@ -681,7 +730,10 @@ mod tests {
             assert_eq!(reader.node_id(), Ok("B"), "destination in {src:?}");
         }
         for (src, code) in [
-            ("----> B", ErrorCode::Unsupported),
+            ("--.-> B", ErrorCode::Malformed),
+            ("-..> B", ErrorCode::Malformed),
+            ("-- go -- B", ErrorCode::Malformed),
+            ("----x B", ErrorCode::Unsupported),
             ("--x B", ErrorCode::Unsupported),
             ("~~~ B", ErrorCode::Unsupported),
             ("<--- B", ErrorCode::Malformed),
