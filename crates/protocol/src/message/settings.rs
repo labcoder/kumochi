@@ -388,6 +388,20 @@ pub enum KumoRate {
     Uncapped,
 }
 
+/// How wide the dock's peek and panel are in `NativeShell`, before the text size and the display's
+/// limits. The shell keeps the widths themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockWidth {
+    /// The narrowest choice.
+    Small,
+    /// The usual width.
+    #[default]
+    Medium,
+    /// The widest choice.
+    Large,
+}
+
 /// The saved `NativeShell` appearance choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceSettings {
@@ -397,6 +411,8 @@ pub struct AppearanceSettings {
     pub backdrop: Backdrop,
     /// The pacing policy for animated Kumo.
     pub kumo_rate: KumoRate,
+    /// How wide the peek and the docked panel are.
+    pub dock_width: DockWidth,
 }
 
 /// A settings change, shell to brain. Each one is answered by exactly one
@@ -464,6 +480,8 @@ pub enum SettingsOp {
     ListLocalModels(LoopbackAddress),
     /// Choose the language spoken replies use, from the next reply. Appended.
     SetSpokenLanguage(SpokenLanguage),
+    /// Choose how wide the peek and the docked panel are. Appended.
+    SetDockWidth(DockWidth),
 }
 
 impl SettingsOp {
@@ -499,7 +517,8 @@ impl SettingsOp {
             | Self::SetHelpInstructions(_)
             | Self::CheckLocalServer
             | Self::ListLocalModels(_)
-            | Self::SetSpokenLanguage(_) => false,
+            | Self::SetSpokenLanguage(_)
+            | Self::SetDockWidth(_) => false,
         }
     }
 }
@@ -763,7 +782,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 2, 0, 0, 1, 0, 0][..],
+                &[0, 0, 2, 0, 1, 0, 1, 0, 0][..],
             ),
             (
                 SettingsView {
@@ -775,6 +794,7 @@ mod tests {
                         look: super::Look::Dusk,
                         backdrop: super::Backdrop::Solid,
                         kumo_rate: super::KumoRate::Uncapped,
+                        dock_width: super::DockWidth::Large,
                     },
                     microphone: Some(super::MicrophoneId::new("{a}").unwrap()),
                     warn_on_working_quit: false,
@@ -784,8 +804,8 @@ mod tests {
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
                 &[
-                    1, 2, 1, 24, 1, 1, 1, 1, 3, b'{', b'a', b'}', 0, 1, 9, b'H', b'o', b'l', b'a',
-                    10, b'y', b' ', b't', b'u', 3,
+                    1, 2, 1, 24, 1, 1, 1, 2, 1, 3, b'{', b'a', b'}', 0, 1, 9, b'H', b'o', b'l',
+                    b'a', 10, b'y', b' ', b't', b'u', 3,
                 ],
             ),
             (
@@ -799,11 +819,12 @@ mod tests {
                         look: super::Look::Day,
                         backdrop: super::Backdrop::Blurred,
                         kumo_rate: super::KumoRate::Balanced,
+                        dock_width: super::DockWidth::Small,
                     },
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2, 2, 0, 0, 0, 1, 0, 0],
+                &[2, 2, 0, 0, 0, 0, 1, 0, 0],
             ),
             (
                 SettingsView {
@@ -811,7 +832,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 2, 0, 0, 1, 0, 0],
+                &[3, 0, 2, 0, 1, 0, 1, 0, 0],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -889,6 +910,9 @@ mod tests {
             (SettingsOp::SetKumoRate(super::KumoRate::Uncapped), [20, 1]),
             (SettingsOp::SetWarnOnWorkingQuit(false), [22, 0]),
             (SettingsOp::SetWarnOnWorkingQuit(true), [22, 1]),
+            (SettingsOp::SetDockWidth(super::DockWidth::Small), [28, 0]),
+            (SettingsOp::SetDockWidth(super::DockWidth::Medium), [28, 1]),
+            (SettingsOp::SetDockWidth(super::DockWidth::Large), [28, 2]),
         ] {
             assert_eq!(postcard::to_allocvec(&op).unwrap(), expected);
             assert_eq!(postcard::from_bytes::<SettingsOp>(&expected).unwrap(), op);

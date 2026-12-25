@@ -5,8 +5,7 @@ use nsh_base::theme;
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, Element, ElementRef, FontWeight,
     Interactive, IntoElement, Memo, ParentElement, SharedString, Signal, Styled,
-    TextSelectionEvent, TextUpdate, append_text, computed, dynamic, px, relative, signal, stored,
-    view, when,
+    TextSelectionEvent, TextUpdate, append_text, computed, dynamic, px, signal, stored, view, when,
 };
 
 use super::answer::Step;
@@ -428,11 +427,14 @@ impl Tail {
         ))
         .select_text()
         .text_color(|| theme().foreground)
-        .w(relative(answer::READING_WIDTH))
         .child(caret());
+        let words = if self.kind == Kind::Code {
+            words.w_full()
+        } else {
+            answer::reading_width(words)
+        };
         match self.kind {
             Kind::Code => words
-                .w_full()
                 .font_family(|| {
                     theme()
                         .font_mono

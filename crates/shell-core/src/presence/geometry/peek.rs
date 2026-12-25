@@ -1,6 +1,6 @@
 //! Settled placement and pointer ownership for the bare dock peek.
 
-use kumochi_protocol::message::{DockEdge, Permille};
+use kumochi_protocol::message::{DockEdge, DockWidth, Permille};
 
 use super::{Position, along_center, rounded};
 use crate::escape::Escape;
@@ -193,6 +193,22 @@ impl Widths {
         peek: 340,
         panel: 520,
     };
+}
+
+impl From<DockWidth> for Widths {
+    fn from(choice: DockWidth) -> Self {
+        match choice {
+            DockWidth::Small => Self::USUAL,
+            DockWidth::Medium => Self {
+                peek: 480,
+                panel: 720,
+            },
+            DockWidth::Large => Self {
+                peek: 600,
+                panel: 900,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -619,8 +635,8 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Click, DisplayTop, DockArea, DockEdge, Escape, Hit, Permille, Position, Press,
-        RoundedRect, RowSpans, Shapes, TextSize, Visibility, Widths, body_bounds, body_span,
+        Action, Click, DisplayTop, DockArea, DockEdge, DockWidth, Escape, Hit, Permille, Position,
+        Press, RoundedRect, RowSpans, Shapes, TextSize, Visibility, Widths, body_bounds, body_span,
     };
     use crate::presence::kumo::Body;
     use kumochi_protocol::message::DockPosition;
@@ -996,6 +1012,36 @@ mod tests {
                 [card, [520, 264]],
                 "{percent}%"
             );
+        }
+    }
+
+    /// Each choice's card and panel, in points: at 100% text, at 200%, and on a display too small to
+    /// tell the wider two apart. Mutations: let the panel's floor follow the choice; let Large pass
+    /// half the work area; leave the card at one width.
+    #[test]
+    fn each_width_choice_sizes_the_peek_and_panel_inside_its_limits() {
+        let widths = |choice: DockWidth, screen: [i32; 2], percent: u8| {
+            let area = DockArea {
+                text: TextSize::new(f32::from(percent) / 100.0),
+                widths: Widths::from(choice),
+                ..[0, 0, screen[0], screen[1]].into()
+            };
+            let [top, side] = [Position::TopCenter, Position::MiddleRight]
+                .map(|at| at.peek_shapes(area, 1.0).expect("fits"));
+            let at = |shapes: Shapes| [shapes.card().rect[2], shapes.panel().rect[2]];
+            assert_eq!(at(top), at(side), "{choice:?} on {screen:?}");
+            at(top)
+        };
+        for (screen, percent, [small, medium, large]) in [
+            ([2560, 1392], 100, [[340, 520], [480, 720], [600, 900]]),
+            ([2560, 1392], 200, [[680, 1040], [960, 1280], [1200, 1280]]),
+            ([1728, 1041], 100, [[340, 520], [480, 720], [600, 864]]),
+            ([1366, 720], 100, [[340, 520], [480, 683], [600, 683]]),
+            ([800, 600], 100, [[340, 520], [480, 520], [600, 520]]),
+        ] {
+            assert_eq!(widths(DockWidth::Small, screen, percent), small);
+            assert_eq!(widths(DockWidth::Medium, screen, percent), medium);
+            assert_eq!(widths(DockWidth::Large, screen, percent), large);
         }
     }
 

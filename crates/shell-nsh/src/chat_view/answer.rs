@@ -22,13 +22,14 @@ use nsh_core::element::{
     Accessible, AdaptiveColor, ClipboardWrite, FluentBuilder, InContext, IntoElement, Memo,
     Painter, ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic, each,
     font_scale, open_url, provide_context, px, relative, set_clipboard_text, set_timeout, signal,
-    spawn, text, untracked, view,
+    spawn, text, untracked, use_context, view,
 };
 use nsh_core::geometry::{Length, bounds, point, size};
 
 use super::row::caption;
 use crate::platform::shell::chat::Input;
 use crate::platform::shell::chat::{PreviewShown, previewable};
+use crate::platform::surface_view::HostKind;
 use crate::ui::theme::{Size, Tone, length};
 
 #[path = "answer/diagram.rs"]
@@ -48,6 +49,8 @@ const NOTE_FOR: Duration = Duration::from_secs(3);
 pub(super) const COPY_AT_REST: f32 = 0.75;
 /// The share of the chat's width prose may take; code blocks and tables may take all of it.
 pub(super) const READING_WIDTH: f32 = 0.85;
+/// The most points prose takes across in the docked panel at 100% text, about 80 characters.
+const DOCKED_MOST: f32 = 640.0;
 /// The parts that hold lines of prose, each held to the reading width of the block it is in. Lists
 /// and quotes are not, so a paragraph inside one is narrowed once, not once per level.
 const PROSE: [TextViewPart; 2] = [TextViewPart::Paragraph, TextViewPart::Heading];
@@ -446,9 +449,20 @@ enum Source {
     Prefix(SharedString, f32, Option<Step>, bool),
 }
 
+/// `prose` at an answer's reading width: a share of the block it is in, and in the docked panel no more
+/// than [`DOCKED_MOST`], grown with the text.
+pub(super) fn reading_width<S: Styled>(prose: S) -> S {
+    let prose = prose.w(relative(READING_WIDTH));
+    if matches!(use_context(), Some(HostKind::Panel)) {
+        prose.max_w(|| px(DOCKED_MOST * font_scale()))
+    } else {
+        prose
+    }
+}
+
 fn styles() {
     let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
-        parts.part(part, |style| style.max_w(relative(READING_WIDTH)))
+        parts.part(part, reading_width)
     });
     provide_context(
         parts
