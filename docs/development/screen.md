@@ -534,7 +534,8 @@ that holds its pointer. A release whose list isn't ready waits for it, up to 250
 can't be read or doesn't come leaves the release without a name, not without its picture. Any change
 of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
 with the list. A typed press reads the monitors on the pump, before and after its pointer, and is
-refused when the two reads differ.
+refused when the two reads differ. The pump shares its thread with the peek's layout; one read of a
+few milliseconds at a press is accepted there, rather than a second path for it.
 
 One change isn't seen: a monitor that is swapped for another and put back within one hold, before the
 shell hears of it. The picture is then of the original monitor.
