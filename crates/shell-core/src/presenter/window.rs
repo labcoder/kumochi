@@ -148,6 +148,7 @@ impl Presenter {
             .view
             .prepare_activation(&head.step, scene_time, segment_ms)
             .map_err(|_| ConsumeError::Stale)?;
+        activation.place_after(&scene.view, scene.tip());
         let begin = scene.state.view().header();
         if let Some((stage, band)) =
             self.stage_for(id, begin, activation.view(), &self.selected_cards)

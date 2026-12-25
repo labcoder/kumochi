@@ -1214,6 +1214,34 @@ fn a_failed_write_changes_neither_the_file_nor_the_settings() {
 }
 
 #[test]
+fn a_dock_width_this_build_doesnt_know_reads_as_medium_and_stays_in_the_file() {
+    use kumochi_protocol::message::{DockWidth, Look};
+
+    let scratch = Scratch::new("settings-dock-width");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    let width = || {
+        let config = Config::load(Some(dir.clone()), ThreadId(1));
+        config.view().appearance.dock_width
+    };
+    for (saved, read) in [
+        ("\"small\"", DockWidth::Small),
+        ("\"huge\"", DockWidth::Medium),
+        ("580", DockWidth::Medium),
+    ] {
+        std::fs::write(&path, format!("[appearance]\ndock_width = {saved}\n")).expect("seeded");
+        assert_eq!(width(), read, "{saved}");
+    }
+    let mut config = Config::load(Some(dir.clone()), ThreadId(1));
+    apply(&mut config, SettingsOp::SetLook(Look::Day));
+    let table = std::fs::read_to_string(&path)
+        .expect("readable")
+        .parse::<toml::Table>()
+        .expect("toml");
+    assert_eq!(table["appearance"]["dock_width"].as_integer(), Some(580));
+}
+
+#[test]
 fn an_unconfirmed_replacement_does_not_publish_its_appearance() {
     use kumochi_protocol::message::{AppearanceSettings, Backdrop, Look};
 
@@ -1230,6 +1258,7 @@ fn an_unconfirmed_replacement_does_not_publish_its_appearance() {
             look: Look::Day,
             backdrop: Backdrop::Glass,
             kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
+            dock_width: kumochi_protocol::message::DockWidth::Medium,
         }
     );
     assert!(matches!(

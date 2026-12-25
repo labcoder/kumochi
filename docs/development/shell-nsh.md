@@ -1530,7 +1530,7 @@ nothing.
 The dock keeps its overlay attributes: no frame, never focusable or activated, `AboveDock`
 (topmost), click-through, transparent, without a shadow or a taskbar entry, and neither resizable,
 movable, minimizable nor maximizable. `closable` keeps its default: the quit's close route doesn't
-read it. The settled 64 × 6 pill and the card, 340 × 92 at the default text size, share one overlay. Both are drawn from the same physical
+read it. The settled 64 × 6 pill and the card, 480 × 92 at Medium and the default text size, share one overlay. Both are drawn from the same physical
 `Position::peek_shapes` that classifies input. The dock envelope
 contains the corridor and card, with 32 logical pixels of room, and 78 above the card for Kumo
 and its light, clipped to the work area. Only the window grows for Kumo: the card, the band and
@@ -2456,7 +2456,9 @@ what the clipboard did instead of the pin's unconditional tick; the shell grants
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A settled answer spans the list. Its paragraphs and headings keep the reading width, 85% of the
 block they are in, so prose inside a list or a quote is narrowed once rather than once per
-level. Code blocks and tables may use the whole width and only then scroll sideways.
+level. In the docked panel they also stop at 640 points at 100% text, about 80 characters, and that
+grows with the text (`answer::reading_width`): Medium's panel doesn't reach it and Large's does. A
+window has no such stop. Code blocks and tables may use the whole width and only then scroll sideways.
 Code in a line sits on the lavender `code` chip with four points of room on each side.
 In both the formatted prefix and the finished answer, that room stays with the chip.
 `nsh-core` finds the Unicode line breaks without the padding, keeping real inline views.
@@ -5652,8 +5654,8 @@ reply's settled lines and typesets again only its last few; each cut it settles 
 checked against a standalone layout of the same text. Each frame's layout shares those
 settled lines rather than copying them, and drawing skips the lines the window doesn't show.
 Right-to-left text, bidi controls, a new width or a replacement take the full path. Reuse
-needs the text measured and laid out at one width, so open prose is 85% of the list wide
-instead of shrinking to its text; code can use the full width. CoreText takes the normal
+needs the text measured and laid out at one width, so open prose is 85% of the list wide,
+or the docked panel's 640-point stop, instead of shrinking to its text; code can use the full width. CoreText takes the normal
 preparation path for the open block.
 The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.

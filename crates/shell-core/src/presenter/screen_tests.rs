@@ -1584,6 +1584,43 @@ fn second_mark(scene: SceneId) -> DataToShell {
     }
 }
 
+/// A mark keeps pointing at the same pixels as the next one shows, already prepared or arriving
+/// after it: the picture's size places them, never what is drawn. Mutation: place a screen scene
+/// by what it draws.
+#[test]
+fn a_shown_mark_points_at_the_same_pixels_when_the_next_one_shows() {
+    let second = || {
+        let DataToShell::SceneStepCommit { step, .. } = second_mark(MARKS) else {
+            panic!("a second mark");
+        };
+        step
+    };
+    let prepare = |presenter: &mut Presenter, effects, now| {
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("prepared");
+    };
+    for early in [true, false] {
+        let (mut presenter, now, _log, effects) = shown();
+        prepare(&mut presenter, effects, now);
+        for index in 0..2 {
+            if early == (index == 0) {
+                let effects = commit_as(&mut presenter, RUN, MARKS, 1, second(), now);
+                prepare(&mut presenter, effects.expect("the second mark"), now);
+            }
+            presenter
+                .consume_ready(MARKS, index, now, 0, 0)
+                .expect("activate");
+            let mut frame = kumochi_scene::Frame::new();
+            let view = &presenter.scenes[&MARKS].view;
+            view.frame(60_000, &mut frame).expect("frame");
+            assert_eq!(frame.screen_scale(), Some(2.0), "early={early} {index}");
+            let at = frame.items()[0].transform.0;
+            assert_eq!(at, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0], "early={early} {index}");
+        }
+    }
+}
+
 /// An ordinary scene's step held behind the first mark's own admission, which is still out.
 fn admitting() -> (Presenter, Instant, Rc<RefCell<Log>>, AdmitJob) {
     let (mut presenter, now, log) = watched();

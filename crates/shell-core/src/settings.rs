@@ -27,10 +27,15 @@ pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 
 /// One flag per appearance choice: which are saving, or which a save of was refused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent flag per choice, each saved alone"
+)]
 pub struct AppearanceFields {
     pub look: bool,
     pub backdrop: bool,
     pub kumo_rate: bool,
+    pub dock_width: bool,
 }
 
 impl AppearanceFields {
@@ -40,6 +45,7 @@ impl AppearanceFields {
             AppearanceChange::Look(_) => self.look = true,
             AppearanceChange::Backdrop(_) => self.backdrop = true,
             AppearanceChange::KumoRate(_) => self.kumo_rate = true,
+            AppearanceChange::DockWidth(_) => self.dock_width = true,
         }
         self
     }
@@ -923,6 +929,10 @@ impl Settings {
             AppearanceChange::KumoRate(rate) => (
                 AppearanceChange::KumoRate(saved.kumo_rate),
                 SettingsOp::SetKumoRate(rate),
+            ),
+            AppearanceChange::DockWidth(width) => (
+                AppearanceChange::DockWidth(saved.dock_width),
+                SettingsOp::SetDockWidth(width),
             ),
         };
         let latest = self

@@ -450,13 +450,21 @@ fn tab_name(
     }
 }
 
-/// The Tasks tab's count of tasks that need you; none shows no chip.
-fn count_chip(count: impl Fn() -> u32 + 'static) -> impl IntoElement {
+/// The Tasks tab's count of tasks that need you; none shows no chip. Its circle grows with the
+/// digits and stays shorter than the tab's word, so the row does not grow for it.
+fn count_chip(count: impl Fn() -> u32 + Copy + 'static) -> impl IntoElement {
     view()
-        .h(px(18.0))
-        .min_w(px(18.0))
-        .px(px(5.0))
-        .rounded(px(9.0))
+        .h(|| px(18.0 * font_scale()))
+        .min_w(|| px(18.0 * font_scale()))
+        // Above default text "99+" needs some of its sides to stay on one line in its place.
+        .px(move || {
+            px(if font_scale() > 1.0 && count() > 99 {
+                3.0
+            } else {
+                5.0
+            })
+        })
+        .rounded(|| px(9.0 * font_scale()))
         .items_center()
         .justify_center()
         .bg(|| {

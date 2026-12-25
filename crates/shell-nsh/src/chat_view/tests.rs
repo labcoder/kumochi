@@ -40,6 +40,7 @@ use nsh_platform_windows::DWriteTextEngine;
 
 use super::{Chat, Conversation, Input, Moves, Visit, content};
 use crate::platform::shell::chat::Host;
+use crate::platform::surface_view::HostKind;
 use kumochi_shell_core::threads::chat::Connected;
 
 const MAIN: ThreadId = ThreadId(2);
@@ -163,6 +164,10 @@ fn fixture_list(
                 crate::platform::typing_view::Room::fixture_short()
             } else {
                 crate::platform::typing_view::Room::fixture()
+            },
+            match host {
+                Host::Panel(_) => HostKind::Panel,
+                Host::Window(_) => HostKind::Window,
             },
         ),
     );
@@ -1009,6 +1014,29 @@ impl Mounted {
 
     fn tall_row_height(&self) -> f32 {
         self.row_height("You: A tall message")
+    }
+
+    /// The left and right edges of what shows of the text in the list that starts with `opening`.
+    fn across(&self, opening: &str) -> [f32; 2] {
+        let list = self.list();
+        let at = self
+            .text
+            .iter()
+            .filter(|(_, text)| text.text.starts_with(opening))
+            .find_map(|(&id, _)| {
+                let mut path = vec![id];
+                self.core.key_path(id, &mut path);
+                let inside = path.iter().position(|&node| node == list)?;
+                path.truncate(inside);
+                Some(path)
+            })
+            .unwrap_or_else(|| panic!("{opening} is mounted"));
+        at.into_iter()
+            .fold([0.0, f32::INFINITY], |[left, right], node| {
+                let at = self.core.measure(node).expect("laid out");
+                let start = at.page.x.0;
+                [left.max(start), right.min(start + at.frame.size.width.0)]
+            })
     }
 
     /// The height of the mounted row whose label starts with `said`.
@@ -2746,6 +2774,136 @@ fn a_text_size_change_keeps_the_message_being_read_in_view() {
                 "text x{text}, {width} wide: {after} of it is past, not {before}"
             );
         }
+    }
+}
+
+/// Mounts Chat in the panel, or in a window, with these stored messages, oldest first.
+fn chat_with(host: HostKind, messages: &[(PageEventKind, &str)], extent: Size<Points>) -> Mounted {
+    let window = matches!(host, HostKind::Window);
+    let mut m = if window {
+        Mounted::mount::<true>(0, 250)
+    } else {
+        Mounted::new(0)
+    };
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        let mut events: Vec<_> = (1..).zip(messages).collect();
+        events.reverse();
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: events
+                    .into_iter()
+                    .map(|(id, (kind, text))| PageEvent {
+                        id: EventId(id),
+                        created_ms: 0,
+                        run: None,
+                        kind: kind.clone(),
+                        text: (*text).into(),
+                        cut: false,
+                        written: false,
+                    })
+                    .collect(),
+                next: None,
+            },
+            1,
+        );
+    });
+    if window {
+        m.change(Change::UseSecond);
+    }
+    resize_text(&mut m, 1.0, extent);
+    m.change(Change::Publish);
+    m
+}
+
+/// The panel's answers stop at 640 points at 100% text, live or stored, while a table, the person's
+/// words and a window's answers go on as wide as they did. Mutations: cap the window too; cap the
+/// person's words or a table; leave the cap at 640 when the text grows.
+#[test]
+fn an_answers_lines_stop_widening_only_in_the_docked_panel() {
+    let long = |opening: &str| format!("{opening} {}", "words that run on ".repeat(40));
+    let answer = format!(
+        "{}\n\n# {}\n\n- {}\n\n```\n{}\n```\n\n| Hour | Sky |\n|---|---:|\n| 7 am | clear |",
+        long("Plain"),
+        long("Heading"),
+        long("Listed"),
+        long("Coded"),
+    );
+    let mine = long("Mine");
+    let messages = [
+        (PageEventKind::User, mine.as_str()),
+        (PageEventKind::AssistantText, answer.as_str()),
+    ];
+    for (panel, text, docked, window) in [
+        (520.0, 1.0, 408.0, 408.0),
+        (720.0, 1.0, 578.0, 578.0),
+        (864.0, 1.0, 640.0, 700.4),
+        (900.0, 1.0, 640.0, 731.0),
+        (1280.0, 1.5, 960.0, 1054.0),
+        (1280.0, 2.25, 1054.0, 1054.0),
+    ] {
+        let column = panel - 40.0;
+        let extent = Size::new(Points(panel), Points(6000.0));
+        let [in_panel, in_window] = [HostKind::Panel, HostKind::Window].map(|host| {
+            let mut m = chat_with(host, &messages, extent);
+            resize_text(&mut m, text, extent);
+            m.chat.fixture_update(|_, runs| {
+                runs.apply_state(RunId(1), MAIN, Phase::Answering, None);
+                runs.apply_data(
+                    DataToShell::AssistantText {
+                        run: RunId(1),
+                        delta: long("Live").into(),
+                    },
+                    1,
+                );
+            });
+            m.change(Change::Publish);
+            [
+                "Plain", "Heading", "Listed", "Live", "Coded", "clear", "Mine",
+            ]
+            .map(|opening| m.across(opening))
+        });
+        let case = format!("{panel} wide, text x{text}: {in_panel:?}, {in_window:?}");
+        for (at, prose) in [(in_panel, docked), (in_window, window)] {
+            let [plain, heading, listed, live, code, clear, _] = at;
+            for line in [plain, heading, live] {
+                assert!((line[1] - line[0] - prose).abs() < 0.6, "{case}");
+            }
+            assert!(listed[1] - listed[0] <= prose + 0.6, "{case}");
+            assert!((clear[1] - (20.0 + column - 16.0)).abs() < 0.6, "{case}");
+            assert!(code[1] - code[0] > column - 30.0, "{case}");
+        }
+        assert_eq!(in_panel[6], in_window[6], "the person's words, {case}");
+    }
+}
+
+/// An answer's passage stays at the list's top as the panel goes from Small to each wider choice and
+/// back, past where its lines stop widening.
+#[test]
+fn a_new_panel_width_keeps_the_answer_being_read_in_view() {
+    let answer = "An answer read passage by passage. ".repeat(200);
+    let extent = |width| Size::new(Points(width), Points(480.0));
+    let messages = [
+        (PageEventKind::User, "Tell me."),
+        (PageEventKind::AssistantText, answer.as_str()),
+    ];
+    let mut m = chat_with(HostKind::Panel, &messages, extent(520.0));
+    let height = m.row_height("Kumo: An answer");
+    let start = m.end() - m.position().offset.0;
+    m.scroll(start + 0.4 * height);
+    m.reading(INSIDE);
+    let share = |m: &Mounted| m.position().offset.0 / m.row_height("Kumo: An answer");
+    let before = share(&m);
+    for width in [720.0, 900.0, 720.0, 900.0, 520.0] {
+        m.core.set_viewport(extent(width));
+        m.settle();
+        let after = share(&m);
+        assert!(
+            (after - before).abs() <= 0.02,
+            "{width} wide: {after} of it is past, not {before}"
+        );
     }
 }
 

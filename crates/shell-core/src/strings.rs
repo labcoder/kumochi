@@ -825,6 +825,11 @@ texts! {
     AppearanceBlurred => "appearance-blurred",
     AppearanceSolid => "appearance-solid",
     AppearanceGlass => "appearance-glass",
+    AppearanceWidth => "appearance-width",
+    AppearanceWidthHelp => "appearance-width-help",
+    AppearanceWidthSmall => "appearance-width-small",
+    AppearanceWidthMedium => "appearance-width-medium",
+    AppearanceWidthLarge => "appearance-width-large",
     AppearanceKumoRate => "appearance-kumo-rate",
     AppearanceKumoRateHelp => "appearance-kumo-rate-help",
     AppearanceKumoBalanced => "appearance-kumo-balanced",
@@ -2118,6 +2123,10 @@ mod tests {
         assert_eq!(
             strings.with_names(Text::SettingsHelpInstructions, "Momo"),
             "How Momo should help"
+        );
+        assert_eq!(
+            strings.with_names(Text::AppearanceWidthHelp, "Momo"),
+            "How wide Momo opens from the bar"
         );
         assert_eq!(
             strings.with_names(Text::SettingsHelpInstructionsHint, "Momo"),
