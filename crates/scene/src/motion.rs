@@ -974,13 +974,16 @@ impl SceneView {
             view.yaw = view.degrees(now, self.deadline);
             view.spin = None;
         }
+        for node in &mut self.nodes {
+            node.fresh = false;
+        }
         self.deadline = 0;
     }
 
     /// The earliest instant an object this view's step put appears with something to paint,
-    /// clipped to the deadline, or `None` if it put none; carried objects don't count. A host
-    /// whose first sample of the step had nothing to paint samples it no later than this, so a
-    /// late wake can't take the object's first picture part-way into its entrance.
+    /// clipped to the deadline, or `None` if it put none or is settled; carried objects don't
+    /// count. A host whose first sample of the step had nothing to paint samples it no later than
+    /// this, so a late wake can't take the object's first picture part-way into its entrance.
     pub fn first_appearance(&self) -> Option<u64> {
         self.paint
             .iter()

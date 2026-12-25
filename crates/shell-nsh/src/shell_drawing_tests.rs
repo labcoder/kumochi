@@ -2610,6 +2610,26 @@ fn turning_reduce_motion_on_draws_the_finished_picture_once_and_rests() {
     assert!((1..=2).contains(&frames), "{frames} frames");
 }
 
+#[test]
+fn turning_reduce_motion_on_draws_a_drawing_that_waits_without_frames() {
+    const WAITING: &str = r#"{"step":{"id":"s","put":[
+        {"shape":{"id":"now","kind":"rect","box":[0,0,10,10],"enter":"none"}},
+        {"shape":{"id":"later","kind":"rect","box":[20,0,10,10],"enter":"none","delay":30000}}
+    ]}}"#;
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(overlapping_dock(), WAITING);
+    for _ in 0..4 {
+        refresh(&mut shell, &stage);
+    }
+    shell.drawn();
+    assert!(stage.answer(Outcome::Presented, None).is_none(), "it rests");
+    shell.native(
+        NativeEvent::Motion(kumochi_shell_core::presence::kumo::Motion::Reduced),
+        Instant::now(),
+    );
+    shell.drawn();
+    assert!(stage.answer(Outcome::Presented, None).is_some());
+}
+
 /// Whether the last sample's ink lies over `panel`, wherever its card is.
 fn ink_over(shell: &mut Shell, panel: kumochi_scene::geom::Rect) -> bool {
     let frames = shell

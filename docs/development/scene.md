@@ -1728,8 +1728,8 @@ object the view's own step put appears with something to paint, clipped to the d
 `None` when it put none.
 `settle(now)` ends all of the view's motion at once by dropping its deadline to zero, which is what
 an at-rest view has: every object is in place at its end values and later samples are the same. A
-spin stays at the angle it showed at `now`. A settled view ignores `delay_entrance`, and a later
-step moves only what it puts or changes itself.
+spin stays at the angle it showed at `now`. A settled view ignores `delay_entrance` and has no
+`first_appearance()`, and a later step moves only what it puts or changes itself.
 
 **Reduce motion** is applied once, in shell-core's `Presenter`, for every shell that passes the
 system's setting to `set_motion`. While it's on, `consume_ready_into` settles each step's

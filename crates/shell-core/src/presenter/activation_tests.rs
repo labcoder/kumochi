@@ -11,7 +11,8 @@ use kumochi_scene::{Step, limits::MAX_RESIDENT_BYTES, record::Start};
 use super::super::{DrawKey, DrawTiming, Motion, activation::Shown, scene::Cut};
 use super::{
     GENERATION, LIVE, Presenter, RUN, Shaper, acknowledge, arrive, begin, commit_as, commit_frame,
-    controls, jobs, live, ms, only_admission, only_job, paint_shown, recovering, rect, step,
+    controls, described, jobs, live, ms, only_admission, only_job, paint_shown, recovering, rect,
+    step,
 };
 
 fn prepared(steps: &[(RunId, Step)]) -> (Presenter, Instant) {
@@ -781,6 +782,22 @@ fn turning_reduce_motion_on_finishes_the_drawing_in_place_and_off_moves_only_lat
         presenter.sample_at(ms(now, due + 200)).expect("a sample");
         assert_eq!(poses(&presenter), [finished, [0.0, 0.5, 1.0]]);
     }
+}
+
+#[test]
+fn reduce_motion_outlives_the_connection() {
+    let fading = step(
+        r#"{"step":{"id":"s","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":400}}]}}"#,
+    );
+    let (mut presenter, now) = live();
+    presenter.set_motion(Motion::Reduced);
+    presenter.disconnected();
+    presenter.connected(GENERATION);
+    assert!(described(&mut presenter, &[], now).is_empty());
+    prepare_steps(&mut presenter, now, &[(RUN, fading)]);
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("a sample");
+    assert_eq!(poses(&presenter), [DONE]);
 }
 
 #[test]

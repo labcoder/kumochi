@@ -1471,6 +1471,7 @@ fn a_settled_view_rests_at_its_end_values_and_only_a_later_step_moves() {
         assert_eq!(view.next_wake(now), None, "at {now}");
     }
     assert_eq!(view.stop(100), rest.stop(100), "Esc keeps all of it");
+    assert_eq!(view.first_appearance(), None, "nothing is left to appear");
 
     let next = json!({"id":"next","put":[
         {"shape":{"id":"new","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":400}}]});
