@@ -286,6 +286,8 @@ pub(crate) struct Drawings {
     pub(crate) display_at: fn(PhysicalPoint) -> Option<(PhysicalRect, f32)>,
     /// The pointer a typed release names, with its display.
     pub(crate) pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>,
+    /// Whether a hold lists the monitors as it starts, to name the one its release points at.
+    pub(crate) lists_monitors: bool,
     /// The presenter's screen sources, as asks for the UI thread.
     relay: marks::Relay,
     /// The hold whose release the screen watch was last told of.
@@ -357,6 +359,7 @@ impl Drawings {
             primary: Os::primary_display,
             display_at: Os::display_at,
             pointed: Os::pointed,
+            lists_monitors: Os::MONITORS.is_some(),
             relay,
             watched: None,
         };

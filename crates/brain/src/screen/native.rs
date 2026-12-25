@@ -11,7 +11,7 @@ use super::elements::Wake;
 use super::frame::RawFrame;
 use super::wire::Refusal;
 
-/// One hold's capture: one frame of the monitor nearest `point`, which the shell named
+/// One hold's capture: one frame of the monitor that holds `point`, which the shell named
 /// `display`, with Kumochi kept out as
 /// [`Capturer::capture_display`] requires on each platform. `excluded` is the shell's exclusion
 /// stamp and `shell` the connected shell's process.
