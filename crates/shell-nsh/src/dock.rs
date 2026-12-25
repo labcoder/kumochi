@@ -87,9 +87,12 @@ pub(super) fn content(
     pulls: KumoPull,
 ) -> View {
     effect(move || {
-        if text_changed(font_scale()) {
-            drop(run_on_main_thread(Os::place_again));
-        }
+        let text = font_scale();
+        drop(run_on_main_thread(move || {
+            if text_changed(text) {
+                Os::place_again();
+            }
+        }));
     });
     let pill = view()
         .size_full()
