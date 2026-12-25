@@ -3310,6 +3310,7 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
         (444.0, 2.25),
         (336.0, 2.25),
         (264.0, 1.5),
+        (264.0, 2.25),
     ] {
         for card in [false, true] {
             let case = format!("{height}, text x{scale}, card {card}");

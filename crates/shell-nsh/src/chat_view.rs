@@ -16,8 +16,8 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, Owner, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString,
     Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
-    list, provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer,
-    untracked, view, when,
+    list, provide_context, px, relative, request_animation_frame, scroll, signal, spawn, stored,
+    timer, untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -1219,8 +1219,14 @@ fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl I
     let slot = view()
         .style_with(move |s| {
             let over = over();
-            let under = if over > px(0.0) { 0.0 } else { under };
-            s.h(over.max(compact_height())).mt(-over).mb(px(under))
+            if over > px(0.0) {
+                // A list with less room than that gives Latest all of it, so none of it is cut.
+                let room = list.height.get();
+                s.h(over.max(compact_height()).min(room))
+                    .mt(-over.min(room))
+            } else {
+                s.h(compact_height()).mb(px(under))
+            }
         })
         .justify_center()
         .pointer_events(nsh_core::PointerEvents::BoxNone)
@@ -1251,11 +1257,13 @@ fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl I
                     })
                 })
             };
-            floating(label, Kind::Secondary).on_press(move || {
-                if list.accepts(visit) {
-                    list.latest();
-                }
-            })
+            floating(label, Kind::Secondary)
+                .max_h(relative(1.0))
+                .on_press(move || {
+                    if list.accepts(visit) {
+                        list.latest();
+                    }
+                })
         },
     ))
 }
