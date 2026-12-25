@@ -533,6 +533,10 @@ impl Shell {
                 self.drive(|driver| driver.prepared(*done));
                 None
             }
+            NativeEvent::NarrationRetried(waiting) => {
+                self.drive(|driver| driver.narration_retried(&waiting));
+                None
+            }
         };
         if decides
             && let (Some(due), Some(asked)) = (out, self.asked)

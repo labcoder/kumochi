@@ -514,10 +514,6 @@ impl Narrated {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the crate's own tests call it")
-    )]
     pub(super) fn hold_state(&self) -> impl Sized + '_ {
         self.state.lock().expect("an unpoisoned bridge")
     }
@@ -1063,6 +1059,57 @@ impl<F: FnMut() + Send + 'static, E: FnMut(bool) + Send + 'static> DrawingIo for
         }
         self.bridge.notify();
         true
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Session {
+    /// [`Self::detached_queued`] with its own narration on `link`, whose wakes go to `events`.
+    pub fn detached_conducted(
+        link: &LinkHandle,
+        generation: u64,
+        incarnation: kumochi_protocol::message::Incarnation,
+        events: &async_channel::Sender<LinkEvent>,
+    ) -> Self {
+        let mut session = Self::detached_queued(generation, incarnation);
+        let bridge = Arc::new(Narrated::new());
+        let io = Arc::get_mut(&mut session.io).expect("a new session's io is its own");
+        io.narrated = Some(Arc::clone(&bridge));
+        io.link = Arc::downgrade(&link.shared);
+        io.control = link
+            .control_recording
+            .as_ref()
+            .map(async_channel::Sender::downgrade);
+        let reader = Arc::new(OnceLock::new());
+        assert!(
+            bridge.register_pair(&session.io, &link.shared, &session.closing, &reader, events),
+            "the bridge is new and a test's events are unbounded"
+        );
+        session
+    }
+
+    /// Keeps the narration busy, as its reader or worker does for a moment.
+    pub fn hold_narration(&self) -> impl Sized + '_ {
+        let bridge = self.io.narrated.as_ref().expect("a conducted session");
+        bridge.hold_state()
+    }
+
+    /// Announces `run`'s sentence for a step of `scene`, which never began: the next update
+    /// discards it, so the decision shows that the wake was taken.
+    pub fn announce_unknown_step(&self, run: RunId, scene: SceneId) {
+        use kumochi_protocol::message::{OutputGeneration, SegmentId, StepRef};
+        let bridge = self.io.narrated.as_ref().expect("a conducted session");
+        let assignment = Assignment {
+            session: self.generation,
+            output: OutputGeneration(1),
+            run,
+            segment: SegmentId(0),
+            step: StepRef { scene, index: 0 },
+        };
+        assert!(
+            bridge.promised(assignment) && bridge.announce(assignment),
+            "a new run's first sentence is taken"
+        );
     }
 }
 
