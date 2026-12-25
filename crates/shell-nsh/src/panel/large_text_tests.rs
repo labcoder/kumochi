@@ -906,6 +906,55 @@ fn chat(kind: PageEventKind) -> ViewState {
     ViewState::with_chat(Conversation::new(chat), None)
 }
 
+/// A button is never shorter than its words, and at 100% text it is the height it was drawn at. An
+/// icon button never grows. Mutations: keep a compact button at 28 points; grow it at 100%; let the
+/// icon grow.
+#[test]
+fn a_button_holds_its_words_at_every_text_size() {
+    use crate::ui::button::{Kind, action_button, compact, compact_icon, compact_link, floating};
+    let mut found = Vec::new();
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+        let page = scene(size(px(520.0), px(600.0)), scale, false, || {
+            view()
+                .flex_col()
+                .items_start()
+                .child(compact_icon(
+                    "Icon".into(),
+                    "M2 2 L18 18",
+                    Kind::Quiet,
+                    || false,
+                ))
+                .child(compact("Expand", Kind::Secondary, || false))
+                .child(compact_link("Copy", || false))
+                .child(floating("Latest", Kind::Secondary))
+                .child(action_button("Apply", Kind::Primary, || false))
+                .into_element()
+        });
+        let controls = page.controls();
+        let texts = page.texts();
+        for (words, usual) in [
+            ("Expand", 28.0),
+            ("Copy", 28.0),
+            ("Latest", 28.0),
+            ("Apply", 36.0),
+        ] {
+            let (id, text, _) = (texts.iter().find(|(.., text)| text == words)).expect("its words");
+            let path = path_from_root(&page.items, *id);
+            let (_, button) = (controls.iter().find(|(id, _)| path.contains(id))).expect(words);
+            let clear = (text.origin.y - button.origin.y).min(button.bottom() - text.bottom());
+            let height = button.size.height;
+            if clear < px(-0.5) || height < px(usual) || (scale <= 1.0 && height != px(usual)) {
+                found.push(format!("{words} at {scale}×: {text:?} in {button:?}"));
+            }
+        }
+        let icon = controls
+            .iter()
+            .filter(|(_, at)| at.size == size(px(28.0), px(28.0)));
+        assert_eq!(icon.count(), 1, "the icon keeps its size at {scale}×");
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
 /// Mutations: leave the host's own controls to Tab; leave them to a screen reader.
 #[test]
 fn nothing_behind_an_expanded_video_is_reached_by_tab_or_a_screen_reader() {

@@ -596,6 +596,7 @@ impl Worker {
         {
             port.credit(credit, give);
         }
+        self.skip_unplayable(now);
         self.update_drawing(now);
         let retired = self.retired_route;
         if coherent_view {
