@@ -978,6 +978,21 @@ fn an_arrow_to_a_group_meets_its_frame_and_comes_back_the_same() {
 }
 
 #[test]
+fn a_later_arrow_joins_an_earlier_box_to_a_new_group() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let first = picture(&mut scene, &mut budget, &before, &graph("flowchart TB\nA"));
+    let source = "flowchart TB\nsubgraph g[Group]\nB\nend\nA --> g\n";
+    let later = typed(&json!({"id":"later","put":[{"mermaid":{"in":"target","src":source}}]}));
+    let after = picture(&mut scene, &mut budget, &first.after, &later).after;
+    let [a, g] = ["A", "g"].map(|name| bounds(&after, name));
+    let [start, end] = arrow_ends(&after);
+    assert!(near(start, a.edge_toward(g.center())));
+    assert!(near(end, g.edge_toward(a.center())));
+}
+
+#[test]
 fn a_group_goes_only_with_its_arrow() {
     let mut scene = scene();
     let mut budget = GlobalBudget::default();
