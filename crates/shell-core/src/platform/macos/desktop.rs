@@ -24,7 +24,7 @@ use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
 };
 
-use crate::presence::desktop::{Desktop, Screen, UnsupportedLayout};
+use crate::presence::desktop::{Desktop, Screen, UnsupportedLayout, steady};
 use crate::presence::geometry::peek::DockArea;
 
 /// The screen worker's limit: a list that fills it may be cut short, so it's refused, as the worker
@@ -146,21 +146,29 @@ impl DisplayWatch {
 /// exactly, or while the primary doesn't. Any thread.
 #[must_use]
 pub fn cursor() -> Option<PhysicalPoint> {
-    pointed().map(|(point, _)| point)
-}
-
-/// [`cursor`], with the display it's on by the ID the screen worker checks. One read of the
-/// arrangement gives both, so a change can't put another display under the point in between.
-#[must_use]
-pub fn pointed() -> Option<(PhysicalPoint, Option<DisplayId>)> {
     // shortcut: each read lists and maps the displays again, about 70 µs and a few allocations in
     // a debug build; keep the mapping behind `DisplayWatch` once the Mac's drawing host samples
     // the pointer every stage tick.
+    let at = location()?;
+    let desktop = Desktop::map(&screens().ok()?).ok()?;
+    desktop.physical(at).map(|(_, point)| point)
+}
+
+/// [`cursor`], with the display it's on by the ID the screen worker checks; none too while the
+/// displays change around the read, since another one could have taken the point's place.
+#[must_use]
+pub fn pointed() -> Option<(PhysicalPoint, Option<DisplayId>)> {
+    let (screens, at) = steady(|| screens().ok(), location)?;
+    let desktop = Desktop::map(&screens).ok()?;
+    let (display, point) = desktop.physical(at)?;
+    Some((point, display.name()))
+}
+
+/// The pointer in Quartz's global points, read now.
+fn location() -> Option<[f64; 2]> {
     let event = CGEvent::new(None)?;
     let at = CGEvent::location(Some(&event));
-    let desktop = Desktop::map(&screens().ok()?).ok()?;
-    let (display, point) = desktop.physical([at.x, at.y])?;
-    Some((point, display.name()))
+    Some([at.x, at.y])
 }
 
 /// The primary display's whole rectangle on physical pixels, at the origin, and its scale, read
