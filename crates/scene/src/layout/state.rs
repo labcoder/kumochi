@@ -170,6 +170,8 @@ pub struct LayoutState {
     pub(super) content: Option<Rect>,
     /// Everywhere ink can have painted: `content` with its strokes, halos, entrances and tracks.
     pub(super) reach: Option<Rect>,
+    /// What a shown copy's fit holds in place of its own content, when no size was declared.
+    pub(crate) room: Option<super::Room>,
     pub(super) presentation_scale: f32,
     pub(super) presentation_limit: f32,
     /// Removed or cut `set.behind` anchors that live links still reach, directly or through
@@ -217,6 +219,7 @@ impl LayoutState {
             unplaced: Unplaced::Move,
             content: None,
             reach: None,
+            room: None,
             presentation_scale: crate::limits::presentation_scale(scene.header().surface),
             presentation_limit: crate::limits::presentation_scale(scene.header().surface),
         }
@@ -615,6 +618,7 @@ impl LayoutState {
             unplaced: self.unplaced,
             content: None,
             reach: None,
+            room: None,
             presentation_scale: self.presentation_scale,
             presentation_limit: self.presentation_limit,
             held: BTreeMap::new(),

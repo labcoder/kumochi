@@ -1133,6 +1133,7 @@ impl Presenter {
                 scene.state.view().header(),
                 self.display,
             );
+            view.keep_place_of(&scene.view);
             if let (Some(stage), Some(band)) = (self.drawing_stage, scene.view.band()) {
                 view.set_band(stage, band);
             }

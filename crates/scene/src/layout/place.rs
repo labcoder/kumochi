@@ -212,7 +212,43 @@ fn project_card(
     )
 }
 
+/// What a drawing's fit holds, and the largest scale that can draw it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Room {
+    content: Rect,
+    scale: f32,
+}
+
+impl Room {
+    pub(crate) fn joined(self, other: Self) -> Self {
+        Self {
+            content: self.content.union(other.content),
+            scale: self.scale.min(other.scale),
+        }
+    }
+
+    /// This room grown evenly about its center until it holds `other`, so its place stays.
+    pub(crate) fn spread(self, other: Self) -> Self {
+        let all = self.joined(other);
+        let mirrored = Rect {
+            origin: self.content.center() * 2.0 - all.content.max(),
+            ..all.content
+        };
+        Self {
+            content: all.content.union(mirrored),
+            ..all
+        }
+    }
+}
+
 impl LayoutState {
+    /// What this layout's fit holds: none for a declared canvas or with nothing drawn.
+    pub(crate) fn fit_room(&self) -> Option<Room> {
+        let content = self.content.filter(|_| !self.declared_canvas)?;
+        let scale = self.presentation_scale;
+        Some(self.room.unwrap_or(Room { content, scale }))
+    }
+
     /// Centers the full-stage fit in a band if both padded axes fit at that scale.
     pub fn place_in_band(&self, stage: Rect, band: CardBand) -> Option<Placed> {
         let (placed, _, fits) = self.project_in_band(stage.into(), band);
@@ -272,12 +308,16 @@ impl LayoutState {
 
     /// Maximum presentation scale the prepared geometry and paint envelope can support.
     pub fn presentation_scale(&self) -> f32 {
-        self.presentation_scale
+        self.room.map_or(self.presentation_scale, |room| room.scale)
     }
 
     /// Canvas or growing world-space content bounds used for presentation.
     pub fn fit_extent(&self) -> Rect {
-        let Some(content) = self.content else {
+        self.extent_of(self.room.map(|room| room.content).or(self.content))
+    }
+
+    fn extent_of(&self, content: Option<Rect>) -> Rect {
+        let Some(content) = content else {
             return self.canvas;
         };
         if self.declared_canvas {
@@ -293,14 +333,16 @@ impl LayoutState {
     }
 
     /// The part of `card`, the card of the whole fit extent at `scale`, that holds what is drawn
-    /// with its pad, and everywhere its ink can reach: a declared canvas sizes the fit, but its
-    /// empty edges get no card.
+    /// with its pad, and everywhere its ink can reach: a declared canvas or the room for steps not
+    /// shown yet sizes the fit, but its empty edges get no card.
     pub(crate) fn drawn_card(&self, card: CardRect, scale: f32) -> CardRect {
-        let drawn = self.content.zip(self.reach);
-        let Some((content, reach)) = drawn.filter(|_| self.declared_canvas) else {
-            return card;
+        let content = match self.content.zip(self.reach) {
+            Some((content, reach)) if self.declared_canvas => {
+                content.union(grown(reach, -CARD_PAD / scale))
+            }
+            Some((content, _)) if self.room.is_some() => self.extent_of(Some(content)),
+            _ => return card,
         };
-        let content = content.union(grown(reach, -CARD_PAD / scale));
         let (extent, to) = (self.fit_extent(), card.0.max());
         let before = (content.origin - extent.origin) * scale;
         let after = (extent.max() - content.max()) * scale;

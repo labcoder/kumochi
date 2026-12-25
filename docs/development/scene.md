@@ -179,7 +179,7 @@ everything the drawing can show at any moment, so ink that a stroke, its halo, a
 a track or a glide takes past the pad widens it, up to the reserved card. The backing,
 dismissal and the panel's overlap check all use it. `SceneView::card_geometry` gives the
 reserved card, that of the whole fit extent, which only the search for room below uses.
-Without a declared canvas the two are the same. Screen scenes, inline views and 3D views
+Without a declared canvas the two differ only by the room held for other steps. Screen scenes, inline views and 3D views
 have neither.
 `Presenter::cards` fills a fixed array without allocating, slot for slot with `on_screen`.
 A frozen picture hands its card over on the successor's first nonempty sample, not its
@@ -191,6 +191,14 @@ untitled sub-diagram a Mermaid source compiles to, belongs to the root), or when
 root objects are nodes or edges. Freeform artwork, one loose object, screen marks and inline
 views get no backing. The card fades with the diagram's own ink, never with unrelated art
 listed beside it.
+
+Without a declared canvas, the fit counts every step the shell has prepared, not only those
+shown, so a drawing whose steps are all here doesn't move as they show. A step that comes later
+leaves the shown scale and place alone while everything still fits there; the drawing can end
+off center. When it doesn't fit, the drawing moves once, to the center of every step prepared by
+then, and holds that. `LayoutState` keeps this as `room` on the view's own copy, which Stop
+carries over. A recovery doesn't have it, so a drawing can come back centered on all its steps.
+Its card still ends round what is drawn.
 
 The remaining 64× composed-scale envelope can lower the scale cap. `SceneView` retains
 the placement independently of its animation clock;
