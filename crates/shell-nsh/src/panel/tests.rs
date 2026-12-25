@@ -3598,13 +3598,14 @@ fn assert_box_is_whole(core: &Core<TextEngine>, items: &[MountItem], title: &str
 }
 
 /// The dock on a display of `pixels` at `ratio`, over a 48-point taskbar.
-fn docked_on([width, height]: [i32; 2], ratio: f32, text: f32) -> Environment {
+fn docked_on([width, height]: [i32; 2], ratio: u8, text: f32) -> Environment {
     use kumochi_shell_core::presence::geometry::peek::{DockArea, TextSize};
 
     let area = DockArea {
         text: TextSize::new(text),
-        ..[0, 0, width, height - (48.0 * ratio) as i32].into()
+        ..[0, 0, width, height - 48 * i32::from(ratio)].into()
     };
+    let ratio = f32::from(ratio);
     let [_, _, width, height] = Placement::from(panel_at(1, area, ratio)).points();
     Environment {
         font_scale: text,
@@ -3620,11 +3621,11 @@ fn a_tasks_model_card_is_whole_or_out_of_view_beside_a_message_not_sent() {
     let title = "Focus check task";
     let mut wrong = Vec::new();
     for (display, ratio) in [
-        ([1280, 720], 3.0),
-        ([1280, 720], 2.0),
-        ([1920, 1080], 2.0),
-        ([1366, 768], 1.0),
-        ([1920, 1080], 1.0),
+        ([1280, 720], 3),
+        ([1280, 720], 2),
+        ([1920, 1080], 2),
+        ([1366, 768], 1),
+        ([1920, 1080], 1),
     ] {
         for text in [1.0, 1.5, 2.25] {
             for not_sent in [false, true] {
