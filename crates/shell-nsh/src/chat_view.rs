@@ -16,8 +16,8 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, Owner, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString,
     Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
-    list, provide_context, px, relative, request_animation_frame, scroll, signal, spawn, stored,
-    timer, untracked, view, when,
+    font_scale, list, provide_context, px, relative, request_animation_frame, scroll, signal,
+    spawn, stored, timer, untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -31,6 +31,7 @@ use super::shell::chat::{
     issues::{IssueQuestion, IssueRow},
 };
 use super::typing_view::{self, Room};
+use crate::platform::surface_view::HostKind;
 use crate::ui::button::{Kind, compact, compact_height, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::focus::keep_focus;
@@ -597,7 +598,12 @@ impl Conversation {
 struct Passage {
     event: EventId,
     width: Points,
+    /// The text size, against the usual one, the message was laid out at.
+    text: f32,
     fraction: f32,
+    /// A new width places it by its fraction: one taller than the list, or whose place has moved
+    /// by it already. Any other keeps its depth.
+    by_fraction: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -605,6 +611,8 @@ struct RowPlace {
     key: RowKey,
     inset: Points,
     size: Size<Points>,
+    /// The text size `size` was laid out at.
+    text: f32,
     /// The row's top has changed since, so only what is under the row is still in place.
     joined: bool,
 }
@@ -614,13 +622,16 @@ struct RowLayout {
     visit: u64,
     mapping: Mapping,
     viewport: Size<Points>,
+    text: f32,
 }
 
 impl RowPlace {
-    fn at_width(self, width: Points) -> Points {
-        // Estimate reflow from the old column, never from the length of a later answer.
-        if width != self.size.width && self.inset.0 > 0.0 {
-            px(self.inset.0.min(self.size.height.0) * self.size.width.0 / width.0)
+    fn in_column(self, width: Points, text: f32) -> Points {
+        // Estimate reflow from the old column, never from the length of a later answer. Text
+        // twice the size takes twice the lines, each twice as tall.
+        let grown = (text / self.text).powi(2) * self.size.width.0 / width.0;
+        if (width, text) != (self.size.width, self.text) && self.inset.0 > 0.0 {
+            px(self.inset.0.min(self.size.height.0) * grown)
         } else {
             self.inset
         }
@@ -806,7 +817,12 @@ impl List {
     fn observe_layout(self, mapping: Memo<Mapping>) {
         let conversation = self.conversation;
         let more = computed(move || conversation.page.with(|p| p.older || p.newer));
+        let last_text = stored(untracked(font_scale));
         effect(move || {
+            let text = font_scale();
+            if last_text.replace(text).to_bits() != text.to_bits() {
+                self.sizes.with(HashMap::clear);
+            }
             let active = self.active.get();
             let visit = self.visit.get();
             let width = self.width.get();
@@ -817,6 +833,7 @@ impl List {
                 visit,
                 mapping,
                 viewport: Size::new(width, height),
+                text,
             });
             self.delta_basis.with(|basis| {
                 if basis.is_some_and(|(source, _)| Some(source) != layout) {
@@ -977,7 +994,7 @@ impl List {
             })
     }
 
-    fn rows(self) -> impl IntoElement {
+    fn rows(self, host: HostKind) -> impl IntoElement {
         let c = self.conversation;
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
@@ -987,6 +1004,7 @@ impl List {
                 active: self.active,
             });
             provide_context(self);
+            provide_context(host);
             let first_visible = signal(false);
             let list = list(
                 move || c.page.with(|p| p.rows.len()),
@@ -1106,7 +1124,7 @@ pub(crate) fn content(
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
     connections: impl Fn() + 'static,
-    (moves, room): (Moves, Room),
+    (moves, room, host): (Moves, Room, HostKind),
 ) -> (impl IntoElement, impl IntoElement) {
     let shares_footer = move || room.shares_footer();
     let active = computed(active);
@@ -1177,7 +1195,7 @@ pub(crate) fn content(
             view()
                 .flex_1()
                 .min_h(move || room.list_min())
-                .child(list.rows()),
+                .child(list.rows(host)),
         )
         .child(when(
             move || recovery.with(Option::is_none) || shares_footer(),

@@ -588,6 +588,7 @@ fn an_unversioned_profile_keeps_its_settings_and_accepts_an_appearance_save() {
             look: Look::Day,
             backdrop: Backdrop::Glass,
             kumo_rate: KumoRate::Balanced,
+            dock_width: kumochi_protocol::message::DockWidth::Medium,
         }
     );
 }

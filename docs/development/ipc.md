@@ -422,8 +422,9 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
 instead of the opaque `PointerPath`. Each retained point has one nonzero opacity byte. The path
 is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,613 bytes.
 `display`, after the pointer, is an optional `DisplayId`: an opaque nonzero 64-bit name for the
-display the pointer was on, read with the pointer while the arrangement stayed the same. The Mac sends
-Quartz's display ID and Windows sends none. The trail's display is only a rectangle, which another
+display the pointer was on. The Mac sends Quartz's display ID, read with the pointer while the
+arrangement stayed the same, and Windows a hash of the monitor's device and path, or none when they
+can't be read ([screen](screen.md#display-under-a-point)). The trail's display is only a rectangle, which another
 display can take over. The release pointer and its visible samples must be inside that rectangle.
 All lease, model,
 notice and deadline checks are shared. Neither release records its ink; the new variant does
@@ -914,6 +915,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   and whether it has files to remove; it is empty where neither holds. Recordings
   keep `VoiceView`'s payload, so their format is now `KTAP` version 5, and `pipe-dump` refuses an
   older file at its header.
+  `SettingsOp::SetDockWidth` appends tag 28 and its value follows Kumo's frame rate in
+  `SettingsView.appearance`. The tap records no settings payload, so the recording's version stays.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -1057,6 +1060,20 @@ the end equal to the bytes received so far. The next segment end must be past it
 UTF-8 boundaries within the retained prefix and opens pacing on a malformed hint or more than
 64 lines. The appended variant carries no text; the tap stores no payload. Older data readers
 cannot decode the new variant, so the unchanged bootstrap still requires a matched pair.
+
+### A fully written answer
+
+`ReplyWritten { run }` says that only a run's speech is left: no `AssistantText` and no drawing step
+follows it. The brain sends it at most once, as the run starts to
+[drain](runs.md#draining-a-spoken-run), on the data pipe behind everything the run wrote. The shell
+keeps it with the live run (`Runs`), which decides at once what Esc or a hold stops: `quiet_run`
+returns `StopSpeech { run }` (control tag 53) without fencing the run, so the drawing goes on, where a
+run still being written is fenced and gets `Stop`. Once its voice is stopped here, the run counts as
+moving only while its drawing has work left: the next Esc then fences it, and otherwise goes on to
+clear the drawing or close the panel, whether or not `RunEnd` has come. The Stop button for the
+box's own turn and a question typed over the speech always fence. The live run goes with its
+connection, and the brain ends the run then, so a reconnect has nothing to learn again. The variant
+is appended, carries no text and stores no payload in the tap.
 
 `ReplySpeech { spoken: false, .. }` ends hints when synthesis stops, the segment cap is reached,
 speech is revoked, or a range cannot be placed in the delivered text. A terminal can purge pending
@@ -1684,8 +1701,8 @@ other request, lets nothing go, and it sends no second `EraseProfile` on a conne
 owed one: the brain answers a second request `Busy` whatever became of the first. For every
 send that goes through the outbox (control, data, microphone packets, Talk Back), the fence, the
 debt and the queue change together under its lock, so none queued after the erase gets past it,
-and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearDrawing`,
-`ClearScenes`, `DismissDrawing` and `SceneFailed` skip that lock and check the fence only before
+and an erase that couldn't be queued owes nothing. `Stop`, `StopSpeech`, `StopScenes`,
+`ClearDrawing`, `ClearScenes`, `DismissDrawing` and `SceneFailed` skip that lock and check the fence only before
 they queue. Maintenance's unasked `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
 maintenance connection: one later on the connection, or one that answers a request, changes
 nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
@@ -2348,7 +2365,7 @@ A debug brain records the control frames it sends and receives, and both handsha
 `KUMOCHI_PIPE_TAP` names a file that doesn't exist yet; an existing file is left alone and
 nothing is recorded. The tap fails closed. Each record holds the frame's op name and length, and
 its fields only when the op is on the content-free list in `crates/protocol/src/tap.rs`
-(`Quitting`, `Stop`, `Pong`, `ClearDrawing`, `ClearScenes` and `DeleteThread` from the shell; `Welcome`,
+(`Quitting`, `Stop`, `StopSpeech`, `Pong`, `ClearDrawing`, `ClearScenes` and `DeleteThread` from the shell; `Welcome`,
 `RunState`, `Ping`, `Scenes`, `ThreadDeleted`, `TurnRefused` and `Error` from the brain). Anything
 else, `Hello`, `Settings` and `ThreadOp` included, is never serialized for the tap, and a new op stays
 redacted until someone lists it. `cargo xtask pipe-dump <file>` prints one line per frame: the

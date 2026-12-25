@@ -5201,7 +5201,7 @@ fn general_shows_paper_s_rows_with_both_names_as_fields() {
     assert_eq!(&*position, "Top center");
 }
 
-/// General's help box keeps its title and hint readable: the 520-point panel stacks the box
+/// General's help box keeps its title and hint readable: Small's 520-point panel stacks the box
 /// under them, a wide window keeps it beside them and inside the row's right edge.
 #[test]
 fn general_stacks_the_help_box_only_in_the_compact_panel() {
@@ -5230,11 +5230,15 @@ fn general_stacks_the_help_box_only_in_the_compact_panel() {
         items.extend(core.commit().expect("Settings opened").items);
         activate_tab(&mut core, tab_node(&items, "General"));
         items.extend(core.commit().expect("General opened").items);
-        let text = |prefix: &str| {
+        let text = |prefix: &str, end: &str| {
             items
                 .iter()
                 .find_map(|item| match item {
-                    MountItem::Text { id, text, .. } if text.text.starts_with(prefix) => Some(*id),
+                    MountItem::Text { id, text, .. }
+                        if text.text.starts_with(prefix) && text.text.ends_with(end) =>
+                    {
+                        Some(*id)
+                    }
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("no text starting {prefix:?}"))
@@ -5247,7 +5251,7 @@ fn general_stacks_the_help_box_only_in_the_compact_panel() {
                 _ => None,
             })
             .expect("the help box");
-        let (label_id, hint_id) = (text("How "), text("Anything you want "));
+        let (label_id, hint_id) = (text("How ", " should help"), text("Anything you want ", ""));
         let (label, hint, field) = (
             frame(&items, label_id),
             frame(&items, hint_id),

@@ -148,6 +148,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
+use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_protocol::message::{GestureId, ModelChoice};
 use kumochi_shell_core::grants::place::Area;
@@ -352,8 +353,8 @@ pub(crate) trait Dock {
     /// Shows the dock as the pump wants it.
     fn present(want: Presentation);
 
-    /// Fits the placed dock to what its words need, once that changed, or as soon as the pointer lets
-    /// go of it. No display change is told. On the UI thread.
+    /// Fits the placed dock to what it is sized for, once that changed, or as soon as the pointer
+    /// lets go of it. No display change is told. On the UI thread.
     fn place_again() {}
 
     /// Settles the bar's preview `id`.
@@ -490,10 +491,13 @@ pub(crate) trait Watch {
         Self::primary_display().filter(|(display, _)| display.contains(point))
     }
 
-    /// Where the pointer is, with the display it's on named in the same read, so that another one
-    /// can't pass for it once the displays change. Any thread.
-    // shortcut: Windows names none, so a monitor that takes another's rectangle passes for it;
-    // name its monitors here and check the name in the worker (OSC-1994).
+    /// Every monitor and its name, for a hold's release to name the one under its pointer; none
+    /// when they can't be read. It takes milliseconds, so it runs on the blocking pool from the
+    /// hold's start. Without it, the keys name the display as they read the pointer.
+    const MONITORS: Option<fn() -> Option<Vec<Monitor>>> = None;
+
+    /// Where the pointer is, with the display it's on named as it's read, so that another one can't
+    /// pass for it once the displays change; no name where the system has none. Any thread.
     fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
         Self::cursor().map(|point| (ReleasePointer(point), None))
     }

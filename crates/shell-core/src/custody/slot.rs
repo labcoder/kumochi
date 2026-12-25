@@ -63,6 +63,8 @@ pub(super) struct Claim {
     /// The brain turned it down, and its words aren't home yet: a hold's, on the other pipe, aren't
     /// here, or a clear or erase of them is unanswered.
     pub(super) over: Option<Back>,
+    /// The brain said it didn't store it, and the failure that goes with that hasn't come.
+    pub(super) unkept: bool,
     /// A hold's turn, not a press's: `sent` is empty until the brain says what it heard.
     pub(super) spoken: Option<Spoken>,
 }
@@ -117,6 +119,7 @@ impl fmt::Debug for Claim {
             .field("local", &self.sent.local)
             .field("len", &self.sent.words.len())
             .field("over", &self.over)
+            .field("unkept", &self.unkept)
             .field("spoken", &self.spoken)
             .finish()
     }
@@ -377,14 +380,22 @@ impl Slot {
     }
 
     /// The brain turned down the words that just came home: they are the item, also while a write
-    /// carries it into the field, a fill on its way there, or else the draft.
+    /// carries it into the field, a fill on its way there, or else the draft. An item some of whose words
+    /// may be delivered goes on saying so.
     pub(super) fn turned_down(&mut self, reason: Option<ErrorKey>) {
         let back = Back::Turn(reason);
         match (&mut self.unsent, &mut self.out) {
+            (Some(item), _) if item.back == Some(Back::Unknown) => {}
             (Some(item), _) => item.back = Some(back),
             (None, Some(out)) if out.purpose == Purpose::Fill => out.back = back,
             (None, _) => self.given_back = Some((self.generation, back, false)),
         }
+    }
+
+    /// Whether words that come home now would wait with others that already say what became of them: the
+    /// item, or a fill, which joins it if its field doesn't take it.
+    pub(super) fn joins(&self) -> bool {
+        self.unsent.is_some() || (self.out.as_ref()).is_some_and(|out| out.purpose == Purpose::Fill)
     }
 
     /// The hold whose words just came home had a picture, which didn't: it is told of wherever
@@ -899,7 +910,7 @@ impl Slot {
             let rest = rest.strip_prefix("\n\n").unwrap_or(rest);
             (!rest.is_empty()).then(|| Unsent {
                 words: rest.into(),
-                back: None,
+                back: item.back.filter(|back| *back == Back::Unknown),
                 // Never below zero: ending an item withdraws its carry, and one kept only gains.
                 pictures: item.pictures - out.pictures,
                 ..item
@@ -1021,22 +1032,30 @@ impl Slot {
         }
     }
 
-    /// `draft` becomes the unsent item, after any it already holds.
+    /// `draft` becomes the unsent item, after any it already holds. Once some of its words may be
+    /// delivered, all of it says so.
     fn keep(&mut self, why: Why, draft: Draft) {
         let Draft { words, local } = draft;
+        let unknown = [Some(why), self.unsent.as_ref().map(|item| item.why)]
+            .contains(&Some(Why::DeliveryUnknown));
+        let back = unknown.then_some(Back::Unknown);
         self.unsent = Some(match self.unsent.take() {
             Some(item) => Unsent {
                 words: join(item.words, &words),
-                why: item.why,
+                why: if unknown {
+                    Why::DeliveryUnknown
+                } else {
+                    item.why
+                },
                 local: item.local || local,
-                back: item.back,
+                back: back.or(item.back),
                 pictures: item.pictures,
             },
             None => Unsent {
                 words,
                 why,
                 local,
-                back: None,
+                back,
                 pictures: 0,
             },
         });

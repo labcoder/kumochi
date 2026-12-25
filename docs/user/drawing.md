@@ -109,7 +109,9 @@ Drawings appear on the main display, over your other windows. They never take fo
 clicks, so the app underneath keeps working. While one is on screen, Esc clears it
 (see [Esc](escape.md)). Kumochi centers each drawing in the free area beside its panel,
 shrinks it to fit, or enlarges it up to twice its canvas size when there is room. A drawing
-uses its declared canvas, or its content bounds when no canvas size was given. When a new drawing
+uses its declared canvas, or its content bounds when no canvas size was given. What already shows
+stays where it is as the next steps appear, unless a later step doesn't fit; then the drawing moves
+once to make room. When a new drawing
 is added next to one that stays, it takes free room beside it, or beside what that one shows
 when its canvas leaves none. With too little room for both, as with the chat open on a 2560 × 1440
 display, the new one is drawn smaller, down to 60% of its usual size. If it would have to be

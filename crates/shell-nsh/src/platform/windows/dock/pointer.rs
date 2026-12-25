@@ -232,7 +232,7 @@ impl Pointer {
         self.rules.area(g)
     }
 
-    /// Fits the dock to its words if they changed while the pointer held it and it has let go.
+    /// Fits the dock to its sizes if they changed while the pointer held it and it has let go.
     fn fit(&self) {
         if self.geometry.get().is_some_and(|g| self.area(g) != g.area) {
             super::place_again();

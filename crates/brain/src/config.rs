@@ -48,6 +48,7 @@ const APPEARANCE: &str = "appearance";
 const LOOK: &str = "look";
 const BACKDROP: &str = "backdrop";
 const KUMO_RATE: &str = "kumo_rate";
+const DOCK_WIDTH: &str = "dock_width";
 const VOICE: &str = "voice";
 const MICROPHONE: &str = "microphone";
 const TALK_BACK: &str = "talk_back";
@@ -510,24 +511,10 @@ impl Config {
             SettingsOp::SetUserName(None) => {
                 table.remove(USER_NAME);
             }
-            SettingsOp::SetLook(look) => {
-                appearance_mut(&mut table).insert(
-                    LOOK.to_owned(),
-                    Value::try_from(look).expect("a look is a string"),
-                );
-            }
-            SettingsOp::SetBackdrop(backdrop) => {
-                appearance_mut(&mut table).insert(
-                    BACKDROP.to_owned(),
-                    Value::try_from(backdrop).expect("a backdrop is a string"),
-                );
-            }
-            SettingsOp::SetKumoRate(rate) => {
-                appearance_mut(&mut table).insert(
-                    KUMO_RATE.to_owned(),
-                    Value::try_from(rate).expect("a Kumo rate is a string"),
-                );
-            }
+            SettingsOp::SetLook(look) => set_appearance(&mut table, LOOK, look),
+            SettingsOp::SetBackdrop(backdrop) => set_appearance(&mut table, BACKDROP, backdrop),
+            SettingsOp::SetKumoRate(rate) => set_appearance(&mut table, KUMO_RATE, rate),
+            SettingsOp::SetDockWidth(width) => set_appearance(&mut table, DOCK_WIDTH, width),
             SettingsOp::FinishOnboarding => {
                 table.insert(ONBOARDED.to_owned(), Value::Boolean(true));
                 table.remove(ONBOARDING_FROM);
@@ -756,14 +743,19 @@ impl Pending {
     }
 }
 
-fn appearance_mut(table: &mut Table) -> &mut Table {
+/// Saves one appearance choice, leaving the others as they are.
+fn set_appearance(table: &mut Table, key: &str, choice: impl serde::Serialize) {
+    let choice = Value::try_from(choice).expect("an appearance choice is a string");
     let value = table
         .entry(APPEARANCE)
         .or_insert_with(|| Value::Table(Table::new()));
     if !value.is_table() {
         *value = Value::Table(Table::new());
     }
-    value.as_table_mut().expect("appearance holds a table")
+    value
+        .as_table_mut()
+        .expect("appearance holds a table")
+        .insert(key.to_owned(), choice);
 }
 
 fn appearance_of(table: &Table) -> AppearanceSettings {
@@ -782,10 +774,15 @@ fn appearance_of(table: &Table) -> AppearanceSettings {
         .get(KUMO_RATE)
         .and_then(|value| value.clone().try_into().ok())
         .unwrap_or_default();
+    let dock_width = section
+        .get(DOCK_WIDTH)
+        .and_then(|value| value.clone().try_into().ok())
+        .unwrap_or_default();
     AppearanceSettings {
         look,
         backdrop,
         kumo_rate,
+        dock_width,
     }
 }
 

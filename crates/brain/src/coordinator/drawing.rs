@@ -175,6 +175,13 @@ impl Coordinator {
         self.drawing_held.clear();
     }
 
+    /// Whether a pending delete holds back a step `run` drew.
+    pub(super) fn holds_step(&self, run: RunId) -> bool {
+        self.drawing_held.iter().any(|(_, frame, _)| {
+            matches!(frame, DataToShell::SceneStepCommit { run: source, .. } if *source == run)
+        })
+    }
+
     pub(super) fn data_end(&mut self, run: RunId, thread: ThreadId, effects: &mut Vec<Effect>) {
         if let Some((_, _, end)) = self.drawing_held.iter_mut().rfind(|(owner, frame, _)| {
             *owner == thread

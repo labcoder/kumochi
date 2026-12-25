@@ -619,6 +619,22 @@ fn a_growing_step_replaces_the_fit_once_and_removal_does_not_shrink_it() {
     }
 }
 
+/// The shell asks this at each frame while a finished drawing's step waits.
+#[test]
+fn asking_where_a_waiting_step_will_show_allocates_nothing() {
+    let boxes = |right: u16| {
+        json!([{"shape":{"id":"a","kind":"rect","box":[0,0,100,100]}},
+            {"shape":{"id":"b","kind":"rect","box":[right,0,100,100]}}])
+    };
+    let [shown, next] = [0, 200].map(|right| picture(header(None), &boxes(right)));
+    let mut view = SceneView::new(&shown, 1);
+    assert!(view.set_stage(rect(0.0, 0.0, 2000.0, 1000.0)));
+    let (after, allocations) = allocation::count(|| view.after(&next, &next));
+    let [_, (card, _)] = after.expect("a card");
+    assert_eq!(card, CardRect(rect(832.0, 332.0, 736.0, 336.0)));
+    assert_eq!(allocations, 0);
+}
+
 /// A drawing's name, its declared canvas, and each step's body with the transform and card it gives.
 type Fitted = (
     &'static str,

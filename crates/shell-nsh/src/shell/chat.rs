@@ -1156,6 +1156,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
             | DataToShell::ReplyUnsegmented { .. }
+            | DataToShell::ReplyWritten { .. }
             | DataToShell::ThreadList { .. }
             | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
@@ -1471,13 +1472,15 @@ impl Shell {
                 kept,
             } => {
                 if self.holds_pair(generation) {
-                    if kept {
+                    let pair = generation;
+                    let heard = if kept {
                         m.runs.turn_kept(run);
-                        let pair = generation;
-                        m.box_heard(Some(Heard::Kept { pair, run }), None);
+                        Heard::Kept { pair, run }
                     } else {
                         m.runs.turn_unkept(run);
-                    }
+                        Heard::Unkept { pair, run }
+                    };
+                    m.box_heard(Some(heard), None);
                 }
                 return None;
             }
@@ -1582,7 +1585,8 @@ impl Shell {
             | DataToShell::ReplyMood { .. }
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
-            | DataToShell::ReplyUnsegmented { .. } => {
+            | DataToShell::ReplyUnsegmented { .. }
+            | DataToShell::ReplyWritten { .. } => {
                 let before = m.answer();
                 let prefix = |s: &Shown| (s.text.len().min(s.pacing.revealed()), s.cut);
                 let old_prefix = m.runs.shown().map(prefix);

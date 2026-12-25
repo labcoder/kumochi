@@ -80,6 +80,7 @@ impl Component for Ground {
                 look: theme::Look::Dusk,
                 backdrop: Backdrop::Blurred,
                 kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
+                ..AppearanceSettings::default()
             },
             None,
         );
@@ -2066,6 +2067,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
                 look: theme::Look::Day,
                 backdrop: Backdrop::Solid,
                 kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
+                ..AppearanceSettings::default()
             }),
         ),
         (
@@ -2074,6 +2076,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
                 look: theme::Look::Day,
                 backdrop: Backdrop::Blurred,
                 kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
+                ..AppearanceSettings::default()
             }),
         ),
         (300, Choice::Drawable(Backdrop::Solid)),
@@ -2085,6 +2088,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
                 look: theme::Look::Day,
                 backdrop: Backdrop::Glass,
                 kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
+                ..AppearanceSettings::default()
             }),
         ),
         (700, Choice::Drawable(Backdrop::Solid)),

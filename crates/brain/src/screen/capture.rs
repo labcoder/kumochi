@@ -45,11 +45,11 @@ pub(crate) struct Acquired {
 /// One display capture. Windows: Windows Graphics Capture. macOS: `ScreenCaptureKit`'s
 /// `SCScreenshotManager`, with Kumochi excluded from the display's content filter.
 pub(crate) trait Capturer {
-    /// Fills `frame` through [`RawFrame::begin`] with one frame of the monitor nearest `point`,
+    /// Fills `frame` through [`RawFrame::begin`] with one frame of the monitor that holds `point`,
     /// pointer included, and returns the monitor's physical bounds. Check `deadline` before
     /// sampling and while waiting; a wake clock that pauses during sleep cannot stand in for its
-    /// stamp. `display` is the monitor the shell read under `point`: macOS refuses unless it is the
-    /// one there, and a release that names none; Windows is sent none.
+    /// stamp. `display` is the monitor the shell read under `point`: a capture refuses unless it is
+    /// the one there. macOS also refuses a release that names none.
     /// `excluded` is the stamp the shell took once Kumochi's windows were kept out of capture, and
     /// `shell` is the connected shell's process. How a platform keeps Kumochi out of the frame
     /// differs:
@@ -67,8 +67,8 @@ pub(crate) trait Capturer {
     /// # Errors
     /// `Expired` for a zero exclusion stamp or, on Windows, when no frame drawn late enough
     /// arrived in time; `Excluded` on macOS as above; `DisplayChanged` when the monitor's
-    /// geometry moved or, on macOS, isn't the one named; `Mirrored` on macOS for a mirrored
-    /// one; a numeric fault; or `Retire` when it can't show its capture stopped.
+    /// geometry moved, none holds `point` or it isn't the one named; `Mirrored` on macOS for a
+    /// mirrored one; a numeric fault; or `Retire` when it can't show its capture stopped.
     fn capture_display(
         &mut self,
         _point: PhysicalPoint,

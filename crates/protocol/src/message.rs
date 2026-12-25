@@ -74,9 +74,10 @@ pub use scenes::{
 };
 pub use settings::{
     AppearanceSettings, AssistantName, Backdrop, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS,
-    DEFAULT_SHOW_SCREEN, DEFAULT_WARN_ON_WORKING_QUIT, DockEdge, DockPosition, HelpError,
-    HelpInstructions, KumoRate, Look, MAX_HELP_CHARS, MAX_NAME_CHARS, MaxFrameRate, MicrophoneId,
-    NameError, NotACap, OnboardingStep, Permille, SettingsOp, SettingsView, SttUnload, UserName,
+    DEFAULT_SHOW_SCREEN, DEFAULT_WARN_ON_WORKING_QUIT, DockEdge, DockPosition, DockWidth,
+    HelpError, HelpInstructions, KumoRate, Look, MAX_HELP_CHARS, MAX_NAME_CHARS, MaxFrameRate,
+    MicrophoneId, NameError, NotACap, OnboardingStep, Permille, SettingsOp, SettingsView,
+    SttUnload, UserName,
 };
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
@@ -785,6 +786,14 @@ pub enum ControlToBrain {
         gesture: GestureId,
         /// The app's own name.
         app: AppName,
+    },
+    /// The first Esc or a hold over a run told [`DataToShell::ReplyWritten`]: only its speech ends,
+    /// and its drawing goes on. The run ends `Done` once the shell's [`Self::SpeechStopped`] says
+    /// its output is quiet. A run still being written goes on unspoken, and one already over
+    /// changes nothing. Appended.
+    StopSpeech {
+        /// The run.
+        run: RunId,
     },
 }
 
@@ -1790,6 +1799,12 @@ pub enum DataToShell {
         text_start: u32,
         /// Exclusive end in run-global delivered UTF-8 bytes.
         text_end: u32,
+    },
+    /// The run's answer is fully written: no text or drawing step follows, only the rest of its
+    /// speech and its [`Self::RunEnd`]. A run whose speech is already final sends none.
+    ReplyWritten {
+        /// The run.
+        run: RunId,
     },
 }
 

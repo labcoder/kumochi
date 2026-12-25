@@ -191,7 +191,7 @@ impl Scene {
         }
         let ahead = self.ready.iter();
         ahead
-            .filter_map(|ready| self.view.after(&ready.step.after))
+            .filter_map(|ready| self.view.after(&ready.step.after, self.tip()))
             .fold(now, |all, next| {
                 Some(all.map_or(next, |all| [0, 1].map(|card| joined(all[card], next[card]))))
             })

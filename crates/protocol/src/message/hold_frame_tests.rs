@@ -453,8 +453,8 @@ fn spoken_replies_default_appends_a_redacted_settings_snapshot() {
     });
     let bytes = postcard::to_allocvec(&message).unwrap();
     assert_eq!(bytes[0], 37);
-    round_trip(&message, Pipe::Control, 40);
-    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 40);
+    round_trip(&message, Pipe::Control, 41);
+    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 41);
     let debug = format!("{message:?}");
     assert!(!debug.contains(name));
     assert!(!debug.contains(&format!("{:?}", name.as_bytes())));

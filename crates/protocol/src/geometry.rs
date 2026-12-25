@@ -5,6 +5,7 @@ use std::num::{NonZeroU8, NonZeroU64};
 
 use serde::{Deserialize, Serialize};
 
+pub mod monitor;
 pub mod quartz;
 
 /// A point in the encoded overview, relative to its top-left corner.

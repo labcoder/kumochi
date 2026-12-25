@@ -530,8 +530,9 @@ already held is dropped.
 | Kept (`TurnKept` with `kept`; `HoldStored` for a hold's, by gesture) | pair and run | The claim ends: the words are in the chat, whatever the answer does next. The promotion to the thread its own run named is confirmed, and no other: a turn stopped before its name may have moved with a later one from the same New draft. `HoldStored` comes on the data pipe, so it may be read before the control pipe names the run: the live hold keeps it, and confirms the promotion when the run is named. |
 | Shown stored (`shown_stored`): text, work, a step or a notice from the run, its move to the model on this computer, or a history page naming it (`LinkEvent::shows_stored`); a list row or a notice of the task the turn made (`LinkEvent::lists`) | pair and run; pair and thread for a row | As kept, since the brain asks the model nothing before the turn is stored. The receipt may have gone down with the other pipe; a hold's goes ahead of its run's data on the same one, so only the control events count for it. A row proves only the turn that made its task. Output read before its run is named isn't counted, so if the rest is lost those words can come back as delivery unknown though they were saved. |
 | Thinking, `RunEnd` and what a hold's screen carried | — | Nothing: they come for a turn never stored too. |
-| Never kept (`TurnKept` without it), then failed (`End::Unkept`; `End::UnkeptLocal` when the error is the model server's on this computer, whose words they then stay) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends or is lost. |
-| The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
+| Never kept (`TurnKept` without it; `Heard::Unkept`) | pair and run | Nothing yet: the failure that goes with it may say why. The claim remembers it, so a loss before that failure still brings a typed turn's words home as not sent. Words that join others behind Restore, or beside a fill on its way, leave what those already say; if any of an item's words may be delivered, all of it says so, whatever joins it or is said of it later, and once restored. A hold's loss always says it wasn't sent. |
+| Then failed (`End::Unkept`; `End::UnkeptLocal` when the error is the model server's on this computer, whose words they then stay) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends or is lost. |
+| The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown, or as not sent when it is a typed turn the brain said it never kept. Nothing is sent. |
 | The pair is lost with a clear of Kumo's chat or an erase unanswered (`forget_sent`, told first) | slot | It may have happened, so what it covers never comes home: the claims of Kumo's slot, or of every slot for an erase, end with nothing to return, and their unsent items go. It may not have, so editors and drafts stay. A refused clear or erase covers nothing. |
 | Answering or done | pair and run | The claim ends, and a promoted New is confirmed. |
 | Failed or interrupted before the brain's word (`End::Other`) | pair and run | The claim waits: the word can still come, since a stopped or replaced run ends before its write is answered. A canned press's ends. |
@@ -622,7 +623,7 @@ A hold stopped before the brain recognized it has no words to give back.
 `given_back(slot)` says what brought the slot's draft back (`Back`), while the draft is those words, untouched
 as far as custody has heard: such a hold, a turn the brain turned down, with its reason if it gave one, or a
 typed turn a lost brain never answered for (`Back::Unknown`), when the words went back into an untouched box
-or its parked draft. A lost picture never hides that last one, and a committed clear of Kumo's chat ends it,
+or its parked draft, or a Restore put them there. A lost picture never hides that last one, and a committed clear of Kumo's chat ends it,
 since there is no history left to check. The
 draft still stands at the generation they landed at, with no edits counted. It outlives a leave and a
 takeover. An edit, any other draft and a send end it, as does a `Reminder` for them ("Words for the model on
@@ -651,7 +652,7 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   kept turn's answer can fail with the same one.
 - Every settle calls `box_settle(pair)`, which first gives back any permit the pump dropped untaken, then
   calls `paired(pair)` with the generation of the session the shell still has: whatever custody holds on
-  any other pair comes home as delivery unknown. A dead pair's session closes, and wakes the pump, before
+  any other pair is lost, and its words come home. A dead pair's session closes, and wakes the pump, before
   the link's loss is heard, and the brain's last frames can still be queued then. So a closed session
   stays the shell's until `LinkEvent::State`, a new `Connected` or the shell's own end of the pair, and
   neither a hold on it nor its words are lost before that. Until then the brain's last frames on it settle

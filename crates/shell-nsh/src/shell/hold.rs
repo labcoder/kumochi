@@ -7,8 +7,10 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, VisibleTrail};
 use kumochi_protocol::message::{
     CaptureFor, ControlToBrain, DataToShell, GestureId, HoldStatus, LeaseGeneration, Phase, RunId,
@@ -23,6 +25,7 @@ use kumochi_shell_core::link::policy::{
 use kumochi_shell_core::platform::microphone::{
     Finalization, Generation, MicError, MicOwner, Reserved, Running, StopReason,
 };
+use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
 use kumochi_shell_core::presenter::owner::{Port, scene_effects};
@@ -53,6 +56,9 @@ pub(super) struct HoldOwner {
     pub(super) state: State,
     gates: Gates,
     picture: Option<WaitingPicture>,
+    /// The monitors as the last screen hold started.
+    listing: Option<Listing>,
+    unnamed: Option<Unnamed>,
     /// The gates' next deadline, as the pump was last asked to wake for it.
     wake: Option<Instant>,
     /// The hold whose keys hold the talk Esc.
@@ -256,6 +262,50 @@ struct WaitingPicture {
     deadline: Instant,
 }
 
+/// How long a release waits for its monitors before it goes without a name.
+const LIST_WAIT: Duration = Duration::from_millis(250);
+
+/// The monitors a hold's release takes its name from, listed off the engine thread from the hold's
+/// start. The pointer read as the keys come up is placed on them, and the screen worker refuses
+/// unless the same monitor is still there.
+struct Listing {
+    gesture: GestureId,
+    /// Set once the layout they were listed in changes.
+    layout: Option<Changed>,
+    /// Ready with none when they couldn't be read.
+    monitors: Poll<Option<Vec<Monitor>>>,
+}
+
+impl Listing {
+    fn moved(&self) -> bool {
+        self.layout.as_ref().is_none_or(Changed::is_set)
+    }
+}
+
+/// A hold's release whose picture waits for its monitors.
+struct Unnamed {
+    cover: Cover,
+    held: TalkHeld,
+    keys: Option<u64>,
+    picture: (ReleaseTarget, VisibleTrail),
+    deadline: Instant,
+}
+
+impl HoldOwner {
+    /// Takes the monitors listed for `gesture`, unless its release stopped waiting for them.
+    pub(super) fn listed(&mut self, gesture: GestureId, monitors: Option<Vec<Monitor>>) {
+        if let Some(listing) = self.listing_of(gesture)
+            && listing.monitors.is_pending()
+        {
+            listing.monitors = Poll::Ready(monitors);
+        }
+    }
+
+    fn listing_of(&mut self, gesture: GestureId) -> Option<&mut Listing> {
+        (self.listing.as_mut()).filter(|listing| listing.gesture == gesture)
+    }
+}
+
 impl HoldCover {
     pub(super) fn gesture(&self) -> GestureId {
         self.cover.gesture
@@ -393,12 +443,9 @@ impl Shell {
                     offer,
                 );
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
-                // A shell that refuses the chord's hold and typing panel opens no peek from it.
-                if !self.inert() && !matches!(self.page, Page::Welcome(_)) && !self.link_stopped() {
-                    self.owed.push(Owed::Next(Next::ChordDown));
-                }
-                return;
+                return self.chord_down();
             }
+            HoldKey::OverSpeech => return self.chord_down(),
             HoldKey::Recognized {
                 gesture,
                 generation,
@@ -506,6 +553,14 @@ impl Shell {
         self.apply_hold(steps, now);
     }
 
+    /// The root hears of the chord's key-down, unless this shell refuses the chord's hold and typing
+    /// panel, and so opens no peek from it.
+    fn chord_down(&mut self) {
+        if !self.inert() && !matches!(self.page, Page::Welcome(_)) && !self.link_stopped() {
+            self.owed.push(Owed::Next(Next::ChordDown));
+        }
+    }
+
     /// Tells the brain the app a released hold's new task is linked to, before the `KeyUp` that
     /// sends its words. False when there is one and it couldn't go, so the words mustn't either.
     fn name_hold_app(&self, gesture: GestureId) -> bool {
@@ -597,6 +652,21 @@ impl Shell {
             }
         });
         self.apply_hold(steps, Instant::now());
+    }
+
+    /// A press of Esc is a hold's: one pending, or one waiting on the speech it cut.
+    pub(super) fn hold_takes_escape(&self) -> bool {
+        self.hold.state.escape_owner().is_some() || self.hold.barge.gesture().is_some()
+    }
+
+    /// Esc ends the hold that takes it. The owner hasn't heard of one that only waits, so that one
+    /// ends as its keys' own Esc ends it, and its notice stays.
+    pub(super) fn hold_escape(&mut self, now: Instant) {
+        if self.hold.state.escape_owner().is_some() {
+            return self.hold_cancel();
+        }
+        let steps = self.hold.barge.drop_hold(&self.hold.gates, None);
+        self.apply_barge(steps, now);
     }
 
     /// Any cancel: the pending hold ends, or a standing notice clears.
@@ -1170,7 +1240,9 @@ impl Shell {
     }
 
     pub(super) fn picture_due(&self) -> Option<Instant> {
-        self.hold.picture.as_ref().map(|waiting| waiting.deadline)
+        let picture = self.hold.picture.as_ref().map(|waiting| waiting.deadline);
+        let unnamed = self.hold.unnamed.as_ref().map(|waiting| waiting.deadline);
+        picture.into_iter().chain(unnamed).min()
     }
 
     pub(super) fn frozen_picture_pending(&self) -> bool {
@@ -1181,6 +1253,7 @@ impl Shell {
     }
 
     pub(super) fn settle_picture(&mut self, now: Instant) {
+        self.settle_unnamed(now);
         let Some(waiting) = self.hold.picture.take() else {
             return;
         };
@@ -1221,6 +1294,43 @@ impl Shell {
         );
     }
 
+    /// A release that waited for its monitors goes on once they are listed, its hold has ended or
+    /// its wait is over.
+    fn settle_unnamed(&mut self, now: Instant) {
+        let Some(waiting) = self.hold.unnamed.take() else {
+            return;
+        };
+        let gesture = waiting.cover.gesture;
+        let live = !self.quit
+            && self.keys.heard()
+            && waiting.keys == Some(self.keys.stamp)
+            && self.hold.state.live(gesture);
+        let picture = match self.hold.listing_of(gesture).filter(|_| live) {
+            Some(listing) => {
+                if listing.monitors.is_pending() && !listing.moved() {
+                    if now < waiting.deadline {
+                        self.hold.unnamed = Some(waiting);
+                        return;
+                    }
+                    listing.monitors = Poll::Ready(None);
+                }
+                Some(waiting.picture)
+            }
+            None => None,
+        };
+        self.cover_picture(
+            waiting.cover,
+            None,
+            waiting.held,
+            waiting.keys,
+            picture,
+            now,
+        );
+    }
+
+    /// Asks for the cover a release's `picture` needs, once the monitor under its pointer has its
+    /// name. A layout that changed since the hold started leaves the picture out: the point and the
+    /// monitors would be of two layouts. Monitors that couldn't be read leave the name out.
     fn cover_picture(
         &mut self,
         cover: Cover,
@@ -1230,6 +1340,30 @@ impl Shell {
         picture: Option<(ReleaseTarget, VisibleTrail)>,
         now: Instant,
     ) {
+        let (display, picture) = match (self.hold.listing_of(cover.gesture), picture) {
+            (Some(listing), Some(_)) if listing.moved() => (None, None),
+            (Some(listing), Some(picture)) => match &listing.monitors {
+                Poll::Pending => {
+                    self.hold.unnamed = Some(Unnamed {
+                        cover,
+                        held,
+                        keys,
+                        picture,
+                        deadline: now + LIST_WAIT,
+                    });
+                    return;
+                }
+                Poll::Ready(Some(monitors)) => {
+                    let on = |monitor: &&Monitor| monitor.bounds.contains(cover.pointer());
+                    match monitors.iter().find(on) {
+                        Some(monitor) => (monitor.name, Some(picture)),
+                        None => (None, None),
+                    }
+                }
+                Poll::Ready(None) => (display, Some(picture)),
+            },
+            (_, picture) => (display, picture),
+        };
         let input = CaptureFor::Gesture(cover.gesture);
         let target = picture.as_ref().map(|(target, _)| *target);
         let ink = picture.map(|(_, ink)| (ink, display));
@@ -1374,6 +1508,14 @@ impl Shell {
         });
         if opened && let Scenes::Drawn(drawings) = &mut self.scenes {
             drawings.begin_line(gesture);
+            if pictured && drawings.lists_monitors {
+                self.hold.listing = Some(Listing {
+                    gesture,
+                    layout: self.display.clone(),
+                    monitors: Poll::Pending,
+                });
+                self.owed.push(Owed::Next(Next::Monitors(gesture)));
+            }
         }
         self.apply_hold(steps, now);
     }

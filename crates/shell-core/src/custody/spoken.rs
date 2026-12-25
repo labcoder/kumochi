@@ -205,6 +205,7 @@ impl Custody {
                 local: false,
             },
             over: None,
+            unkept: false,
             spoken: Some(Spoken {
                 gesture,
                 to,

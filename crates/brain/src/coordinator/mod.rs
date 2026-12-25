@@ -26,6 +26,8 @@ mod inline;
 mod job;
 mod lease;
 mod model_choice;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+mod narrated_run;
 mod owner;
 mod preview;
 mod provider_draw;
@@ -80,6 +82,8 @@ pub use job::{JobBuilt, JobKey, JobKind, JobOutput, ReadJob};
 pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
 pub use model_choice::ModelRead;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use narrated_run::NarratedRun;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
 pub use store_op::{Audience, LocalArrival, ReplyText, Served, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
@@ -306,6 +310,11 @@ pub enum Input {
         run: RunId,
         /// Indices of the steps whose entrance had finished.
         revealed: Vec<u32>,
+    },
+    /// The shell stopped only the voice of `run`: the run and its drawing go on without it.
+    StopSpeech {
+        /// The run whose speech stopped.
+        run: RunId,
     },
     /// The engine answering an admitted build produced something.
     Engine {
@@ -1648,6 +1657,10 @@ impl Coordinator {
                     Notify::Shell,
                     &mut effects,
                 );
+            }
+            Input::StopSpeech { run } => {
+                let current = self.current(run)?;
+                speech::revoke(current, crate::voice::reply::Revoker::Shell, &mut effects);
             }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,

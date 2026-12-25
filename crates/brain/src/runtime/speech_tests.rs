@@ -161,8 +161,9 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
         let (mut scene, mut committed, mut announced, mut scene_ended) =
             (None, false, false, false);
         let (mut hint_on, mut reply_bytes, mut hint_end) = (false, 0, None);
+        let mut written = false;
         let mut plain_pcm = Vec::new();
-        while !(announced && scene_ended && plain_pcm.len() == 2) {
+        while !(written && plain_pcm.len() == 2) {
             let frame = shell.data().await;
             shell
                 .credit(frame::encode(&frame, Pipe::Data).unwrap().len())
@@ -251,6 +252,11 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                 } => {
                     assert_eq!((owner, Some(id), complete), (run, scene, true));
                     assert!(!std::mem::replace(&mut scene_ended, true));
+                }
+                DataToShell::ReplyWritten { run: owner } => {
+                    assert_eq!(owner, run);
+                    assert!(announced && scene_ended, "after the last step");
+                    assert!(!std::mem::replace(&mut written, true));
                 }
                 DataToShell::SpeechPcm(SpeechPcm {
                     segment: SegmentId(0),
@@ -356,7 +362,7 @@ async fn a_spoken_answer_streams_through_the_pump_and_ends_done_once_played() {
             })
         };
         let mut frames = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             frames.push(shell.data().await);
         }
         assert_eq!(
@@ -373,6 +379,7 @@ async fn a_spoken_answer_streams_through_the_pump_and_ends_done_once_played() {
                     start: kumochi_protocol::message::SegmentStart::Plain,
                     output_generation: kumochi_protocol::message::OutputGeneration(1),
                 },
+                DataToShell::ReplyWritten { run },
                 pcm(0, vec![0; 240], None),
                 pcm(1, Vec::new(), Some(240)),
             ]

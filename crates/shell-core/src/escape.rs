@@ -129,6 +129,20 @@ pub enum SpeechStop {
     Speaker,
     /// The run is fenced and the brain told, then its speaker stops.
     Run,
+    /// As [`Self::Run`], except that a fully written run loses only its voice
+    /// ([`Runs::quiet_run`]).
+    Voice,
+}
+
+impl SpeechStop {
+    /// This stop as Esc or a hold asks it: a typed question ends the old answer's drawing too.
+    #[must_use]
+    pub fn sparing_the_drawing(self) -> Self {
+        match self {
+            Self::Run => Self::Voice,
+            other => other,
+        }
+    }
 }
 
 /// What the shell knows is moving or on screen.
@@ -216,14 +230,26 @@ fn presenter_clears(presenter: &Presenter) -> bool {
 }
 
 /// The run Esc's stop would stop at `now`: the moving run, else the one whose drawing still
-/// moves.
+/// moves. A written run whose voice was stopped here counts only while a drawing has work left.
 pub fn moving_run(runs: &Runs, presenter: &Presenter, now: Instant) -> Option<RunId> {
-    runs.stoppable()
+    runs.moving()
+        .or_else(|| quieted_run(runs, presenter, now))
         .map(|run| drawing_stop_target(presenter, run, now).unwrap_or(run))
         .or_else(|| {
             let moving = presenter.live_work(now);
             presenter.stoppable_run().filter(|_| moving)
         })
+}
+
+/// The written run whose voice was stopped here, while its own drawing has work left for Esc to
+/// end.
+fn quieted_run(runs: &Runs, presenter: &Presenter, now: Instant) -> Option<RunId> {
+    let drawn = presenter
+        .stoppable_run()
+        .filter(|_| presenter.live_work(now));
+    runs.stoppable()
+        .filter(|_| runs.moving().is_none())
+        .filter(|&run| drawn == Some(run))
 }
 
 fn drawing_stop_target(presenter: &Presenter, run: RunId, now: Instant) -> Option<RunId> {
@@ -253,6 +279,8 @@ pub fn run_stop(presenter: &Presenter, message: ControlToBrain, now: Instant) ->
 pub enum MovingStop {
     /// The moving run is fenced; resolve its stop against the drawings at delivery.
     Run(ControlToBrain),
+    /// The moving run is fully written: tell its `StopSpeech`, and leave its drawing.
+    Voice(ControlToBrain),
     /// Only a drawing moves: place the drawings, then [`stop_drawing`].
     Drawing,
     Idle,
@@ -264,11 +292,14 @@ pub fn stop_moving(
     presenter: &Presenter,
     now: Instant,
 ) -> (MovingStop, Option<ControlToBrain>) {
+    let quieted = quieted_run(runs, presenter, now);
     let stopped = runs.stop();
-    let stop = match stopped.run {
-        Some(message) => MovingStop::Run(message),
-        None if presenter.live_work(now) => MovingStop::Drawing,
-        None => MovingStop::Idle,
+    let run = stopped.run.or_else(|| runs.fence_run(quieted?));
+    let stop = match (run, stopped.voice) {
+        (Some(message), _) => MovingStop::Run(message),
+        (None, Some(message)) => MovingStop::Voice(message),
+        (None, None) if presenter.live_work(now) => MovingStop::Drawing,
+        (None, None) => MovingStop::Idle,
     };
     (stop, stopped.pictured)
 }
@@ -710,6 +741,51 @@ mod tests {
             stop_drawing(&mut presenter, now).is_none(),
             "no drawing run to stop"
         );
+    }
+
+    /// Esc for a turn still waiting leaves a written answer with nothing left to draw to end done.
+    /// Mutation: fence a quieted run whether or not a drawing has work left.
+    #[test]
+    fn a_quieted_answer_with_no_drawing_left_gives_esc_nothing_to_stop() {
+        let mut runs = Runs::default();
+        let presenter = presenter();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        runs.apply_data(DataToShell::ReplyWritten { run: ANSWER }, 1);
+        let now = Instant::now();
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Voice(ControlToBrain::StopSpeech { run: ANSWER })
+        ));
+        assert_eq!(moving_run(&runs, &presenter, now), None);
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Idle
+        ));
+        assert!(!runs.output_fenced(ANSWER));
+    }
+
+    /// With an older answer's drawing still moving, the next Esc ends that drawing and leaves the
+    /// quieted answer, which drew nothing, to end done. Mutation: fence a quieted run while any
+    /// drawing has work left.
+    #[test]
+    fn an_older_drawing_does_not_make_a_quieted_answer_count_as_stopped() {
+        let (mut presenter, now) = live();
+        let older = RunId(ANSWER.0 - 1);
+        begin(&mut presenter, MARKED, now);
+        commit_as(&mut presenter, older, MARKED, 0, rect("target"), now).expect("an older drawing");
+        let mut runs = Runs::default();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        runs.apply_data(DataToShell::ReplyWritten { run: ANSWER }, 1);
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Voice(ControlToBrain::StopSpeech { run: ANSWER })
+        ));
+        assert_eq!(moving_run(&runs, &presenter, now), Some(older));
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Drawing
+        ));
+        assert!(!runs.output_fenced(ANSWER));
     }
 
     #[test]

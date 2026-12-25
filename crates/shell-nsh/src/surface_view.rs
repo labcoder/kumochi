@@ -461,6 +461,7 @@ impl ChatMount {
         moves: chat_view::Moves,
         connections: impl Fn() + 'static,
         room: typing_view::Room,
+        host: HostKind,
     ) -> (impl IntoElement, impl IntoElement) {
         let Self {
             conversation,
@@ -487,7 +488,7 @@ impl ChatMount {
                 drop(natives.try_send(NativeEvent::Chat(visit, input)));
             },
             connections,
-            (moves, room),
+            (moves, room, host),
         );
         (
             view()
@@ -682,8 +683,9 @@ fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
         .accessibility_elements_hidden(inactive)
 }
 
+/// Which of the two hosts shows the tabs.
 #[derive(Clone, Copy)]
-enum HostKind {
+pub(crate) enum HostKind {
     Panel,
     Window,
 }
@@ -921,6 +923,7 @@ impl Mount {
                     },
                     open_connections,
                     room,
+                    host,
                 )
             })
             .unzip();

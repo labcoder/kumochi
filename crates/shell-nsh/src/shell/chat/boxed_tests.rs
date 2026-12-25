@@ -245,6 +245,105 @@ fn words_answered_before_their_run_is_named_come_back_as_delivery_unknown() {
     );
 }
 
+/// The brain's word that it didn't keep a typed turn outlives the brain: lost before the failure that
+/// goes with it, the words come back once as not sent, whether their box is up, away or its pair closed
+/// first, and after a clear the brain refused. An unanswered clear may have happened, so it still takes
+/// them. Mutations: wait for the failure; bring back words an unanswered clear took.
+#[test]
+fn words_the_brain_never_kept_come_back_as_not_sent_when_it_is_lost_before_the_failure() {
+    use kumochi_protocol::message::ClearChatOutcome;
+
+    for (away, closed, clear) in [
+        (false, false, None),
+        (true, false, None),
+        (false, true, None),
+        (false, false, Some(Some(ClearChatOutcome::Busy))),
+        (false, false, Some(None)),
+    ] {
+        let case = format!("away {away}, closed {closed}, clear {clear:?}");
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let source = chat.sent(field, "hello");
+        assert_eq!(texts(&chat.turns()), [(1, "hello")], "{case}");
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+        if away {
+            let words = String::new().into();
+            assert!(chat.boxed(BoxInput::Leave { source, words }).is_empty());
+        }
+        if closed {
+            chat.shell.session.as_ref().expect("pair 1 is up").close();
+            let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+        }
+        if let Some(outcome) = clear {
+            let asked = chat.shell.chat.runs_mut().confirm_clear_main_chat(|_| true);
+            assert_eq!(asked, Ok(()), "{case}");
+            if let Some(outcome) = outcome {
+                let _ = chat.shell.apply(LinkEvent::MainChatCleared {
+                    generation: 1,
+                    request: 1,
+                    thread: ThreadId(1),
+                    outcome,
+                });
+            }
+        }
+        let _ = chat.shell.apply(LinkEvent::TurnKept {
+            generation: 1,
+            run: RunId(5),
+            kept: false,
+        });
+        let told = chat.box_told();
+        assert!(told.is_empty(), "{case}: the failure says why: {told:?}");
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        if clear == Some(None) {
+            assert!(told.is_empty(), "{case}: {told:?}");
+            assert_eq!(chat.shell.box_says_for_tests(), (None, None), "{case}");
+            continue;
+        }
+        if away {
+            assert!(told.is_empty(), "{case}: no box to write to: {told:?}");
+            assert_eq!(chat.mount(2).1, "hello", "{case}");
+        } else {
+            let [BoxTold::Write(write)] = told.as_slice() else {
+                panic!("{case}: the words come back: {told:?}");
+            };
+            assert_eq!(write.words.as_str(), "hello", "{case}");
+            chat.apply(write);
+        }
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (Some(Text::TurnNotSent.into()), None), "{case}");
+        let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+        let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+        assert_eq!(written(&chat.box_told()), [""; 0], "{case}: only once");
+        assert_eq!(texts(&chat.turns()), [], "{case}: nothing sent by itself");
+    }
+}
+
+/// A hold the brain said it didn't keep, then lost before the failure, says it wasn't sent too: once in
+/// the peek, and in the box its words came back to.
+#[test]
+fn held_words_the_brain_never_kept_say_not_sent_when_it_is_lost_before_the_failure() {
+    let mut chat = chat_open();
+    let _ = chat.mount(1);
+    hold_tests::thinking_in_chat(&mut chat.shell);
+    held_words(&mut chat, MARK);
+    let _ = chat.shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(5),
+        kept: false,
+    });
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let told = chat.box_told();
+    let [BoxTold::Fill(write)] = told.as_slice() else {
+        panic!("the words come home as one fill: {told:?}");
+    };
+    assert_eq!(write.words.as_str(), MARK);
+    chat.apply(write);
+    assert_eq!(hold_says(&chat), Some(Text::HoldLostRestored));
+    let says = chat.shell.box_says_for_tests();
+    assert_eq!(says, (Some(Text::HoldLostRestored.into()), None));
+}
+
 /// Words that may be delivered say so once restored too, though a lost hold's picture went with words
 /// that joined them behind Restore. Mutation: say only that the picture wasn't kept.
 #[test]
@@ -436,6 +535,64 @@ fn a_replaced_messages_words_wait_behind_restore_unless_the_brain_kept_it() {
         });
         let expected: &[&str] = if held { &["first"] } else { &[] };
         assert_eq!(written(&told), expected, "{kept:?}");
+    }
+}
+
+/// A second message the brain didn't keep, then lost, joins the first one's words behind Restore and
+/// leaves the brain's own reason. If either may be delivered, both say their delivery is unknown, once
+/// restored too. Mutations: say "Not sent" of both; say only what the first one does.
+#[test]
+fn an_unkept_message_that_joins_a_first_leaves_what_that_one_says() {
+    let reason = ErrorKey::ModelUnavailable;
+    for (known, first, second) in [
+        (true, false, true),
+        (false, false, true),
+        (false, true, false),
+    ] {
+        let case = format!("reason {known}, unkept {first} and {second}");
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let field = chat.sent(field, "first");
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+        let field = chat.sent(field, "second");
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Interrupted));
+        let _ = chat.shell.apply(typed_state(6, 2, Phase::Thinking));
+        if known {
+            unkept(&mut chat, ThreadId(1), Some(reason));
+        }
+        for (run, unkept) in [(5, first), (6, second)] {
+            if unkept {
+                let _ = chat.shell.apply(LinkEvent::TurnKept {
+                    generation: 1,
+                    run: RunId(run),
+                    kept: false,
+                });
+            }
+        }
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        assert_eq!(written(&told), [""; 0], "{case}: {told:?}");
+        let (why, held_for) = if known {
+            (Why::NotSent, Some(reason))
+        } else {
+            (Why::DeliveryUnknown, None)
+        };
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (None, Some(why)), "{case}");
+        let told_for = (chat.shell.chat).custody(|custody| custody.held_for(SlotKey::Kumo));
+        assert_eq!(told_for, held_for, "{case}");
+        let told = chat.boxed(BoxInput::Restore {
+            source: field,
+            field: String::new(),
+        });
+        let [BoxTold::Write(write)] = told.as_slice() else {
+            panic!("{case}: {told:?}");
+        };
+        assert_eq!(write.words.as_str(), "first\n\nsecond", "{case}");
+        chat.apply(write);
+        let restored = held_for.map_or(Text::TurnDeliveryUnknown.into(), Said::Error);
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (Some(restored), None), "{case}: restored");
     }
 }
 

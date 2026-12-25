@@ -21,7 +21,11 @@ into its controls. Under **Appearance**,
 (on macOS 26 and later, the default there), **Blurred** where the system supports blur, or
 **Solid**. A choice is listed only where the system can draw it. If it can't, the dock uses the
 richest one it can, or Solid when transparency is reduced or a Windows contrast theme is on, without changing your preference. The backdrop is for the dock's peek and panel; Kumochi's
-own window, from **Open as window**, is always solid. Each choice is a picture of it over a round button; use the
+own window, from **Open as window**, is always solid. **Panel width** sets how wide the peek and the
+docked panel open: **Small**, **Medium** (the default) or **Large**. The change shows at once. Larger text
+widens them further. The panel opens at no more than about half the screen's width, so on a small display two
+choices can look the same. In a wide panel Kumo's answers keep to a comfortable line length, while tables and
+code use the full width. Kumochi's own window keeps its size. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
 save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc
 closes the panel. Under the label each says **Unsaved** or **Saved**, with a check once

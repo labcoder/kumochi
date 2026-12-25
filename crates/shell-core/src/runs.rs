@@ -178,8 +178,10 @@ impl From<SendDenied> for Refused {
 /// What the first Esc tells the brain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stopped {
-    /// The moving run's `Stop`.
+    /// The moving run's `Stop`, once it is fenced.
     pub run: Option<ControlToBrain>,
+    /// A fully written run's `StopSpeech`: the run isn't fenced and its drawing goes on.
+    pub voice: Option<ControlToBrain>,
     /// `CancelPictured` when a stopped turn asked for the screen before its run was named.
     pub pictured: Option<ControlToBrain>,
 }
@@ -399,6 +401,17 @@ struct Live {
     held: Option<GestureId>,
     state_ended: bool,
     data_ended: bool,
+    answer: Answer,
+}
+
+/// How far a live run's answer is, for what a stop of it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Writing,
+    /// Only its speech is left.
+    Written,
+    /// Written, and its voice was stopped here.
+    Quieted,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -979,9 +992,9 @@ impl Runs {
         self.ended.take()
     }
 
-    /// A run is moving that Esc hasn't stopped, or a turn is waiting for its run.
+    /// A run is [`Self::moving`], or a turn is waiting for its run.
     pub fn working(&self) -> bool {
-        self.hold.is_some() || self.stoppable().is_some() || self.submitted.len() > self.cancelled
+        self.hold.is_some() || self.moving().is_some() || self.submitted.len() > self.cancelled
     }
 
     /// Steps are on screen, or a recovery Esc could cancel is under way.
@@ -1166,6 +1179,13 @@ impl Runs {
             .filter(|&run| !self.output_fenced(run))
     }
 
+    /// The stoppable run, unless it was fully written and its voice was stopped here: only its
+    /// drawing, which the presenter knows, can still give a stop something to end.
+    pub fn moving(&self) -> Option<RunId> {
+        self.stoppable()
+            .filter(|_| self.live.is_none_or(|live| live.answer != Answer::Quieted))
+    }
+
     pub fn output_fenced(&self, run: RunId) -> bool {
         run <= self.fence || self.owned_disposition(run) == RunDisposition::Stopped
     }
@@ -1275,12 +1295,33 @@ impl Runs {
         })
     }
 
-    /// The first Esc: cancels every turn sent and not yet answered, fences the moving run off,
-    /// keeping what's on screen (a placeholder step has no entrance, so every one shown has
-    /// finished entering), and returns what to tell the brain after. A cancelled turn's `Stop`
-    /// comes from [`Runs::apply_state`] once its run is named.
+    /// Stops only the voice of `run`, whose answer is fully written, and returns its `StopSpeech`.
+    /// The run isn't fenced, so its drawing goes on at its own pace. None for any other run.
+    pub fn quiet_run(&mut self, run: RunId) -> Option<ControlToBrain> {
+        if self.stoppable() != Some(run) {
+            return None;
+        }
+        let live = self
+            .live
+            .as_mut()
+            .filter(|live| live.answer != Answer::Writing)?;
+        live.answer = Answer::Quieted;
+        self.speech_stopped(run);
+        Some(ControlToBrain::StopSpeech { run })
+    }
+
+    /// The first Esc: cancels every turn sent and not yet answered and stops the moving run. One
+    /// fully written loses only its voice, and [`crate::escape::stop_moving`] fences it at a later
+    /// press while its drawing has work left; any other is fenced off, keeping what's on screen (a
+    /// placeholder step has no entrance, so every one shown has finished entering). Returns what to
+    /// tell the brain after. A cancelled turn's `Stop` comes from [`Runs::apply_state`] once its run
+    /// is named.
     pub fn stop(&mut self) -> Stopped {
-        let run = self.stoppable().and_then(|run| self.fence_run(run));
+        let (run, voice) = match (self.moving(), self.live.map(|live| live.answer)) {
+            (Some(run), Some(Answer::Written)) => (None, self.quiet_run(run)),
+            (Some(run), _) => (self.fence_run(run), None),
+            (None, _) => (None, None),
+        };
         let pictured = self
             .submitted
             .iter()
@@ -1292,7 +1333,11 @@ impl Runs {
         self.cancel_hold();
         self.forget_texts(|_| true);
         self.cancelled = self.submitted.len();
-        Stopped { run, pictured }
+        Stopped {
+            run,
+            voice,
+            pictured,
+        }
     }
 
     /// The second Esc, or Esc while nothing moves: clears the drawing, recovery included, and
@@ -1842,6 +1887,7 @@ impl Runs {
                     },
                     state_ended: false,
                     data_ended: false,
+                    answer: Answer::Writing,
                 };
                 if let Some(old) = self.live.replace(live) {
                     if old.held.is_some() {
@@ -2060,6 +2106,11 @@ impl Runs {
                 text_start,
                 text_end,
             } => self.reply_unsegmented(run, text_start..text_end),
+            DataToShell::ReplyWritten { run } => {
+                if let Some(live) = self.live.as_mut().filter(|live| live.run == run) {
+                    live.answer = Answer::Written;
+                }
+            }
             DataToShell::ReplyMood { run, mood } => self.apply_expression(run, mood),
             DataToShell::Work { run, work } => {
                 if let Some(shown) = self.view(run) {
@@ -2180,6 +2231,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::ReplySpeech { run, .. }
         | DataToShell::ReplySegment { run, .. }
         | DataToShell::ReplyUnsegmented { run, .. }
+        | DataToShell::ReplyWritten { run }
         | DataToShell::ReplyMood { run, .. }
         | DataToShell::StepCommit { run, .. }
         | DataToShell::RunEnd { run }
