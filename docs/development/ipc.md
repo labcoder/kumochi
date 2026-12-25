@@ -915,6 +915,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   and whether it has files to remove; it is empty where neither holds. Recordings
   keep `VoiceView`'s payload, so their format is now `KTAP` version 5, and `pipe-dump` refuses an
   older file at its header.
+  `SettingsOp::SetDockWidth` appends tag 28 and its value follows Kumo's frame rate in
+  `SettingsView.appearance`. The tap records no settings payload, so the recording's version stays.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.

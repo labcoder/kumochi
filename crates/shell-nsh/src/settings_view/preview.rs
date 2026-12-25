@@ -1,10 +1,12 @@
-//! The pictures on the Theme and Backdrop cards, as Paper draws them: a small panel over a sky for
-//! each look, and over a blur or stripes for each backdrop. They are pictures only; the radio
-//! around each one is the control.
+//! The pictures on the Theme, Backdrop and width cards, the first two as Paper draws them: a small
+//! panel over a sky for each look, over a blur or stripes for each backdrop, and as wide as each
+//! width. They are pictures only; the radio around each one is the control.
 
-use kumochi_protocol::message::{Backdrop, Look};
+use kumochi_protocol::message::{Backdrop, DockWidth, Look};
+use kumochi_shell_core::presence::geometry::peek::Widths;
 use nsh_base::theme;
 use nsh_core::element::{AdaptiveColor, ParentElement, Percentage, Styled, View, px, view};
+use nsh_core::geometry::relative;
 
 use crate::ui::theme::{Size, Tone, length};
 
@@ -27,15 +29,7 @@ pub(super) fn look(look: Look) -> View {
 /// the `glass` tint, through Glass's `glass-thin` tint, or covered by the opaque
 /// `background`.
 pub(super) fn backdrop(backdrop: Backdrop) -> View {
-    let ground = || view().h_full().justify_center().px(px(15.0));
-    let behind = |tint: Tone| {
-        ground()
-            .bg(tone(Tone::PreviewBehind))
-            .bg_linear_to_r()
-            .gradient_from(tone(Tone::PreviewBehind))
-            .gradient_to(tone(Tone::PreviewBehindEnd))
-            .child(panel(tone(tint), theme().foreground))
-    };
+    let behind = |tint: Tone| behind().child(panel(tone(tint), theme().foreground));
     match backdrop {
         Backdrop::Glass => behind(Tone::GlassThin),
         Backdrop::Blurred => behind(Tone::Glass),
@@ -58,6 +52,31 @@ pub(super) fn backdrop(backdrop: Backdrop) -> View {
             )
             .child(panel(theme().background, theme().foreground)),
     }
+}
+
+/// Width `width`'s picture: the panel over what is behind it, the three widths to one scale.
+pub(super) fn width(width: DockWidth) -> View {
+    let panel_width = |choice| f32::from(Widths::from(choice).panel);
+    let across = panel_width(width) / panel_width(DockWidth::Large);
+    behind().child(
+        view()
+            .self_center()
+            .w(relative(across))
+            .child(panel(theme().background, theme().foreground)),
+    )
+}
+
+fn ground() -> View {
+    view().h_full().justify_center().px(px(15.0))
+}
+
+/// What a small panel stands over.
+fn behind() -> View {
+    ground()
+        .bg(tone(Tone::PreviewBehind))
+        .bg_linear_to_r()
+        .gradient_from(tone(Tone::PreviewBehind))
+        .gradient_to(tone(Tone::PreviewBehindEnd))
 }
 
 /// `look`'s sky with its panel, Day's or Dusk's whatever the look shows now.

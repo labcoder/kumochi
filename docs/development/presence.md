@@ -554,7 +554,19 @@ read back where it was asked. At other scales nothing is moved. Sizes below are 
   stays on the top edge even over a side inset. The card and panel still fit within the work area.
 - **Band and corridor.** The band is 96 × 24 against the edge around the bar. The corridor is the
   band's width from the edge to the card.
-- **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
+- **Widths.** `DockArea::widths` holds the peek's and panel's widths at 100% text, and `Widths` is
+  the one place that turns the saved Panel width into them. The text size multiplies them. The panel
+  then opens at no more than half the work area, or 520 where half is less, and the peek inside the
+  work area less its margins, so two choices can come out equal on a small display. GPUI never sets
+  them and keeps Small's.
+
+  | Panel width | Peek | Panel |
+  |---|---|---|
+  | Small | 340 | 520 |
+  | Medium, the default | 480 | 720 |
+  | Large | 600 | 900 |
+
+- **Peek.** The card, 480 × 92 at Medium, radius 22, is 64 from a top edge and 30 from the others, centred on
   the bar and pushed to stay 12 inside the work area. It grows with the text size: its width, and the
   61 of its height that hold words, while the 31 above and below them stay. A wrapped shortcut hint
   adds its lines (`DockArea::taller`). On a work area too small for it, the card
@@ -567,7 +579,7 @@ read back where it was asked. At other scales nothing is moved. Sizes below are 
   stopping at the card's lower margin if the work area is too short for both. The bar stays put,
   and Kumo keeps the same place on the card at either end. A place whose Kumo square would
   leave the coordinate range is refused.
-- **Panel.** 520 wide and at most 600 tall, both times the text size, radius 22. It is never taller
+- **Panel.** 720 wide at Medium and at most 600 tall, both times the text size, radius 22. It is never taller
   than the work area less 48, nor wider than half the work area, or 520 where half is less. It is
   24 from the edge, centred on the bar and kept 12 inside the work area.
 

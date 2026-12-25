@@ -279,6 +279,26 @@ fn an_appearance_send_refusal_is_visible_and_keeps_the_confirmed_value() {
         },
         "only the rate's own choice says it wasn't saved"
     );
+    let width = AppearanceChange::DockWidth(kumochi_protocol::message::DockWidth::Large);
+    let mut sent = Vec::new();
+    assert!(state.send_appearance(width, |op| {
+        sent.push(op);
+        true
+    }));
+    assert_eq!(
+        sent,
+        [SettingsOp::SetDockWidth(
+            kumochi_protocol::message::DockWidth::Large
+        )]
+    );
+    assert_eq!(
+        state.appearance_saving(),
+        super::AppearanceFields {
+            look: true,
+            dock_width: true,
+            ..Default::default()
+        }
+    );
 }
 
 #[test]

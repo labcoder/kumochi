@@ -31,6 +31,7 @@ use super::shell::chat::{
     issues::{IssueQuestion, IssueRow},
 };
 use super::typing_view::{self, Room};
+use crate::platform::surface_view::HostKind;
 use crate::ui::button::{Kind, compact, compact_height, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::focus::keep_focus;
@@ -993,7 +994,7 @@ impl List {
             })
     }
 
-    fn rows(self) -> impl IntoElement {
+    fn rows(self, host: HostKind) -> impl IntoElement {
         let c = self.conversation;
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
@@ -1003,6 +1004,7 @@ impl List {
                 active: self.active,
             });
             provide_context(self);
+            provide_context(host);
             let first_visible = signal(false);
             let list = list(
                 move || c.page.with(|p| p.rows.len()),
@@ -1122,7 +1124,7 @@ pub(crate) fn content(
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
     connections: impl Fn() + 'static,
-    (moves, room): (Moves, Room),
+    (moves, room, host): (Moves, Room, HostKind),
 ) -> (impl IntoElement, impl IntoElement) {
     let shares_footer = move || room.shares_footer();
     let active = computed(active);
@@ -1193,7 +1195,7 @@ pub(crate) fn content(
             view()
                 .flex_1()
                 .min_h(move || room.list_min())
-                .child(list.rows()),
+                .child(list.rows(host)),
         )
         .child(when(
             move || recovery.with(Option::is_none) || shares_footer(),

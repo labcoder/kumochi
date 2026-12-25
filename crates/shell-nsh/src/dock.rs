@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::AppearanceSettings;
-use kumochi_shell_core::presence::geometry::peek::{DockArea, TextSize};
+use kumochi_shell_core::presence::geometry::peek::{DockArea, TextSize, Widths};
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
@@ -99,7 +99,11 @@ pub(super) fn content(
 ) -> View {
     effect(move || {
         let text = TextSize::new(font_scale());
-        place_for(move |sizes| sizes.text = text);
+        let widths = appearance.with(|a| Widths::from(a.dock_width));
+        place_for(move |sizes| {
+            sizes.text = text;
+            sizes.widths = widths;
+        });
     });
     let hint = move || {
         if preset.is_some() {
@@ -196,6 +200,7 @@ mod tests {
     use crate::words::catalog;
     use std::time::{Duration, SystemTime};
 
+    use kumochi_protocol::message::DockWidth;
     use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presence::geometry::peek::Visibility;
     use kumochi_shell_core::presence::kumo::{Facts, Run};
@@ -208,6 +213,7 @@ mod tests {
     use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
 
     use super::*;
+    use crate::platform::shell::peek::sized;
 
     struct RestingDock;
 
@@ -288,6 +294,65 @@ mod tests {
         assert_eq!(old.background_color.0, 0x1413_1CFF);
         drop(nsh_core::transition::restyle(old, &mut style, false));
         assert_eq!(style.background_color.0, 0xFAF9_FFFF);
+    }
+
+    /// The dock as mounted, then with Large and with Small saved, 100 ms apart.
+    struct Widened;
+
+    impl Component for Widened {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let geometry = signal(None);
+            let appearance = signal(AppearanceSettings::default());
+            spawn(async move {
+                for dock_width in [DockWidth::Large, DockWidth::Small] {
+                    timer(Duration::from_millis(100)).await;
+                    appearance.update(|a| a.dock_width = dock_width);
+                }
+            });
+            content(
+                native("marker"),
+                geometry,
+                computed(|| Told::only(Facts::READY)),
+                None,
+                signal(Mood::Ready),
+                signal(PeekCopy::default()),
+                motion::Reveal::new(geometry, None),
+                (computed(|| Backdrop::Solid), appearance),
+                (
+                    signal_with(VoiceLevel::default(), SignalEquals::Never),
+                    VoiceLevel::default(),
+                ),
+                signal(0),
+                KumoPull::default(),
+            )
+        }
+    }
+
+    /// What the UI thread sizes the dock for follows each saved choice with nothing reopened.
+    /// Mutations: read the choice once, at the mount; keep the usual widths until one is picked.
+    #[test]
+    fn a_saved_width_sizes_the_dock_at_once() {
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(crate::ui::theme::tokens().expect("the theme reads"));
+        core.mount_root(&Root::new::<Widened>(|| ()));
+        let sized = [0, 100, 100].map(|after| {
+            clock.advance_to(clock.now() + Duration::from_millis(after));
+            for _ in 0..3 {
+                core.run_component_tasks();
+                drop(core.commit());
+                for task in core.take_main_thread_tasks() {
+                    task.run();
+                }
+            }
+            let Widths { peek, panel } = sized([0, 0, 2560, 1392]).widths;
+            [peek, panel]
+        });
+        assert_eq!(sized, [[480, 720], [600, 900], [340, 520]]);
     }
 
     #[test]

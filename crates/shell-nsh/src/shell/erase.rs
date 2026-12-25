@@ -120,7 +120,9 @@ impl Shell {
             && !self.inert()
             && match change {
                 AppearanceChange::Backdrop(choice) => draws(self.drawable, choice),
-                AppearanceChange::Look(_) | AppearanceChange::KumoRate(_) => true,
+                AppearanceChange::Look(_)
+                | AppearanceChange::KumoRate(_)
+                | AppearanceChange::DockWidth(_) => true,
             }
             && let Some(session) = self
                 .session
