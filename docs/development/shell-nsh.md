@@ -1671,8 +1671,9 @@ band. The proxy ignores a `WM_CLOSE` from anywhere, as the marker does.
 ### Kumo on the peek
 
 While the peek is open, Kumo sits on the card's top edge with its state's word in the card under
-it, drawn by a shader in the same overlay ([kumo.md](kumo.md#the-shader-kumo)). Neither takes
-input: the proxy's rows are the card's and the corridor's, as before. The pump tells the root
+it, drawn by a shader in the same overlay ([kumo.md](kumo.md#the-shader-kumo)). The word
+takes no input. His body takes a press ([the pull](kumo.md#the-pull)), and the proxy's other rows are
+the card's and the corridor's. The pump tells the root
 Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work, a completion's
 hop with what follows it, the standing notice, and the main chat reply's
 [expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
@@ -3710,9 +3711,10 @@ Core's lease (`presence::exclusion::machine`) runs on the engine thread, in `cap
 UI thread answers its asks one window at a time (`platform/windows/capture.rs`). The asks go down
 the same first-in, first-out route as every other request, so one window's asks arrive in the order
 the lease took them. The engine holds a receipt only as a serial (`Held`); the window's affinity,
-which isn't `Send`, stays on the UI thread under it. Four slots have windows here: the dock (the
+which isn't `Send`, stays on the UI thread under it. Five slots have windows here: the dock (the
 main window the binding adopted, which its placements show), its hit proxy, the typing panel,
-and the pop-out (the normal conversation window, in `Slot::Threads`).
+the pop-out (the normal conversation window, in `Slot::Threads`), and Kumo's own window
+(`Slot::Kumo`).
 Each is read at every ask with its destruction witness, so an exclude or restore acts only for the
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
 receipt. The drawing slot is the pump's (below), and every other slot answers that it has no window.
@@ -3720,8 +3722,8 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- Kumo's own window and [his puffs' sheet](kumo.md#the-puff-trail) have no slot, so a capture and
-  [his pull](kumo.md#the-pull) refuse each other.
+- [His puffs' sheet](kumo.md#the-puff-trail) has no slot, and his own window is covered only while he
+  sits on another app's, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued
