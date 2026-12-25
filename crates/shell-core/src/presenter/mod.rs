@@ -93,6 +93,7 @@ pub use timing::{DrawKey, DrawTiming};
 use watch::Watch;
 
 use crate::platform::screen_watch::{Changed, Sources};
+use crate::presence::kumo::Motion;
 use crate::runs::{Registration, RunDisposition};
 
 /// The layout algorithm this shell prepares with; the brain stores it with each scene.
@@ -157,15 +158,6 @@ pub enum Effect {
         scene: SceneId,
         index: u32,
     },
-}
-
-/// How much the system lets drawings move.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Motion {
-    #[default]
-    Full,
-    /// Reduce motion is on: each step appears finished at its start time.
-    Reduced,
 }
 
 /// Every v1 scene the shell mirrors, and the work preparing them.
@@ -241,7 +233,7 @@ impl Presenter {
             drawing_stage: None,
             selected_cards: [None; MAX_VISIBLE_SCENES],
             theme,
-            motion: Motion::default(),
+            motion: Motion::Full,
             generation: None,
             phase: Phase::Offline,
             assembler: Assembler::default(),

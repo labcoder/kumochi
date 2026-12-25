@@ -2588,7 +2588,7 @@ fn turning_reduce_motion_on_draws_the_finished_picture_once_and_rests() {
     let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, RESTLESS);
     assert!((0..4).map(|_| refresh(&mut shell, &stage)).sum::<usize>() > 1);
     shell.native(
-        NativeEvent::Motion(kumochi_shell_core::presenter::Motion::Reduced),
+        NativeEvent::Motion(kumochi_shell_core::presence::kumo::Motion::Reduced),
         Instant::now(),
     );
     shell.drawn();

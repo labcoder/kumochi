@@ -18,13 +18,13 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 use kumochi_shell_core::platform::screen_watch::{Changed, Unstarted};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::kumo::Told;
+use kumochi_shell_core::presence::kumo::{Motion, Told};
 use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::surface::{Receipt, Request, SurfaceId};
 use kumochi_shell_core::presence::wanted::{
     Front, Generation, Landing, PeekEvent, Primary, Tab, WindowReport,
 };
-use kumochi_shell_core::presenter::{Completion, Motion};
+use kumochi_shell_core::presenter::Completion;
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::AppearanceChange;
 use kumochi_shell_core::voice::level::VoiceLevel;
