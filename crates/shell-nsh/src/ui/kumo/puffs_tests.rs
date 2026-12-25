@@ -685,18 +685,16 @@ fn the_puffs_take_turns_as_long_as_each_changes_48_times_a_second() {
     }
 }
 
-/// Mutations: count the turn by steps and not by frames; wait for the turn after a missed frame.
+/// Mutation: wait for the turn after a missed frame.
 #[test]
-fn a_turn_lasts_a_frame_and_a_missed_one_holds_up_one_change_at_most() {
+fn a_missed_frame_holds_up_one_change_at_most() {
     let start = Instant::now();
     let frame = Duration::from_secs_f32(144.0_f32.recip());
     let mut turns = Turns::default();
     let mut waits = Vec::new();
     for at in (0..60).filter(|at| *at != 30) {
         let now = start + frame * at;
-        let due = turns.due(now, Some(144.0));
-        let again = turns.due(now + frame / 4, Some(144.0));
-        assert_eq!(due, again, "a second step in frame {at}");
+        let due = turns.due(now, 3, true);
         for i in (0..3).filter(|i| due[*i]) {
             if let Some(last) = turns.changed[i].replace(now) {
                 waits.push((now - last).as_secs_f32() * 144.0);
@@ -706,6 +704,45 @@ fn a_turn_lasts_a_frame_and_a_missed_one_holds_up_one_change_at_most() {
     let long = waits.iter().filter(|wait| **wait > 3.5).count();
     assert!(long <= 1, "{waits:?}");
     assert!(waits.iter().all(|wait| *wait < 4.5), "{waits:?}");
+}
+
+/// A hand at rest that moves on steps him between two frames, while his puffs still fade. Mutations:
+/// give that step a turn of its own; let it change nothing.
+#[test]
+fn a_step_between_two_frames_goes_by_the_turn_of_the_first() {
+    for late in [1, 4, 6].map(Duration::from_millis) {
+        let mut held = Held::new(Motion::Full, &[DISPLAY]);
+        held.desktop.refreshes(144.0, Some(144.0));
+        held.sheet_shown();
+        // By then only the pointer moves him, so a move between two frames steps him at once.
+        held.desktop.run(144);
+        let [x, y] = held.carry(300);
+        assert_eq!(held.desktop.puffs().len(), 3);
+        let whole = held.desktop.frame;
+        let frame = |held: &mut Held, after| {
+            held.desktop.changed = [false; 3];
+            held.desktop.frame = after;
+            held.desktop.run(1);
+            std::mem::take(&mut held.desktop.changed)
+        };
+        let first = frame(&mut held, whole);
+        let clock = held.desktop.clock.clone();
+        clock.advance_to(clock.now() + late);
+        held.step(PullInput::Move([x + 1, y]), 0);
+        held.desktop.core.run_component_tasks();
+        held.desktop.settle();
+        let between = held.desktop.changed;
+        let second = frame(&mut held, whole - late);
+        let third = frame(&mut held, whole);
+        assert_eq!(between, first, "{late:?} after the first");
+        let mut slots = [first, second, third].map(|slots| slots.iter().position(|drawn| *drawn));
+        slots.sort_unstable();
+        assert_eq!(
+            slots,
+            [Some(0), Some(1), Some(2)],
+            "{late:?} after the first"
+        );
+    }
 }
 
 /// He can be stepped again after a frame's own step, as when a hand at rest moves on. Mutation: let

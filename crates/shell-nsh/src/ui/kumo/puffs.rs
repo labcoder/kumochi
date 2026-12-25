@@ -4,7 +4,9 @@
 //! puff trail".
 
 use std::cell::{Cell, RefCell};
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context, Waker};
 use std::time::Instant;
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
@@ -15,9 +17,9 @@ use nsh_core::JsonValue;
 use nsh_core::desktop::{WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
-    Accessible, IntoElement, Memo, ParentElement, Signal, Styled, View, cleanup, computed, dark,
-    effect, native, next_frame, point, px, reduce_motion, run_on_main_thread, signal, size, spawn,
-    untracked, view, when,
+    Accessible, Answer, IntoElement, Memo, ParentElement, Signal, Styled, View, cleanup, computed,
+    dark, effect, native, next_frame, point, px, reduce_motion, run_on_main_thread, signal, size,
+    spawn, untracked, view, when,
 };
 use nsh_core::shader::Shader;
 use nsh_core::time::now;
@@ -76,20 +78,16 @@ struct Turns {
 }
 
 impl Turns {
-    /// Which puffs may change at `now` on a display of `hertz`: those whose turn it is, and any that
-    /// would fall short of `CHANGES` by the next frame, since frames can come slower than its rate.
-    fn due(&mut self, now: Instant, hertz: Option<f32>) -> [bool; 3] {
-        let turns = turns(hertz);
-        let Some(hertz) = hertz.filter(|_| turns > 1) else {
-            return [true; 3];
-        };
-        let since = |then: Instant| now.saturating_duration_since(then).as_secs_f32();
-        let frame = self.began.map_or(0.0, since);
-        // More than one step can come in a frame, and the last one shows.
-        if self.began.is_some() && frame * hertz < 0.5 {
+    /// Which puffs may change at `now`: those whose turn it is, one frame in `turns`, and any that by
+    /// half a frame more would fall short of `CHANGES`. That is best effort: with frames a little
+    /// slower than the display says, one can wait a few milliseconds longer. A step that isn't
+    /// `framed` comes between two frames and goes by the first one's turn.
+    fn due(&mut self, now: Instant, turns: usize, framed: bool) -> [bool; 3] {
+        if !framed {
             return self.due;
         }
-        self.began = Some(now);
+        let since = |then: Instant| now.saturating_duration_since(then).as_secs_f32();
+        let frame = self.began.replace(now).map_or(0.0, since);
         self.turn = (self.turn + 1) % turns;
         self.due = std::array::from_fn(|i| {
             let waited = self.changed[i].map_or(0.0, since);
@@ -110,6 +108,8 @@ struct Behind {
     shown: Shown,
     trail: Trail,
     turns: Turns,
+    /// The frame after the last one a step found, asked for while the puffs take turns.
+    next: Option<Answer<Instant>>,
     /// The cloud he was last shown as, in the sheet's points, which covers a puff.
     body: Cloud,
     window: Option<WindowRef>,
@@ -165,7 +165,26 @@ impl Behind {
         if !held && !self.trail.has_puffs() {
             self.close();
         }
+        if !self.trail.has_puffs() {
+            // A frame still asked for would be drawn.
+            self.next = None;
+        }
         self.trail.has_puffs()
+    }
+
+    /// Whether a frame has begun since this last found one. A pose can come between two as well, and
+    /// what steps this for it ends the wait of the task that steps it otherwise.
+    fn framed(&mut self) -> bool {
+        let mut waiting = Context::from_waker(Waker::noop());
+        if let Some(next) = &mut self.next
+            && Pin::new(next).poll(&mut waiting).is_pending()
+        {
+            return false;
+        }
+        // Let go of first, so that asking again takes its place and nothing new.
+        self.next = None;
+        self.next = Some(next_frame());
+        true
     }
 
     /// Takes the sheet to the display `body` is on. What is already out was left in the other's
@@ -248,7 +267,13 @@ impl Behind {
         let was = self.shown.puffs.get_untracked();
         let light = self.picture.words.get_untracked();
         let mut puffs = was;
-        let due = self.turns.due(now, self.shown.hertz.get_untracked());
+        let due = match turns(self.shown.hertz.get_untracked()) {
+            1 => [true; 3],
+            turns => {
+                let framed = self.framed();
+                self.turns.due(now, turns, framed)
+            }
+        };
         for (i, words) in self.shown.words.into_iter().enumerate() {
             // Its first and last pictures wait for no turn: one would show late, the other stay.
             if !due[i] && next[i].is_some() == was[i].is_some() {
@@ -308,6 +333,7 @@ pub(super) fn behind(
         shown,
         trail: Trail::default(),
         turns: Turns::default(),
+        next: None,
         body: Cloud {
             centre: Vec2::default(),
             width: 0.0,
