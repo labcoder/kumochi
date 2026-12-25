@@ -119,7 +119,7 @@ impl Shell {
         self.drive(|driver| driver.marks_changed());
         match taker {
             EscapeTaker::Hold => {
-                self.hold_cancel();
+                self.hold_escape(now);
                 return false;
             }
             EscapeTaker::Expanded => {
@@ -173,7 +173,7 @@ impl Shell {
 
     /// What a press of Esc from `panel` goes to.
     fn escape_taker(&self, panel: Panel, from: EscapeFrom) -> EscapeTaker {
-        if self.hold.state.escape_owner().is_some() {
+        if self.hold_takes_escape() {
             EscapeTaker::Hold
         } else if self.chat.expanded_takes_escape() {
             EscapeTaker::Expanded
@@ -215,7 +215,7 @@ impl Shell {
     /// Kumochi only stops that speech, and one on a pair that's gone does nothing.
     pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
         let press = SpeechPress::capture(self.speech.lease, now, owner)
-            .filter(|_| self.hold.state.escape_owner().is_none());
+            .filter(|_| !self.hold_takes_escape());
         if let Some(press) = press {
             match press.route(self.open_session().as_ref().map(Session::generation)) {
                 SpeechRoute::Outside => {
