@@ -119,8 +119,14 @@ fn puts_out(message: &DataToShell, run: RunId) -> bool {
     match message {
         DataToShell::AssistantText { run: of, .. }
         | DataToShell::Work { run: of, .. }
+        | DataToShell::ReplySpeech { run: of, .. }
+        | DataToShell::ReplySegment { run: of, .. }
+        | DataToShell::ReplyUnsegmented { run: of, .. }
+        | DataToShell::ReplyMood { run: of, .. }
+        | DataToShell::SegmentQueued { run: of, .. }
         | DataToShell::StepCommit { run: of, .. }
-        | DataToShell::SceneStepCommit { run: of, .. } => *of == run,
+        | DataToShell::SceneStepCommit { run: of, .. }
+        | DataToShell::SceneEnd { run: of, .. } => *of == run,
         DataToShell::Page { events, .. } => events.iter().any(|event| event.run == Some(run)),
         _ => false,
     }

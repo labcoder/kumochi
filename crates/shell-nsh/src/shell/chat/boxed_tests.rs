@@ -2610,6 +2610,15 @@ fn a_held_run_named_behind_the_pairs_close_settles_its_words() {
     }
 }
 
+/// A data frame from pair 1's brain.
+fn data(message: DataToShell) -> LinkEvent {
+    LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    }
+}
+
 /// What the brain puts out of a run comes only once the run's turn is stored, so any of it queued
 /// behind a close settles the turn though its receipt went down with the other pipe: nothing comes home
 /// and nothing is said to be lost. The end of a run's data and what a hold's screen carried come for a
@@ -2617,13 +2626,8 @@ fn a_held_run_named_behind_the_pairs_close_settles_its_words() {
 /// settle another run's.
 #[test]
 fn a_runs_output_queued_behind_the_pairs_close_proves_its_turn_was_stored() {
-    use kumochi_protocol::message::{HeldScreen, ModelName};
+    use kumochi_protocol::message::{HeldScreen, ModelName, ReplyMood};
 
-    let data = |message| LinkEvent::Data {
-        generation: 1,
-        message,
-        bytes: 8,
-    };
     let page = |run| {
         data(DataToShell::Page {
             request: 90,
@@ -2668,7 +2672,14 @@ fn a_runs_output_queued_behind_the_pairs_close_proves_its_turn_was_stored() {
         outcome: HeldScreen::Unsent,
     };
     let gesture = GestureId(1);
-    let events: [(&str, &dyn Fn() -> LinkEvent, bool); 9] = [
+    let mood = || {
+        data(DataToShell::ReplyMood {
+            run: RunId(5),
+            mood: ReplyMood::Happy,
+        })
+    };
+    let events: [(&str, &dyn Fn() -> LinkEvent, bool); 10] = [
+        ("reply mood", &mood, true),
         ("moved to local", &moved, true),
         ("local slow", &slow, true),
         ("not drawn", &undrawn, true),

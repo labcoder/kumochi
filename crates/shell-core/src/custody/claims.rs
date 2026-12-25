@@ -197,10 +197,7 @@ impl Custody {
         let mut shown = Vec::new();
         while let Some((at, run)) = self.claims.iter().enumerate().find_map(|(at, c)| {
             let run = c.run?;
-            let listed = || {
-                self.makes(c, run)
-                    .is_some_and(|thread| lists(c.pair, thread))
-            };
+            let listed = || (self.makes(c)).is_some_and(|thread| lists(c.pair, thread));
             (stored(c.pair, run, c.gesture()) || listed()).then_some((at, run))
         }) {
             let claim = &self.claims[at];
@@ -210,15 +207,14 @@ impl Custody {
         shown
     }
 
-    /// The task `claim`'s turn, answered by `run`, makes once it is stored: the one its New draft was
-    /// named, unless an earlier turn there would have made it.
-    fn makes(&self, claim: &Claim, run: RunId) -> Option<ThreadId> {
+    /// The task `claim`'s turn makes once it is stored: the one its New draft was named. A later turn
+    /// sent there makes nothing, since the first one's claim ends before it and confirms the task.
+    fn makes(&self, claim: &Claim) -> Option<ThreadId> {
         let thread = claim.target?;
-        let here = |pair, of| (pair, of) == (claim.pair, Some(thread));
-        let new = matches!(claim.slot, SlotKey::New(_))
-            || (self.provisional.iter()).any(|p| here(p.pair, Some(p.thread)) && !p.unstored);
-        let earlier = |c: &Claim| here(c.pair, c.target) && c.run.is_some_and(|of| of < run);
-        (new && !self.claims.iter().any(earlier)).then_some(thread)
+        let unconfirmed =
+            |p: &Provisional| (p.pair, p.thread, p.unstored) == (claim.pair, thread, false);
+        let new = matches!(claim.slot, SlotKey::New(_)) || self.provisional.iter().any(unconfirmed);
+        new.then_some(thread)
     }
 
     /// The brain stored a turn in `thread`, so the task a promotion moved a New draft to is real.
