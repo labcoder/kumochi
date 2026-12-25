@@ -1192,6 +1192,76 @@ fn a_tab_s_word_sits_in_its_middle_and_a_count_moves_no_tab() {
     }
 }
 
+/// The count's circle grows with its digits, so they have the room around them they have at default
+/// text: one digit in a circle, the widest count inside the place kept for it, and no taller tab.
+/// Mutations: keep the circle's height, least width or radius as at default text; or the sides of
+/// the widest count, which then takes two lines.
+#[test]
+fn a_count_s_circle_grows_with_its_digits_inside_its_tab() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    for scale in [2.25, 2.0, 1.5, 1.25, 1.0] {
+        let (send, counts) = async_channel::unbounded();
+        COUNTS.set(Some(counts));
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Extent::new(Points(1000.0), Points(600.0)),
+        );
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        at_text_size(&mut core, 1000.0, scale);
+        core.mount_root(&nsh_core::element::Root::new::<Counted<false>>(|| ()));
+        let mut items = core.commit().expect("the header").items;
+        let mut tab_height = None;
+        for (count, shown) in [(0, None), (1, Some("1")), (100, Some("99+"))] {
+            send.try_send(count).expect("the header listens");
+            core.run_component_tasks();
+            items.extend(core.commit().into_iter().flat_map(|mounted| mounted.items));
+            let words = |said: &str| {
+                items.iter().rev().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == said => Some(*id),
+                    _ => None,
+                })
+            };
+            let size = |id| core.measure(id).expect("laid out").frame.size;
+            let tab = parent(&items, words("Tasks").expect("the tab's word")).expect("its face");
+            let height = size(tab).height.0;
+            assert_eq!(
+                *tab_height.get_or_insert(height),
+                height,
+                "{scale}×, {count}"
+            );
+            let Some(shown) = shown else { continue };
+            let digits = words(shown).expect("the count");
+            let circle = parent(&items, digits).expect("its circle");
+            let place = parent(&items, circle).expect("its place");
+            let [digits, place] = [digits, place].map(size);
+            let [width, tall] = [size(circle).width.0, size(circle).height.0];
+            assert!((tall - 18.0 * scale).abs() <= 0.5, "{scale}×: {tall} tall");
+            assert!(digits.height.0 < tall, "{scale}×: {digits:?} in {tall}");
+            let sides = if count > 1 && scale > 1.0 { 6.0 } else { 10.0 };
+            assert!(
+                digits.width.0 + sides <= width + 1.0,
+                "{scale}×: {digits:?} in {width}"
+            );
+            assert!(
+                width <= place.width.0 + 0.5,
+                "{scale}×: {width} in {place:?}"
+            );
+            if count == 1 {
+                assert!((width - tall).abs() <= 0.5, "{scale}×: {width} by {tall}");
+            }
+            let radius = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == circle => Some(style.border_radius),
+                _ => None,
+            });
+            let radius = radius.expect("the circle's style").0;
+            assert!(
+                (radius - 9.0 * scale).abs() <= 0.01,
+                "{scale}×: {radius} round"
+            );
+        }
+    }
+}
+
 /// A portrait dock at default text: a first waiting task never adds a row. Mutation: wrap at
 /// every text size.
 #[test]
