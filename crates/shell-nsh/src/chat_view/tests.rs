@@ -330,6 +330,9 @@ fn older(before: Option<u64>) -> PageOf {
     }
 }
 
+/// Latest's slot at 100% text.
+const LATEST_SLOT: f32 = 36.0;
+
 struct Mounted {
     core: Core<DWriteTextEngine>,
     props: HashMap<NodeId, Box<ViewProps>>,
@@ -3596,7 +3599,7 @@ fn history_wheel<const ROUTED: bool>(m: &mut Mounted, toward: f32) {
 fn notched_to_the_top(height: f32, newest: u64) -> Mounted {
     let mut m = Mounted::ending_at(1, newest);
     m.core
-        .set_viewport(Size::new(px(520.0), px(height + super::LATEST_SLOT)));
+        .set_viewport(Size::new(px(520.0), px(height + LATEST_SLOT)));
     apply_reader_inputs(&mut m);
     // Already near the top, so only reaching it asks for the page.
     m.move_to(1.5);
@@ -3860,7 +3863,7 @@ fn a_steady_wheel_shows_every_message(notches: usize) {
     const OLDEST: u64 = 401;
     let mut m = Mounted::ending_at(1, NEWEST);
     m.core
-        .set_viewport(Size::new(px(700.0), px(290.0 + super::LATEST_SLOT)));
+        .set_viewport(Size::new(px(700.0), px(290.0 + LATEST_SLOT)));
     apply_reader_inputs(&mut m);
     let mut seen: std::collections::BTreeSet<_> = rows_in_view(&m).into_iter().collect();
     let mut asked = None;
