@@ -582,7 +582,9 @@ impl AudioProbe {
                     .lock()
                     .expect("the fixture decision recorder is healthy") = Some((*key, *decision));
             }
-            ControlToBrain::Stop { run, .. } | ControlToBrain::StopScenes { run, .. } => {
+            ControlToBrain::Stop { run, .. }
+            | ControlToBrain::StopSpeech { run }
+            | ControlToBrain::StopScenes { run, .. } => {
                 self.stop.store(run.0, Ordering::Release);
             }
             ControlToBrain::KeyDown { gesture, .. } => {

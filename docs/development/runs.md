@@ -480,6 +480,19 @@ pending, its drawing settled, and its speech is final. Until then the run is dra
 current and stoppable, the 120 s deadline no longer applies, and the settle pass that follows each
 input checks the run again.
 
+- **The shell is told once.** `ReplyWritten` goes out when the run starts to drain, after its last
+  text and drawing step on the same pipe. A run whose speech is already final sends none, and
+  neither does one that ended another way. While a pending delete holds back one of its steps the
+  run sends none either, so the shell keeps to the rule for an answer still being written.
+- **The shell's `StopSpeech` ends only the speech.** The first Esc or a hold over a run told
+  `ReplyWritten` sends it. The run stays current until `SpeechStopped`, then ends `done` with
+  everything it wrote, and the shell leaves the drawing to finish. A run still being written goes on
+  unspoken; for one already over it changes nothing.
+- **The shell's `Stop` or `StopScenes` ends the run as ever,** `interrupted(stop)`, and its drawing
+  with it. The box's Stop, a second Esc while the drawing has work left and a question typed over
+  the speech send one of them, and so does an Esc or a hold that crosses `ReplyWritten` on the wire.
+- **Known limit: a question typed while a hold's `StopSpeech` is still going quiet** waits for that
+  quiet and sends no second stop, so the old drawing can still finish.
 - **The stall timer.** A draining run that makes no progress for 5 s (no audio made, no progress
   played, no segment started) ends `interrupted(stop)`.
 - **Every other ending revokes the speech.** TTS stops, and the shell gets `SpeechRevoked`,

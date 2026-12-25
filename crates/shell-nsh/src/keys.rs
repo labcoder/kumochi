@@ -391,7 +391,10 @@ impl<K: ChordKeys> Hold<K> {
         for intent in delivery.intents.into_iter().flatten() {
             let effect = match intent {
                 // A chord that cuts speech takes no inhibit until that speech is quiet.
-                Intent::Warm(_) if cut.is_some() => continue,
+                Intent::Warm(_) if cut.is_some() => {
+                    hold(HoldKey::OverSpeech);
+                    continue;
+                }
                 Intent::Warm(gesture) => {
                     self.warm.set(true);
                     hold(HoldKey::Warm {

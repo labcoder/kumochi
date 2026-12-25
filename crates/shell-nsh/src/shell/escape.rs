@@ -119,7 +119,7 @@ impl Shell {
         self.drive(|driver| driver.marks_changed());
         match taker {
             EscapeTaker::Hold => {
-                self.hold_cancel();
+                self.hold_escape(now);
                 return false;
             }
             EscapeTaker::Expanded => {
@@ -173,7 +173,7 @@ impl Shell {
 
     /// What a press of Esc from `panel` goes to.
     fn escape_taker(&self, panel: Panel, from: EscapeFrom) -> EscapeTaker {
-        if self.hold.state.escape_owner().is_some() {
+        if self.hold_takes_escape() {
             EscapeTaker::Hold
         } else if self.chat.expanded_takes_escape() {
             EscapeTaker::Expanded
@@ -215,7 +215,7 @@ impl Shell {
     /// Kumochi only stops that speech, and one on a pair that's gone does nothing.
     pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
         let press = SpeechPress::capture(self.speech.lease, now, owner)
-            .filter(|_| self.hold.state.escape_owner().is_none());
+            .filter(|_| !self.hold_takes_escape());
         if let Some(press) = press {
             match press.route(self.open_session().as_ref().map(Session::generation)) {
                 SpeechRoute::Outside => {
@@ -417,10 +417,10 @@ impl Shell {
             SpeechStop::Speaker => {
                 self.stop_speech_as(press, stop, now);
             }
-            SpeechStop::Run if self.speech_pair(press).is_some() => {
+            SpeechStop::Run | SpeechStop::Voice if self.speech_pair(press).is_some() => {
                 self.stop_moving();
             }
-            SpeechStop::Run => {}
+            SpeechStop::Run | SpeechStop::Voice => {}
         }
     }
 
@@ -436,21 +436,34 @@ impl Shell {
         let Some(session) = self.speech_pair(press) else {
             return Stopped::Stale;
         };
-        match stop {
+        let told = match stop {
             SpeechStop::Speaker => {
                 self.hold
                     .stop_speaker(session, press.run, Told::SpeakerOnly);
-                Stopped::Speaker
+                return Stopped::Speaker;
             }
-            SpeechStop::Run if self.fence_spoken(press.run, session, now) => Stopped::Run,
-            SpeechStop::Run => Stopped::Refused,
-        }
+            SpeechStop::Run => self.fence_spoken(press.run, session, now),
+            SpeechStop::Voice => self.quiet_spoken(press.run, session, now),
+        };
+        if told { Stopped::Run } else { Stopped::Refused }
     }
 
     /// The open pair `press`'s speech is on.
     fn speech_pair(&self, press: SpeechPress) -> Option<Session> {
         self.open_session()
             .filter(|pair| press.on(Some(pair.generation())))
+    }
+
+    /// [`Self::fence_spoken`], except that a fully written run loses only its voice.
+    fn quiet_spoken(&mut self, run: RunId, session: Session, now: Instant) -> bool {
+        if self.moving(now) != Some(run) {
+            return true;
+        }
+        let quieted = self.chat.runs_mut().quiet_run(run);
+        match quieted {
+            Some(message) => self.tell_stop(session, message),
+            None => self.fence_spoken(run, session, now),
+        }
     }
 
     /// Fences `run` alone while it is the moving run, and tells its stop: a run already ended or

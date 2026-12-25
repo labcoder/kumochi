@@ -1251,6 +1251,68 @@ fn plain_escape_stops_a_speaking_drawing_run_while_its_data_credit_is_held() {
     );
 }
 
+/// Esc while Kumo reads out a fully written answer tells the brain and the speaker, and the
+/// drawing still takes its waiting step; the next Esc stops the drawing. Mutation: fence a written
+/// run as any other.
+#[test]
+fn esc_over_a_written_answer_stops_its_voice_and_the_next_stops_its_drawing() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = escapable(&jobs);
+    speaking_run(&mut shell);
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::ReplyWritten { run: RUN },
+        bytes: 2,
+    });
+    drop(controls(&heard));
+    let stops = |shell: &Shell| {
+        let output = shell.link.output();
+        output.speech_for_tests(|speech| std::mem::take(&mut speech.stops))
+    };
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(controls(&heard), [ControlToBrain::StopSpeech { run: RUN }]);
+    assert_eq!(stops(&shell), [(RUN, false)]);
+    assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
+    prepare(&mut shell, &jobs);
+    let shown = shell
+        .drive(|driver| kumochi_shell_core::presenter::fixture::activated(driver.presenter(), A));
+    assert_eq!(shown, Some(1), "the waiting step still shows");
+    drop(controls(&heard));
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(controls(&heard), [stopped(A, 1)]);
+    assert_eq!(shell.chat.runs().stoppable(), None);
+}
+
+/// Once its voice is stopped, a written answer with no drawing leaves Esc to the typing panel,
+/// though its `RunEnd` isn't here yet. Mutation: count a quieted run as working.
+#[test]
+fn esc_after_a_written_answers_voice_stopped_closes_the_panel() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = escapable(&jobs);
+    open(&mut shell);
+    active(&mut shell, 1);
+    speaking_run(&mut shell);
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::ReplyWritten { run: RUN },
+        bytes: 2,
+    });
+    drop((controls(&heard), owed(&mut shell)));
+    let mut press = || {
+        let hides = typed(&mut shell, [TypingEvent::Escape(1)]);
+        let output = shell.link.output();
+        output.speech_for_tests(|speech| speech.lease = None);
+        shell.native(NativeEvent::Tick, Instant::now());
+        hides
+    };
+    assert_eq!(press(), Vec::<String>::new(), "the first stops the voice");
+    assert_eq!(controls(&heard), [ControlToBrain::StopSpeech { run: RUN }]);
+    assert_eq!(press(), ["Hide { opening: 1, restore: true }"]);
+    assert_eq!(controls(&heard), [], "and tells the brain nothing more");
+}
+
 #[test]
 fn with_the_panel_open_esc_stops_then_clears_a_drawing_before_it_dismisses() {
     let jobs = Jobs::default();

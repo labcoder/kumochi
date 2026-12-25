@@ -69,6 +69,9 @@ fn on_sheet([x, y]: [i32; 2]) -> [f64; 2] {
 
 type Act = fn(&KumoPull, Instant);
 
+/// A puff's box: its centre on the sheet, its alpha, and whether it is drawn.
+type Slot = ([f64; 2], f32, bool);
+
 /// The desktop as the renderer has it: which windows are open and where the puffs are drawn.
 struct Desktop {
     core: Core<ApproxTextEngine>,
@@ -79,6 +82,8 @@ struct Desktop {
     layers: HashMap<NodeId, Vec<f32>>,
     parents: HashMap<NodeId, NodeId>,
     frames: HashMap<NodeId, [f32; 4]>,
+    /// The views that draw nothing, whatever is in them.
+    clear: Vec<NodeId>,
     /// How many times a puff's layer that showed nothing was sent nothing again.
     wasted: usize,
     /// Each puff's layer, in the order they came.
@@ -110,6 +115,7 @@ impl Desktop {
             layers: HashMap::new(),
             parents: HashMap::new(),
             frames: HashMap::new(),
+            clear: Vec::new(),
             wasted: 0,
             slots: Vec::new(),
             changed: [false; 3],
@@ -167,6 +173,12 @@ impl Desktop {
                     let at = [frame.origin.x.0, frame.origin.y.0];
                     let size = [frame.size.width.0, frame.size.height.0];
                     self.frames.insert(id, [at[0], at[1], size[0], size[1]]);
+                }
+                MountItem::ViewStyle { id, style } => {
+                    self.clear.retain(|node| *node != id);
+                    if style.opacity <= 0.0 {
+                        self.clear.push(id);
+                    }
                 }
                 MountItem::Shader {
                     id,
@@ -265,6 +277,21 @@ impl Desktop {
         puffs
     }
 
+    /// The box of the puff in `slot`.
+    fn slot(&self, slot: usize) -> Option<Slot> {
+        let layer = *self.slots.get(slot)?;
+        let mut at = BOX_POINTS.map(|side| side / 2.0);
+        let (mut node, mut drawn) = (Some(layer), true);
+        while let Some(id) = node {
+            if let Some([x, y, ..]) = self.frames.get(&id) {
+                at = [at[0] + x, at[1] + y];
+            }
+            drawn &= !self.clear.contains(&id);
+            node = self.parents.get(&id).copied();
+        }
+        Some((at.map(f64::from), self.layers.get(&layer)?[43], drawn))
+    }
+
     /// The box of each mounted puff, showing or not: its centre on the sheet, and its alpha.
     fn boxes(&self) -> Vec<([f64; 2], f32)> {
         self.layers
@@ -341,6 +368,28 @@ impl Held {
             self.step(PullInput::Move([x, 400]), 4);
         }
         [x, 400]
+    }
+
+    /// How many boxes went to a new puff since the frame before last, whose words are on screen by now
+    /// in the box as it is. `before` is the last two frames.
+    fn boxes_reused(&self, before: &mut [[Option<Slot>; 3]; 2]) -> usize {
+        let now = [0, 1, 2].map(|slot| self.desktop.slot(slot));
+        let mut reused = 0;
+        for (now, before) in now.into_iter().zip(before[0]) {
+            let (Some((at, alpha, drawn)), Some((was, shows, _))) = (now, before) else {
+                continue;
+            };
+            let moved = (at[0] - was[0]).hypot(at[1] - was[1]);
+            if shows > 0.0 && moved > 12.0 {
+                reused += 1;
+                assert!(!drawn, "{shows} moved {moved}");
+            } else if shows > 0.0 {
+                assert!(drawn, "its own picture is late");
+            }
+            assert!(drawn || alpha > 0.0, "hidden with nothing to come");
+        }
+        *before = [before[1], now];
+        reused
     }
 
     fn sheet_shown(&mut self) {
@@ -838,6 +887,75 @@ fn a_puff_that_takes_turns_shows_and_goes_when_one_that_does_not_would() {
         assert!(ended.iter().all(|ends| *ends > 1), "{ended:?} at {hertz}");
         assert_eq!(before, [false; 3], "none left behind at {hertz}");
     }
+}
+
+/// A picture is taken to be on screen two frames after its words, in the box as that is by then.
+/// Mutations: draw the box as soon as it moves; draw it a frame early; hide it two frames longer;
+/// never draw one that was reused.
+#[test]
+fn a_new_puff_s_box_never_shows_the_last_one_s_picture() {
+    for (hertz, between) in [60.0, 120.0, 144.0]
+        .map(|hertz| [(hertz, false), (hertz, true)])
+        .concat()
+    {
+        let mut held = Held::new(Motion::Full, &[DISPLAY]);
+        held.desktop.refreshes(hertz, Some(hertz));
+        held.sheet_shown();
+        held.desktop.run(if between { 144 } else { 6 });
+        let mut before = [[None; 3]; 2];
+        let mut reused = 0;
+        let mut x = -100.0_f32;
+        while x < 1400.0 {
+            x += 1500.0 / hertz;
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::as_conversions,
+                reason = "a place on the display"
+            )]
+            held.step(PullInput::Move([x as i32, 400]), u32::from(!between));
+            if between {
+                held.desktop.core.run_component_tasks();
+                held.desktop.settle();
+                held.desktop.run(1);
+            }
+            reused += held.boxes_reused(&mut before);
+        }
+        assert!(reused > 2, "{reused} reused at {hertz}");
+    }
+}
+
+/// With no puff out no frame is asked for, so a step then says nothing about how old a picture is.
+/// Mutation: count such a step as a frame.
+#[test]
+fn a_rest_hides_the_last_puff_s_picture_no_less() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.desktop.refreshes(144.0, Some(144.0));
+    held.sheet_shown();
+    held.desktop.run(144);
+    let mut before = [[None; 3]; 2];
+    let clock = held.desktop.clock.clone();
+    // Only the first move after a rest steps him before the next frame does.
+    let step = |held: &mut Held, x| {
+        clock.advance_to(clock.now() + Duration::from_millis(1));
+        held.step(PullInput::Move([x, 400]), 0);
+        held.desktop.core.run_component_tasks();
+        held.desktop.settle();
+    };
+    step(&mut held, 800);
+    held.desktop.run(6);
+    assert_eq!(held.desktop.puffs().len(), 1);
+    while !held.desktop.puffs().is_empty() {
+        held.desktop.run(1);
+        assert_eq!(held.boxes_reused(&mut before), 0);
+    }
+    step(&mut held, 900);
+    held.desktop.run(1);
+    assert_eq!(held.boxes_reused(&mut before), 1);
+    for _ in 0..6 {
+        held.desktop.run(1);
+        assert_eq!(held.boxes_reused(&mut before), 0);
+    }
+    assert_eq!(held.desktop.puffs().len(), 1);
 }
 
 /// Mutations: earn puffs on the way home; keep the sheet once he is let go and they are gone.

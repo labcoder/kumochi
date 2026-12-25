@@ -443,12 +443,9 @@ impl Shell {
                     offer,
                 );
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
-                // A shell that refuses the chord's hold and typing panel opens no peek from it.
-                if !self.inert() && !matches!(self.page, Page::Welcome(_)) && !self.link_stopped() {
-                    self.owed.push(Owed::Next(Next::ChordDown));
-                }
-                return;
+                return self.chord_down();
             }
+            HoldKey::OverSpeech => return self.chord_down(),
             HoldKey::Recognized {
                 gesture,
                 generation,
@@ -556,6 +553,14 @@ impl Shell {
         self.apply_hold(steps, now);
     }
 
+    /// The root hears of the chord's key-down, unless this shell refuses the chord's hold and typing
+    /// panel, and so opens no peek from it.
+    fn chord_down(&mut self) {
+        if !self.inert() && !matches!(self.page, Page::Welcome(_)) && !self.link_stopped() {
+            self.owed.push(Owed::Next(Next::ChordDown));
+        }
+    }
+
     /// Tells the brain the app a released hold's new task is linked to, before the `KeyUp` that
     /// sends its words. False when there is one and it couldn't go, so the words mustn't either.
     fn name_hold_app(&self, gesture: GestureId) -> bool {
@@ -647,6 +652,21 @@ impl Shell {
             }
         });
         self.apply_hold(steps, Instant::now());
+    }
+
+    /// A press of Esc is a hold's: one pending, or one waiting on the speech it cut.
+    pub(super) fn hold_takes_escape(&self) -> bool {
+        self.hold.state.escape_owner().is_some() || self.hold.barge.gesture().is_some()
+    }
+
+    /// Esc ends the hold that takes it. The owner hasn't heard of one that only waits, so that one
+    /// ends as its keys' own Esc ends it, and its notice stays.
+    pub(super) fn hold_escape(&mut self, now: Instant) {
+        if self.hold.state.escape_owner().is_some() {
+            return self.hold_cancel();
+        }
+        let steps = self.hold.barge.drop_hold(&self.hold.gates, None);
+        self.apply_barge(steps, now);
     }
 
     /// Any cancel: the pending hold ends, or a standing notice clears.

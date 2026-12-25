@@ -54,16 +54,23 @@ impl fmt::Debug for Synthesized {
 }
 
 impl Coordinator {
-    /// The run ends `Done` once its speech is final; until then it drains.
+    /// The run ends `Done` once its speech is final; until then it drains, and the shell is told
+    /// once that only speech is left. While a delete holds back a step of the run, it isn't told:
+    /// that step may still come, so a stop still ends the drawing too.
     pub(super) fn complete(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
         self.current(run)?.finishing = true;
         self.fence_mcp(effects);
+        let step_held = self.holds_step(run);
         let current = self.current(run)?;
         if let Some(reply) = &mut current.reply {
             let mut out = Vec::new();
+            let writing = !reply.is_closed();
             reply.close(&mut out);
             carry(current, out, effects);
             if !reply_final(current) {
+                if writing && !step_held {
+                    carry_data(current, DataToShell::ReplyWritten { run }, effects);
+                }
                 return Ok(());
             }
         }

@@ -108,6 +108,7 @@ impl Tapped for ControlToBrain {
             Self::ClearScenes { .. } => "ClearScenes",
             Self::WithdrawAttached { .. } => "WithdrawAttached",
             Self::HoldApp { .. } => "HoldApp",
+            Self::StopSpeech { .. } => "StopSpeech",
         }
     }
 
@@ -154,6 +155,7 @@ impl Tapped for ControlToBrain {
                 | Self::CancelLinkPreview { request: _ }
                 | Self::ClearScenes { scene_ids: _ }
                 | Self::WithdrawAttached { turn: _ }
+                | Self::StopSpeech { run: _ }
         )
     }
 }
@@ -334,6 +336,7 @@ impl Tapped for DataToShell {
             Self::ReplySpeech { .. } => "ReplySpeech",
             Self::ReplySegment { .. } => "ReplySegment",
             Self::ReplyUnsegmented { .. } => "ReplyUnsegmented",
+            Self::ReplyWritten { .. } => "ReplyWritten",
             Self::ReplyMood { .. } => "ReplyMood",
             Self::TaskPage { .. } => "TaskPage",
             Self::ScenePreview { .. } => "ScenePreview",
