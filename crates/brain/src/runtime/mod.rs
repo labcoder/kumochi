@@ -276,7 +276,7 @@ pub(crate) struct Brain {
     /// The current run's round, aborted when its `Cancel` drops.
     round: Option<(RunId, Cancel)>,
     key_round: Option<(BuildKey, Arc<engines::anthropic::live::Live>)>,
-    /// The local server the local route answers on; none in a shipped build (`LOCAL_CHAT`).
+    /// The local server the local route answers on; none while `LOCAL_CHAT` is off.
     local: local::Local,
     /// The key attempts the newest run may still start, kept across its rebuilds.
     key_allowance: engines::anthropic::live::Allowance,

@@ -948,8 +948,9 @@ sends it now.
 A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
 lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
 at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
-**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. A screen
-reader gets the whole of it either way.
+**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. On a work
+area too small for the full 340 by 92-point card, it can still be cut. A screen reader gets the whole
+of it either way.
 
 The root owns three values:
 

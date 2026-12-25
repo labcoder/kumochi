@@ -2515,6 +2515,7 @@ fn the_suggested_models_are_picked_by_name() {
     for text in [Text::LocalFits, Text::LocalAlso, Text::LocalSwitching] {
         assert!(words.contains(&catalog().get(text)), "{text:?}");
     }
+    assert!(words.contains(&catalog().with_app(Text::LocalUse)));
     let model = LocalModelId::new("gemma4:12b").expect("an id");
     let pick = LocalPress::Pick(local_address(), model);
     assert_eq!(page.press_local(radio), [pick]);
