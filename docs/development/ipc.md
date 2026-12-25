@@ -31,8 +31,8 @@ admission selects session authorization yet.
 
 ## Queued-required session mode
 
-The Windows connected launcher selects queued-required with Conducted output and sends
-QueuedHello on both pipes. The brain still accepts Legacy: control Hello, Welcome, then data
+Both Windows shells select queued-required and send QueuedHello on both pipes. Their output is
+Conducted, except in a NativeShell that doesn't draw, which asks for Plain. The brain still accepts Legacy: control Hello, Welcome, then data
 Hello, with their existing bytes. Both modes follow their data Hello with one drawing-font
 startup frame.
 The queued data Hello echoes this Welcome's incarnation and issue epoch. The brain
@@ -171,8 +171,9 @@ while both slots are occupied; neither quiet nor a different run's marker releas
 the predecessor. For a natural end, the exact data `RunEnd` and settled drawing binding
 release the run's narration for the next reply. That releases the audio binding, not an
 already installed frame or its outstanding paint receipt. Decision receipts remain on the
-control pipe. Link preparation takes the narration mode explicitly; the Windows connected launcher
-prepares `Conducted` on its queued-required session, so it selects the narrated adapter.
+control pipe. Link preparation takes the narration mode explicitly; both Windows shells
+prepare `Conducted` on their queued-required session when they draw, which selects the narrated
+adapter.
 
 ## Voice-only hold messages
 
