@@ -5,6 +5,9 @@
 
 use super::{DisplayId, PhysicalRect};
 
+/// The half of a name that holds the path.
+const PATH: u64 = 0xffff_ffff;
+
 /// One monitor where Windows places it, under its [`name`].
 #[derive(Clone, Copy, Debug)]
 pub struct Monitor {
@@ -39,12 +42,33 @@ pub fn name(device: &[u16], path: &[u16]) -> Option<DisplayId> {
 /// devices otherwise, so a path that couldn't be read once doesn't make two of one monitor.
 #[must_use]
 pub fn same(one: DisplayId, other: DisplayId) -> bool {
-    const PATH: u64 = 0xffff_ffff;
     let [one, other] = [one, other].map(|name| name.0.get());
     if one & PATH != 0 && other & PATH != 0 {
         one & PATH == other & PATH
     } else {
         one >> 32 == other >> 32
+    }
+}
+
+/// Another monitor has taken the place of the one named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replaced;
+
+/// The fullest name of the monitor known as `known` after its place was read again as `read`; either
+/// is none when it couldn't be read. A path is kept through a read that missed it, since a
+/// replacement on the same device can only be told by it.
+///
+/// # Errors
+/// [`Replaced`] when the two names can't be one monitor's.
+pub fn follow(
+    known: Option<DisplayId>,
+    read: Option<DisplayId>,
+) -> Result<Option<DisplayId>, Replaced> {
+    match (known, read) {
+        (Some(one), Some(other)) if !same(one, other) => Err(Replaced),
+        // The later device of the two, since Windows can number its devices again.
+        (_, Some(name)) if name.0.get() & PATH != 0 => Ok(read),
+        _ => Ok(known.or(read)),
     }
 }
 
@@ -107,6 +131,31 @@ mod tests {
         assert!(name(&bare, &[]).is_some_and(|name| same(name, read(FIRST, ""))));
         assert_eq!(name(&[], &[]), None);
         assert_eq!(name(&[0, 0x41], &bare), None);
+    }
+
+    /// A read that missed the path, between two that got it, doesn't let another monitor pass on the
+    /// device alone, nor lose the monitor that stayed. Mutations: keep the last read's name; keep
+    /// the first's.
+    #[test]
+    fn a_path_once_read_is_kept_through_a_read_that_missed_it() {
+        let [desk, bare, wall] = [DESK, "", WALL].map(|path| Some(read(FIRST, path)));
+        let moved = Some(read(SECOND, DESK));
+        for (reads, last) in [
+            ([desk, bare, wall], Err(Replaced)),
+            ([desk, None, wall], Err(Replaced)),
+            ([bare, desk, wall], Err(Replaced)),
+            ([desk, bare, desk], Ok(desk)),
+            ([desk, bare, bare], Ok(desk)),
+            ([None, desk, None], Ok(desk)),
+            // Windows numbered its devices again, then missed the path.
+            ([desk, moved, Some(read(SECOND, ""))], Ok(moved)),
+            // A monitor with no path at all goes by its device.
+            ([bare, bare, bare], Ok(bare)),
+            ([None, None, None], Ok(None)),
+        ] {
+            let followed = reads.into_iter().try_fold(None, follow);
+            assert_eq!(followed, last, "{reads:?}");
+        }
     }
 
     /// A displaced monitor's rectangle and device can both pass to another. Mutations: compare only

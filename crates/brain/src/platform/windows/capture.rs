@@ -420,6 +420,7 @@ pub(crate) fn display_at(bounds: PhysicalRect) -> Option<(PhysicalRect, u32)> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Aimed {
     monitor: HMONITOR,
+    /// The fullest one known, the release's included.
     name: Option<DisplayId>,
     bounds: PhysicalRect,
     dpi: u32,
@@ -435,13 +436,8 @@ fn aimed(point: PhysicalPoint, named: Option<DisplayId>) -> Result<Aimed, Refusa
     // SAFETY: asks which monitor holds a point; no pointers.
     let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
     let (bounds, dpi) = geometry(monitor).ok_or(Refusal::DisplayChanged)?;
-    let name = monitor_name(monitor);
-    if named
-        .zip(name)
-        .is_some_and(|(named, name)| !monitor::same(named, name))
-    {
-        return Err(Refusal::DisplayChanged);
-    }
+    let name = monitor::follow(named, monitor_name(monitor))
+        .map_err(|monitor::Replaced| Refusal::DisplayChanged)?;
     Ok(Aimed {
         monitor,
         name,

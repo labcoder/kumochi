@@ -1,6 +1,7 @@
+use kumochi_protocol::geometry::monitor::{self, Monitor, Replaced};
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
-use super::{Desktop, Display, Screen, UnsupportedLayout, steady};
+use super::{Desktop, Display, Screen, UnsupportedLayout, pointed_among, steady};
 use crate::presence::geometry::peek::DisplayTop;
 
 fn screen(id: u32, origin: [f64; 2], points: [f64; 2], pixels: [usize; 2]) -> Screen {
@@ -326,4 +327,38 @@ fn a_pointer_is_placed_only_on_displays_that_stayed_the_same_around_its_read() {
     };
     assert_eq!(read(false), Some(([BUILT_IN], [10.0, 10.0])));
     assert_eq!(read(true), None);
+}
+
+/// A press whose first or second list missed the path still names the monitor by it, so that a
+/// replacement on the same device can't pass afterwards. Mutations: name it by the first list; by
+/// the second.
+#[test]
+fn a_press_names_its_monitor_by_the_path_that_either_list_read() {
+    let name = |path: &str| {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        monitor::name(&units(r"\\.\DISPLAY1"), &units(path))
+    };
+    let [bare, desk, wall] = ["", "desk", "wall"].map(name);
+    let at = PhysicalPoint([10, 10]);
+    let pointed = |names: [_; 2], at| {
+        let mut names = names.into_iter();
+        let monitors = || {
+            let bounds = PhysicalRect {
+                origin: [0, 0],
+                size: [1920, 1080],
+            };
+            let name = names.next()?;
+            Some(vec![Monitor { bounds, name }])
+        };
+        pointed_among(monitors, || Some(at))
+    };
+    for names in [[bare, desk], [desk, bare], [None, desk], [desk, desk]] {
+        let (_, named) = pointed(names, at).expect("one monitor that stayed");
+        assert_eq!(named, desk, "{names:?}");
+        assert_eq!(monitor::follow(named, wall), Err(Replaced), "{names:?}");
+    }
+    assert_eq!(pointed([bare, bare], at), Some((at, bare)));
+    assert_eq!(pointed([None, None], at), Some((at, None)));
+    assert_eq!(pointed([desk, wall], at), None, "another took its place");
+    assert_eq!(pointed([desk, desk], PhysicalPoint([-1, 0])), None);
 }

@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCWSTR};
 
 use super::{WindowError, struct_size};
-use crate::presence::desktop::steady;
+use crate::presence::desktop::pointed_among;
 
 /// Moves `hwnd` to `[x, y, width, height]` in physical pixels, topmost, and shows it without
 /// activating it. `hwnd` must be the calling thread's own live window; this doesn't check.
@@ -143,9 +143,8 @@ fn monitor_info(monitor: HMONITOR) -> windows::core::Result<MONITORINFO> {
 /// point's place.
 #[must_use]
 pub fn pointed() -> Option<([i32; 2], Option<DisplayId>)> {
-    let (monitors, at) = steady(monitors, || cursor_position().ok())?;
-    let on = |monitor: &Monitor| monitor.bounds.contains(PhysicalPoint(at));
-    Some((at, monitors.into_iter().find(on)?.name))
+    pointed_among(monitors, || cursor_position().ok().map(PhysicalPoint))
+        .map(|(at, name)| (at.0, name))
 }
 
 /// Every monitor, read now; none when Windows can't list them or one leaves meanwhile. It can take
