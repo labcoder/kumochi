@@ -165,10 +165,6 @@ impl Behind {
         if !held && !self.trail.has_puffs() {
             self.close();
         }
-        if !self.trail.has_puffs() {
-            // A frame still asked for would be drawn.
-            self.next = None;
-        }
         self.trail.has_puffs()
     }
 
@@ -267,12 +263,13 @@ impl Behind {
         let was = self.shown.puffs.get_untracked();
         let light = self.picture.words.get_untracked();
         let mut puffs = was;
-        let due = match turns(self.shown.hertz.get_untracked()) {
-            1 => [true; 3],
-            turns => {
-                let framed = self.framed();
-                self.turns.due(now, turns, framed)
-            }
+        let turns = turns(self.shown.hertz.get_untracked());
+        // With nothing out, nothing asks for a frame.
+        let due = if turns > 1 && self.trail.has_puffs() {
+            let framed = self.framed();
+            self.turns.due(now, turns, framed)
+        } else {
+            [true; 3]
         };
         for (i, words) in self.shown.words.into_iter().enumerate() {
             // Its first and last pictures wait for no turn: one would show late, the other stay.
