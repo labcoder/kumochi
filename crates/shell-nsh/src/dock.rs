@@ -88,7 +88,7 @@ pub(super) fn content(
 ) -> View {
     let hint = move || {
         if preset.is_some() {
-            PeekCopy::preset(mood.get()).hint
+            PeekCopy::preset(Mood::Ready).hint
         } else {
             copy.with(|c| c.hint.clone())
         }

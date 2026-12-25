@@ -611,7 +611,9 @@ pub(crate) mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let geometry = signal(Some(placed()));
+            // The dock is placed after its view mounts.
+            let geometry = signal(None);
+            nsh_core::element::spawn(async move { geometry.set(Some(placed())) });
             let copy = signal(PeekCopy {
                 hint: HINT.take(),
                 second: "Voice on".into(),
