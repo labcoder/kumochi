@@ -485,8 +485,9 @@ fn the_peek_s_empty_picture_is_left_alone_while_he_is_away() {
     assert_eq!(stands(&desktop), home);
 }
 
-/// A picture is on screen two frames after its words, in the box as that is by then. Mutations: send
-/// the box home with the words that empty it, or a frame later; leave it where it was.
+/// A picture is taken to be on screen two frames after its words, in the box as that is by then.
+/// Mutations: send the box home with the words that empty it, or a frame later; leave it where it was;
+/// empty the picture as it was last lifted and again as it is at home.
 #[test]
 fn the_peek_s_box_goes_home_only_once_its_last_trail_is_off_the_screen() {
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
@@ -520,6 +521,9 @@ fn the_peek_s_box_goes_home_only_once_its_last_trail_is_off_the_screen() {
     let mut before = [(stands(&desktop), desktop.trail); 2];
     let mut last = before[0].0;
     for down in 0..60 {
+        if desktop.trail > 0.0 {
+            desktop.sent.clear();
+        }
         TO.set([x, y + 2 * down]);
         tell.try_send(|pulls, at| pulls.step(PullInput::Move(TO.get()), at))
             .expect("pumped");
@@ -537,6 +541,11 @@ fn the_peek_s_box_goes_home_only_once_its_last_trail_is_off_the_screen() {
     let home = stands(&desktop);
     let went = (last[0] - home[0]).hypot(last[1] - home[1]);
     assert!(went > 16.0, "{went} from its last trail");
+    let empty = desktop.sent.iter().filter(|(id, _)| *id == peeks).count();
+    assert_eq!(
+        empty, 1,
+        "one empty picture, however far its box still goes"
+    );
 }
 
 /// He swings past his place on the way home. Mutations: show the trail by how near he is; hide it

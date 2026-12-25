@@ -864,17 +864,21 @@ fn a_puff_that_takes_turns_shows_and_goes_when_one_that_does_not_would() {
     }
 }
 
-/// A picture is on screen two frames after its words, in the box as that is by then. Mutations: draw
-/// the box as soon as it moves; keep it hidden a frame more; never draw one that was reused.
+/// A picture is taken to be on screen two frames after its words, in the box as that is by then.
+/// Mutations: draw the box as soon as it moves; draw it a frame early; hide it two frames longer;
+/// never draw one that was reused.
 #[test]
 fn a_new_puff_s_box_never_shows_the_last_one_s_picture() {
-    for hertz in [60.0, 120.0, 144.0] {
+    for (hertz, between) in [60.0, 120.0, 144.0]
+        .map(|hertz| [(hertz, false), (hertz, true)])
+        .concat()
+    {
         let mut held = Held::new(Motion::Full, &[DISPLAY]);
         held.desktop.refreshes(hertz, Some(hertz));
         held.sheet_shown();
-        held.desktop.run(6);
+        held.desktop.run(if between { 144 } else { 6 });
         let mut before = [[None::<([f64; 2], f32, bool)>; 3]; 2];
-        let (mut reused, mut hidden) = (0, [0; 3]);
+        let mut reused = 0;
         let mut x = -100.0_f32;
         while x < 1400.0 {
             x += 1500.0 / hertz;
@@ -883,20 +887,25 @@ fn a_new_puff_s_box_never_shows_the_last_one_s_picture() {
                 clippy::as_conversions,
                 reason = "a place on the display"
             )]
-            held.step(PullInput::Move([x as i32, 400]), 1);
+            held.step(PullInput::Move([x as i32, 400]), u32::from(!between));
+            if between {
+                held.desktop.core.run_component_tasks();
+                held.desktop.settle();
+                held.desktop.run(1);
+            }
             let now = [0, 1, 2].map(|slot| held.desktop.slot(slot));
-            for (slot, hidden) in hidden.iter_mut().enumerate() {
+            for slot in 0..3 {
                 let (Some((at, alpha, drawn)), Some((was, shows, _))) =
                     (now[slot], before[0][slot])
                 else {
                     continue;
                 };
                 let moved = (at[0] - was[0]).hypot(at[1] - was[1]);
-                *hidden = if drawn { 0 } else { *hidden + 1 };
-                assert!(*hidden <= 1, "at most a frame at {hertz}");
                 if shows > 0.0 && moved > 12.0 {
                     reused += 1;
                     assert!(!drawn, "{shows} moved {moved} at {hertz}");
+                } else if shows > 0.0 {
+                    assert!(drawn, "its own picture is late at {hertz}");
                 }
                 assert!(
                     drawn || alpha > 0.0,

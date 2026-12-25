@@ -353,6 +353,12 @@ fn mounted(
     ]
 }
 
+/// How long the peek's box stays where its trail ended before it goes home. A picture is on screen a
+/// frame or two after it is sent, in the box as that is by then, and nobody sees an empty box wait.
+/// shortcut: a renderer that falls further behind can still show the last trail at home; upgrade to a
+/// word from it if one is seen.
+const CLEARED_IN: Duration = Duration::from_millis(200);
+
 /// What the peek draws of him: all of it until his own window shows him, then the trail he left,
 /// and then nothing, back at his `place`. `perch` follows him.
 fn on_the_peek(
@@ -360,41 +366,41 @@ fn on_the_peek(
     perch: Memo<Option<Place>>,
     away: Memo<bool>,
 ) -> Memo<Option<Place>> {
-    let left = computed(move || {
-        away.get()
-            .then(|| perch.get().map(Place::vacated))
-            .flatten()
-    });
-    let empty = computed(move || left.with(|left| left.is_some_and(Place::empty)));
-    // A picture is on screen up to two frames after it is sent, in the box as that is by then.
+    // Whether the last picture with a trail is off the screen.
     let cleared = signal(false);
-    effect(move || {
-        if empty.get() {
-            spawn(async move {
-                next_frame().await;
-                next_frame().await;
-                cleared.set(true);
-            });
-        } else {
-            cleared.set(false);
-        }
-    });
     let last = Cell::new(None);
-    computed(move || {
-        let at = left.get().or_else(|| perch.get())?;
-        if !empty.get() {
-            last.set(Some(at));
+    let shown = computed(move || {
+        let at = perch.get()?;
+        let gone = away.get();
+        let at = if gone { at.vacated() } else { at };
+        if !gone || !at.empty() {
+            last.set(Some(at.frame));
             return Some(at);
         }
         // Its box follows him no further, so the dock isn't drawn again for a picture of nothing.
-        // It goes home only once the last picture with a trail is off the screen.
-        let stands = last
-            .get()
-            .filter(|_| !cleared.get())
-            .or_else(|| place.get());
         let puffs = [[0.0; 4]; 3];
-        stands.map(|stands| Place { puffs, ..stands }.vacated())
-    })
+        let mut home = Place {
+            puffs,
+            ..place.get()?
+        }
+        .vacated();
+        if !cleared.get() {
+            home.frame = last.get().unwrap_or(home.frame);
+        }
+        Some(home)
+    });
+    effect(move || {
+        let empty = shown.with(|shown| shown.is_some_and(Place::empty));
+        if empty && !cleared.get_untracked() {
+            spawn(async move {
+                timer(CLEARED_IN).await;
+                cleared.set(true);
+            });
+        } else if !empty && cleared.get_untracked() {
+            cleared.set(false);
+        }
+    });
+    shown
 }
 
 /// A mount's stage: the presenter stepped as `read` changes and when the wake it asked for comes,
