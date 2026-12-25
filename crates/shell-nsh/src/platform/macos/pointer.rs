@@ -9,7 +9,7 @@ use kumochi_shell_core::escape::{self, EscapeAsk, Front};
 use kumochi_shell_core::platform::input::{Button, Input, input};
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::{Hit, Press, Visibility};
+use kumochi_shell_core::presence::geometry::peek::{DockArea, Hit, Press, Visibility};
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect};
 
 use super::{binding, dock, keys};
@@ -603,6 +603,14 @@ pub(super) fn hide() -> Option<NativeEvent> {
     with_pointer(|pointer| pointer.set(None, regions, at, crate::platform::app::holds_peek))
 }
 
+/// Does what a contact was `heard` to ask, then fits the dock to its words if that let it go.
+fn answer(heard: Option<Heard>) {
+    if let Some(heard) = heard {
+        act(heard);
+    }
+    dock::fit();
+}
+
 /// Does what `heard` asks: a release the pump can't hear is never replayed, so its preview ends.
 fn act(heard: Heard) {
     match heard {
@@ -616,6 +624,11 @@ fn act(heard: Heard) {
             }
         }
     }
+}
+
+/// The area the dock shown as `g` takes now.
+pub(super) fn area(g: DockGeometry) -> DockArea {
+    POINTER.with_borrow(|pointer| pointer.rules.area(g))
 }
 
 /// Where the bar's drag shows the dock, until its release is replayed.
@@ -636,6 +649,7 @@ pub(super) fn cancel() -> bool {
 /// Ends a press on Kumo, granted or not.
 pub(super) fn cancel_pull() {
     with_pointer(|pointer| pointer.stop_pull(Event::SourceClosed, holds_peek));
+    dock::fit();
 }
 
 /// Ends a press on a seated Kumo that still waits for its grant.
@@ -645,6 +659,7 @@ pub(super) fn drop_handle() {
             pointer.stop_pull(Event::SourceClosed, holds_peek);
         }
     });
+    dock::fit();
 }
 
 /// Whether a press on a seated Kumo has the pointer.
@@ -687,6 +702,7 @@ pub(super) fn grant_pull(stamp: u64) {
             None => {}
         }
     });
+    dock::fit();
 }
 
 /// What a check of the held bar's or Kumo's button found.
@@ -708,11 +724,15 @@ fn watched(left: Left) -> bool {
             seat::still();
             true
         }
-        Watch::Stop => false,
+        Watch::Stop => {
+            dock::fit();
+            false
+        }
         Watch::Lost(moved) => {
             if moved {
                 dock::moved();
             }
+            dock::fit();
             false
         }
     }
@@ -730,6 +750,7 @@ fn escape_pressed() {
     }
     with_pointer(|pointer| pointer.stop_pull(Event::Escape, holds_peek));
     if pulled {
+        dock::fit();
         return;
     }
     if native::owner() == kumochi_shell_core::escape::SpeechEscapeOwner::Panel
@@ -742,6 +763,7 @@ fn escape_pressed() {
     if moved {
         dock::moved();
     }
+    dock::fit();
     if !dragged {
         binding::tell(NativeEvent::PlainEscape(KeyEffect::Escape(native::owner())));
     }
@@ -774,6 +796,12 @@ pub(super) fn drag(from: [i32; 2], to: [i32; 2]) {
     drag_to(to);
 }
 
+/// Moves the pointer with no button down, as the panels would hear it, for the dock's tests.
+#[cfg(test)]
+pub(super) fn move_to(at: [i32; 2]) {
+    hear(Contact::Moved(at));
+}
+
 #[cfg(test)]
 pub(super) fn drag_to(to: [i32; 2]) {
     hear(Contact::Dragged(to));
@@ -793,10 +821,7 @@ pub(super) fn let_go(at: [i32; 2]) {
 
 #[cfg(test)]
 fn hear(contact: Contact) {
-    let heard = with_pointer(|pointer| pointer.on(contact, || false));
-    if let Some(heard) = heard {
-        act(heard);
-    }
+    answer(with_pointer(|pointer| pointer.on(contact, || false)));
 }
 
 /// The confirmed dock the pointer acts on now.
@@ -842,8 +867,8 @@ pub(super) mod native {
 
     use super::super::dock;
     use super::{
-        Contact, DockGeometry, Left, POINTER, PanelInput, Regions, act, confirmed, escape_pressed,
-        physical, watched, with_pointer,
+        Contact, DockGeometry, Left, POINTER, PanelInput, Regions, answer, confirmed,
+        escape_pressed, physical, watched, with_pointer,
     };
 
     mod alpha;
@@ -1111,7 +1136,7 @@ pub(super) mod native {
         };
         let primary = PRIMARY.get();
         let at: NSPoint = window.convertPointToScreen(event.locationInWindow());
-        let heard = with_pointer(|pointer| {
+        answer(with_pointer(|pointer| {
             let g = pointer.geometry?;
             let contact = physical(at, g.scale, primary).map_or(Contact::Left, contact);
             if *view.ivars() == PanelInput::Handle {
@@ -1119,10 +1144,7 @@ pub(super) mod native {
                 return pointer.on_handle(contact, seat, crate::platform::app::holds_peek);
             }
             pointer.on(contact, crate::platform::app::holds_peek)
-        });
-        if let Some(heard) = heard {
-            act(heard);
-        }
+        }));
         // A release the panels never hear, as when the screen locks mid-drag, would keep the
         // drag and its Esc; the button tells.
         let held = POINTER

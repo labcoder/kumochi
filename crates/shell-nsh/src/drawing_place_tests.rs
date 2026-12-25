@@ -79,6 +79,7 @@ fn a_display_top_dock_leaves_the_drawing_stage_inside_the_work_area() {
             width: 2000,
             cutout: None,
         }),
+        ..DockArea::default()
     };
     let mut rig = Rig::new();
     rig.docked(DockGeometry::new(Position::TopCenter, area, 1.0, None).unwrap());
