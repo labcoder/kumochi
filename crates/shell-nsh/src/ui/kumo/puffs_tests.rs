@@ -79,6 +79,8 @@ struct Desktop {
     layers: HashMap<NodeId, Vec<f32>>,
     parents: HashMap<NodeId, NodeId>,
     frames: HashMap<NodeId, [f32; 4]>,
+    /// The views that draw nothing, whatever is in them.
+    clear: Vec<NodeId>,
     /// How many times a puff's layer that showed nothing was sent nothing again.
     wasted: usize,
     /// Each puff's layer, in the order they came.
@@ -110,6 +112,7 @@ impl Desktop {
             layers: HashMap::new(),
             parents: HashMap::new(),
             frames: HashMap::new(),
+            clear: Vec::new(),
             wasted: 0,
             slots: Vec::new(),
             changed: [false; 3],
@@ -167,6 +170,12 @@ impl Desktop {
                     let at = [frame.origin.x.0, frame.origin.y.0];
                     let size = [frame.size.width.0, frame.size.height.0];
                     self.frames.insert(id, [at[0], at[1], size[0], size[1]]);
+                }
+                MountItem::ViewStyle { id, style } => {
+                    self.clear.retain(|node| *node != id);
+                    if style.opacity <= 0.0 {
+                        self.clear.push(id);
+                    }
                 }
                 MountItem::Shader {
                     id,
@@ -263,6 +272,21 @@ impl Desktop {
         let mut puffs = self.boxes();
         puffs.retain(|(_, alpha)| *alpha > 0.0);
         puffs
+    }
+
+    /// The box of the puff in `slot`: its centre on the sheet, its alpha, and whether it is drawn.
+    fn slot(&self, slot: usize) -> Option<([f64; 2], f32, bool)> {
+        let layer = *self.slots.get(slot)?;
+        let mut at = BOX_POINTS.map(|side| side / 2.0);
+        let (mut node, mut drawn) = (Some(layer), true);
+        while let Some(id) = node {
+            if let Some([x, y, ..]) = self.frames.get(&id) {
+                at = [at[0] + x, at[1] + y];
+            }
+            drawn &= !self.clear.contains(&id);
+            node = self.parents.get(&id).copied();
+        }
+        Some((at.map(f64::from), self.layers.get(&layer)?[43], drawn))
     }
 
     /// The box of each mounted puff, showing or not: its centre on the sheet, and its alpha.
@@ -837,6 +861,51 @@ fn a_puff_that_takes_turns_shows_and_goes_when_one_that_does_not_would() {
         }
         assert!(ended.iter().all(|ends| *ends > 1), "{ended:?} at {hertz}");
         assert_eq!(before, [false; 3], "none left behind at {hertz}");
+    }
+}
+
+/// A picture is on screen two frames after its words, in the box as that is by then. Mutations: draw
+/// the box as soon as it moves; keep it hidden a frame more; never draw one that was reused.
+#[test]
+fn a_new_puff_s_box_never_shows_the_last_one_s_picture() {
+    for hertz in [60.0, 120.0, 144.0] {
+        let mut held = Held::new(Motion::Full, &[DISPLAY]);
+        held.desktop.refreshes(hertz, Some(hertz));
+        held.sheet_shown();
+        held.desktop.run(6);
+        let mut before = [[None::<([f64; 2], f32, bool)>; 3]; 2];
+        let (mut reused, mut hidden) = (0, [0; 3]);
+        let mut x = -100.0_f32;
+        while x < 1400.0 {
+            x += 1500.0 / hertz;
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::as_conversions,
+                reason = "a place on the display"
+            )]
+            held.step(PullInput::Move([x as i32, 400]), 1);
+            let now = [0, 1, 2].map(|slot| held.desktop.slot(slot));
+            for (slot, hidden) in hidden.iter_mut().enumerate() {
+                let (Some((at, alpha, drawn)), Some((was, shows, _))) =
+                    (now[slot], before[0][slot])
+                else {
+                    continue;
+                };
+                let moved = (at[0] - was[0]).hypot(at[1] - was[1]);
+                *hidden = if drawn { 0 } else { *hidden + 1 };
+                assert!(*hidden <= 1, "at most a frame at {hertz}");
+                if shows > 0.0 && moved > 12.0 {
+                    reused += 1;
+                    assert!(!drawn, "{shows} moved {moved} at {hertz}");
+                }
+                assert!(
+                    drawn || alpha > 0.0,
+                    "hidden with nothing to come at {hertz}"
+                );
+            }
+            before = [before[1], now];
+        }
+        assert!(reused > 2, "{reused} reused at {hertz}");
     }
 }
 

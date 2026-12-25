@@ -1,7 +1,7 @@
 //! Kumo's view: one shader box for Kumo and the trail, its word on the card, plain views where no
 //! shader draws, and the task that waits for whatever the presenter asked for.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
@@ -312,19 +312,7 @@ fn mounted(
     };
     let away = off_the_peek(lifted, geometry, pulls.clone(), picture.clone());
     puffs::behind(lifted, pulls, picture, away);
-    let place = computed(move || {
-        let at = perch.get()?;
-        if !away.get() {
-            return Some(at);
-        }
-        let at = at.vacated();
-        if !at.empty() {
-            return Some(at);
-        }
-        // Its box follows him no further, so the dock isn't drawn again for a picture of nothing.
-        let puffs = [[0.0; 4]; 3];
-        place.get().map(|perch| Place { puffs, ..perch }.vacated())
-    });
+    let place = on_the_peek(place, perch, away);
     let cloud = cloud(
         program,
         place,
@@ -363,6 +351,50 @@ fn mounted(
         cloud.into_element(),
         card::lines(card, lines, reveal, publish).into_element(),
     ]
+}
+
+/// What the peek draws of him: all of it until his own window shows him, then the trail he left,
+/// and then nothing, back at his `place`. `perch` follows him.
+fn on_the_peek(
+    place: Memo<Option<Place>>,
+    perch: Memo<Option<Place>>,
+    away: Memo<bool>,
+) -> Memo<Option<Place>> {
+    let left = computed(move || {
+        away.get()
+            .then(|| perch.get().map(Place::vacated))
+            .flatten()
+    });
+    let empty = computed(move || left.with(|left| left.is_some_and(Place::empty)));
+    // A picture is on screen up to two frames after it is sent, in the box as that is by then.
+    let cleared = signal(false);
+    effect(move || {
+        if empty.get() {
+            spawn(async move {
+                next_frame().await;
+                next_frame().await;
+                cleared.set(true);
+            });
+        } else {
+            cleared.set(false);
+        }
+    });
+    let last = Cell::new(None);
+    computed(move || {
+        let at = left.get().or_else(|| perch.get())?;
+        if !empty.get() {
+            last.set(Some(at));
+            return Some(at);
+        }
+        // Its box follows him no further, so the dock isn't drawn again for a picture of nothing.
+        // It goes home only once the last picture with a trail is off the screen.
+        let stands = last
+            .get()
+            .filter(|_| !cleared.get())
+            .or_else(|| place.get());
+        let puffs = [[0.0; 4]; 3];
+        stands.map(|stands| Place { puffs, ..stands }.vacated())
+    })
 }
 
 /// A mount's stage: the presenter stepped as `read` changes and when the wake it asked for comes,

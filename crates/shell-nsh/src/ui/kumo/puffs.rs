@@ -512,8 +512,23 @@ fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> V
     });
     let refused = signal(false);
     let last = Cell::new(Vec2::default());
+    // A new puff's box moves a frame before the last one's picture is off it. Its own isn't on
+    // screen by then, so hiding the box for that frame makes nothing late.
+    let there = computed(move || puff.with(Option::is_some));
+    let clean = signal(false);
+    effect(move || {
+        if there.get() {
+            spawn(async move {
+                next_frame().await;
+                clean.set(true);
+            });
+        } else {
+            clean.set(false);
+        }
+    });
     view()
         .absolute()
+        .opacity(move || f32::from(u8::from(!there.get() || clean.get())))
         .style_with(move |style| {
             let [width, height] = BOX_POINTS;
             // The box moves a frame or two before it is shaded, so one that ends stays put.
