@@ -148,8 +148,10 @@ pub fn pointed() -> Option<([i32; 2], Option<DisplayId>)> {
     Some((at, monitors.into_iter().find(on)?.name))
 }
 
-/// Every monitor, read now; none when Windows can't list them or one leaves meanwhile.
-fn monitors() -> Option<Vec<Monitor>> {
+/// Every monitor, read now; none when Windows can't list them or one leaves meanwhile. It can take
+/// milliseconds, so never on a thread that draws.
+#[must_use]
+pub fn monitors() -> Option<Vec<Monitor>> {
     extern "system" fn list(monitor: HMONITOR, _: HDC, _: *mut RECT, listed: LPARAM) -> BOOL {
         let listed =
             std::ptr::with_exposed_provenance_mut::<Vec<HMONITOR>>(listed.0.cast_unsigned());

@@ -11,7 +11,7 @@ use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
+use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::{self, Front, TalkEscape};
 use kumochi_shell_core::input::{Event, shortcut as custom};
@@ -67,10 +67,6 @@ impl ChordKeys for Chord {
 
     fn pointer() -> Option<ReleasePointer> {
         pointer()
-    }
-
-    fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
-        pointed()
     }
 
     fn input_stamp() -> u64 {
@@ -203,18 +199,6 @@ pub(super) fn escape_lease(keys: &Rc<Keys>, tell: impl Fn(bool) + 'static) -> Rc
 #[cfg(not(test))]
 fn pointer() -> Option<ReleasePointer> {
     <super::Windows as crate::platform::Watch>::cursor().map(ReleasePointer)
-}
-
-/// The same with the monitor it's on, for a release.
-#[cfg(not(test))]
-fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
-    <super::Windows as crate::platform::Watch>::pointed()
-}
-
-/// The tests' pointer, on a monitor of theirs.
-#[cfg(test)]
-fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
-    pointer().map(|pointer| (pointer, tests::MONITOR))
 }
 
 /// The tests' pointer, fixed: a locked or secure desktop refuses the real one.
@@ -434,7 +418,6 @@ pub(super) mod tests {
 
     /// Where the keys see the pointer in tests.
     pub(super) const POINTER: PhysicalPoint = PhysicalPoint([640, 360]);
-    pub(super) const MONITOR: Option<DisplayId> = DisplayId::new(9);
 
     /// Far past any hold's deadline.
     const LATER: Duration = Duration::from_secs(5);
@@ -789,29 +772,6 @@ pub(super) mod tests {
                 ("end", GestureId(2), at),
             ]
         );
-    }
-
-    /// Mutation: leave the keys' `pointed` at its default, which names none.
-    #[test]
-    fn a_hold_s_end_names_the_monitor_its_keys_saw() {
-        let link = ready();
-        let told = wired(link);
-        let keys = KeysUi::new().expect("wired");
-        let due = hold(&keys, Instant::now());
-        release(&keys, due);
-        let mut named = Vec::new();
-        for event in std::iter::from_fn(|| told.try_recv().ok()) {
-            if let NativeEvent::Hold { key, .. } = event {
-                match key {
-                    HoldKey::Recognized { generation, .. } => {
-                        generation.expect("a microphone").discard_unstarted().ok();
-                    }
-                    HoldKey::End { display, .. } => named.push(display),
-                    _ => {}
-                }
-            }
-        }
-        assert_eq!(named, [MONITOR]);
     }
 
     /// Mutation: fence only a reset, not an Esc.

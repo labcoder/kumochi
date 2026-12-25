@@ -547,6 +547,15 @@ impl Component for EmptyApp {
                             .ok();
                     }));
                 }
+                Next::Monitors(gesture) => {
+                    let route = poster.clone();
+                    drop(blocking(move || {
+                        let monitors = Os::MONITORS.and_then(|read| read());
+                        route
+                            .try_send(NativeEvent::Monitors(gesture, monitors))
+                            .ok();
+                    }));
+                }
                 Next::ProfileFolder => open_profile_folder(root, &poster),
                 Next::Shortcut(next) => {
                     if shortcut::advance(next.route.serial) {

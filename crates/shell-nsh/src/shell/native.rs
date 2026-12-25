@@ -114,6 +114,10 @@ impl Shell {
                 self.login.unread = state.is_none();
                 None
             }
+            NativeEvent::Monitors(gesture, monitors) => {
+                self.hold.listed(gesture, monitors);
+                None
+            }
             NativeEvent::ProfileFolderFailed => {
                 self.folder_failed = true;
                 None

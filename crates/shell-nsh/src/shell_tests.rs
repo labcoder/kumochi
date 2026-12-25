@@ -941,6 +941,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
             Owed::Next(Next::Document(document)) => format!("open {document:?}"),
             Owed::Next(Next::Login(change)) => format!("login {change:?}"),
+            Owed::Next(Next::Monitors(_)) => "list the monitors".to_owned(),
             Owed::Next(Next::KeepWindow(open)) => format!("keep window {open}"),
             Owed::Next(Next::ReadKeptWindow) => "read the kept window".to_owned(),
             Owed::Next(Next::ProfileFolder) => "open the profile folder".to_owned(),

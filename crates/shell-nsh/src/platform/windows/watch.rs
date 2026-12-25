@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use async_channel::Sender;
+use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::presence;
 use kumochi_shell_core::platform::screen_watch::{
@@ -134,6 +135,8 @@ impl crate::platform::Watch for super::Windows {
     const INPUT_COUNTER: Option<fn() -> i64> = Some(presence::performance_counter);
     const RELEASE_COUNTER: Option<fn() -> i64> = Self::INPUT_COUNTER;
 
+    const MONITORS: Option<fn() -> Option<Vec<Monitor>>> = Some(presence::monitors);
+
     fn cursor() -> Option<PhysicalPoint> {
         presence::cursor_position().ok().map(PhysicalPoint)
     }
@@ -161,8 +164,6 @@ impl crate::platform::Watch for super::Windows {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use kumochi_protocol::message::LeaseGeneration;
     use kumochi_shell_core::input::TalkHeld;
     use windows::Win32::UI::Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE};
@@ -170,26 +171,12 @@ mod tests {
 
     use super::*;
 
-    /// The read runs on the UI thread as the keys come up, so it must stay under 1 ms. Mutation:
-    /// leave `pointed` at its default, which names none.
+    /// A typed press reads both together. Mutation: leave `pointed` at its default, which names none.
     #[test]
-    #[ignore = "reads the real pointer, so needs an unlocked, quiet desktop: cargo test -p kumochi-shell-nsh -- --ignored --nocapture a_release_names_its_monitor_within_a_millisecond"]
-    fn a_release_names_its_monitor_within_a_millisecond() {
-        let mut took: Vec<_> = (0..1000)
-            .map(|_| {
-                // Apart, as releases are: back to back, each read finds the last one's caches.
-                std::thread::sleep(Duration::from_millis(10));
-                let start = Instant::now();
-                let pointed =
-                    <crate::platform::windows::Windows as crate::platform::Watch>::pointed();
-                let took = start.elapsed();
-                assert!(matches!(pointed, Some((_, Some(_)))), "{pointed:?}");
-                took
-            })
-            .collect();
-        took.sort_unstable();
-        println!("median {:?}, slowest {:?}", took[500], took[999]);
-        assert!(took[999] < Duration::from_millis(1));
+    #[ignore = "reads the real pointer, so needs an unlocked desktop: cargo test -p kumochi-shell-nsh -- --ignored a_typed_press_names_the_monitor_under_the_pointer"]
+    fn a_typed_press_names_the_monitor_under_the_pointer() {
+        let pointed = <crate::platform::windows::Windows as crate::platform::Watch>::pointed();
+        assert!(matches!(pointed, Some((_, Some(_)))), "{pointed:?}");
     }
 
     #[test]

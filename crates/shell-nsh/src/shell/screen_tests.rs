@@ -8,6 +8,7 @@ use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
+use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_protocol::message::{
     CaptureFailure, ChoiceRead, ChoiceRev, ConnectionKind, ControlToBrain, ControlToShell,
@@ -426,6 +427,7 @@ fn unread_with(
     let mut drawings = Drawings::new(staged(), painter, spawn, system_dark);
     drawings.cursor = Box::new(|| None);
     drawings.pointed = || None;
+    drawings.lists_monitors = false;
     drawings.display_at = |_| None;
     drawings.primary = || Some((PRIMARY_BOUNDS, 1.0));
     shell.scenes = Scenes::Drawn(Box::new(drawings));
@@ -2875,6 +2877,250 @@ fn a_hold_s_release_names_the_display_its_keys_saw_the_pointer_on() {
             "pending: {pending}"
         );
     }
+}
+
+/// A hold that lists its monitors as it starts, its pictured release ready to be covered as soon
+/// as it has them.
+struct Listing {
+    shell: Shell,
+    stage: fixture::Stage,
+    heard: Receiver<ControlToBrain>,
+    join: Join,
+}
+
+fn listing(now: Instant) -> Listing {
+    let (mut shell, stage, heard) = screen_ready(now);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.lists_monitors = true;
+    let (join, _) = screen_hold(&mut shell, &stage, now);
+    told(&heard);
+    Listing {
+        shell,
+        stage,
+        heard,
+        join,
+    }
+}
+
+impl Listing {
+    fn list(&mut self, monitors: Option<Vec<Monitor>>, now: Instant) {
+        self.shell.native(NativeEvent::Monitors(G1, monitors), now);
+    }
+
+    /// The display the release named once its cover lands, or none when it went without a picture.
+    fn sent(mut self, now: Instant) -> Option<Option<DisplayId>> {
+        let excludes = exclusions(&mut self.shell);
+        if excludes.is_empty() {
+            receipt(&mut self.shell, self.join, now);
+            assert_eq!(counts(&told(&self.heard)), (0, 1), "the words go alone");
+            return None;
+        }
+        self.shell.owed.extend(
+            excludes
+                .into_iter()
+                .map(|(ask, held)| Owed::Next(Next::Exclusion(ask, held))),
+        );
+        let excludes = snapshots(&mut self.shell, now);
+        land(&mut self.shell, excludes, now);
+        let exclude = drawing_exclude(&self.stage);
+        drawing_excluded(&mut self.shell, &self.stage, exclude, now);
+        let lease = start(&mut self.shell).expect("the watch starts");
+        receipt(&mut self.shell, self.join, now);
+        watch_started(&mut self.shell, lease, now);
+        let sent = told(&self.heard);
+        let [
+            ControlToBrain::ScreenReleaseVisible {
+                pointer, display, ..
+            },
+            ControlToBrain::KeyUp { .. },
+        ] = &sent[..]
+        else {
+            panic!("one screen release, then one key-up: {sent:?}");
+        };
+        assert_eq!(*pointer, ReleasePointer(ACROSS));
+        Some(*display)
+    }
+}
+
+/// Another monitor beside the primary one, which `name` names.
+fn beside(name: Option<DisplayId>) -> Vec<Monitor> {
+    let other = PhysicalRect {
+        origin: [2560, 0],
+        size: [1920, 1080],
+    };
+    vec![
+        Monitor {
+            bounds: other,
+            name: DisplayId::new(6),
+        },
+        Monitor {
+            bounds: PRIMARY_BOUNDS,
+            name,
+        },
+    ]
+}
+
+/// Mutation: list the monitors as the keys come up.
+#[test]
+fn a_screen_hold_lists_the_monitors_once_as_it_starts() {
+    for lists in [false, true] {
+        let now = Instant::now();
+        let (mut shell, _stage, _heard) = screen_ready(now);
+        let Scenes::Drawn(drawings) = &mut shell.scenes else {
+            unreachable!("the shell draws");
+        };
+        drawings.lists_monitors = lists;
+        let _join = listening_at(&mut shell, G1, Some(ReleasePointer(ORIGIN)), now);
+        let asked = (shell.owed.iter())
+            .filter(|owed| matches!(owed, Owed::Next(Next::Monitors(G1))))
+            .count();
+        assert_eq!(asked, usize::from(lists));
+    }
+}
+
+/// A release names the monitor under its pointer, waiting for the list if the keys come up first.
+/// Mutations: go on without the list; name the first one listed.
+#[test]
+fn a_release_waits_for_its_monitors_and_names_the_one_under_its_pointer() {
+    for late in [false, true] {
+        let now = Instant::now();
+        let mut hold = listing(now);
+        if !late {
+            hold.list(Some(beside(NAMED)), now);
+        }
+        release(&mut hold.shell, ACROSS, now);
+        if late {
+            assert_eq!(exclusions(&mut hold.shell), [], "nothing is covered yet");
+            assert_eq!(counts(&told(&hold.heard)), (0, 0), "nor sent");
+            hold.list(Some(beside(NAMED)), now);
+        }
+        assert_eq!(hold.shell.picture_due(), None);
+        assert_eq!(hold.sent(now), Some(NAMED), "late: {late}");
+    }
+}
+
+/// The hold's own line, frozen as the keys came up, still goes with a release that waited.
+/// Mutation: drop the picture as the release waits.
+#[test]
+fn a_frozen_line_goes_with_a_release_that_waited_for_its_monitors() {
+    let now = Instant::now();
+    let down = now.checked_sub(Duration::from_millis(1250)).unwrap();
+    let mut hold = listing(down);
+    let Scenes::Drawn(drawings) = &mut hold.shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.cursor = Box::new(move || Some((ACROSS, down)));
+    let tick = hold.stage.tick_at(down, Some(Duration::from_millis(8)));
+    hold.shell.stage(tick);
+    hold.shell.drawn();
+    release(&mut hold.shell, ACROSS, now);
+    let moving = hold.stage.hold_answer(1251, None).expect("moving frame");
+    hold.shell.stage_at(moving, now);
+    hold.shell.drawn();
+    let frozen = (hold.stage)
+        .hold_answer(1250, Some(now))
+        .expect("frozen frame");
+    hold.shell.stage_at(frozen, now + Duration::from_nanos(1));
+    assert_eq!(exclusions(&mut hold.shell), [], "it waits for its monitors");
+    let later = now + Duration::from_millis(100);
+    hold.list(Some(beside(NAMED)), later);
+    assert_eq!(hold.sent(later), Some(NAMED));
+}
+
+/// Monitors or a name that can't be read, or a list that doesn't come, leave the release without a
+/// name and never without its picture. Mutations: refuse a release with no list, or with no name;
+/// wait with no end.
+#[test]
+fn a_release_whose_monitors_cannot_be_read_still_sends_its_picture() {
+    let now = Instant::now();
+    for monitors in [None, Some(beside(None))] {
+        for late in [false, true] {
+            let mut hold = listing(now);
+            if !late {
+                hold.list(monitors.clone(), now);
+            }
+            release(&mut hold.shell, ACROSS, now);
+            if late {
+                hold.list(monitors.clone(), now);
+            }
+            assert_eq!(hold.sent(now), Some(None), "{monitors:?}, late: {late}");
+        }
+    }
+    let mut hold = listing(now);
+    release(&mut hold.shell, ACROSS, now);
+    let due = now + Duration::from_millis(250);
+    assert_eq!(hold.shell.picture_due(), Some(due));
+    hold.shell
+        .due(due.checked_sub(Duration::from_nanos(1)).unwrap());
+    assert_eq!(exclusions(&mut hold.shell), [], "it waits to the end");
+    hold.shell.due(due);
+    assert_eq!(hold.shell.picture_due(), None);
+    hold.list(Some(beside(NAMED)), due);
+    assert_eq!(
+        hold.sent(due),
+        Some(None),
+        "a list after the wait is too late"
+    );
+}
+
+/// Once the layout changes, the pointer and the list may be of two layouts, so the words go alone:
+/// whether it changed before the keys came up or while the release waited, and before the pump
+/// heard of the change. So does a pointer on no listed monitor. Mutations: ignore the change; take
+/// the marker as the keys come up; name none for a point on no monitor.
+#[test]
+fn a_layout_that_changes_during_the_hold_leaves_its_picture_out() {
+    #[derive(Clone, Copy, Debug)]
+    enum When {
+        Held,
+        Replaced,
+        Waiting,
+        Elsewhere,
+    }
+    for when in [When::Held, When::Replaced, When::Waiting, When::Elsewhere] {
+        let now = Instant::now();
+        let mut hold = listing(now);
+        let layout = hold.shell.display.clone().expect("a display");
+        if !matches!(when, When::Waiting) {
+            let mut monitors = beside(NAMED);
+            if matches!(when, When::Elsewhere) {
+                monitors.pop();
+            }
+            hold.list(Some(monitors), now);
+        }
+        match when {
+            When::Held => {
+                layout.set();
+            }
+            When::Replaced => {
+                layout.set();
+                hold.shell.display = Some(Changed::default());
+            }
+            When::Waiting | When::Elsewhere => {}
+        }
+        release(&mut hold.shell, ACROSS, now);
+        if matches!(when, When::Waiting) {
+            layout.set();
+            hold.shell.display = Some(Changed::default());
+            hold.list(Some(beside(NAMED)), now);
+        }
+        assert_eq!(hold.sent(now), None, "{when:?}");
+    }
+}
+
+/// A hold that ends while its release waits for its monitors sends nothing more. Mutation: go on
+/// with an ended hold.
+#[test]
+fn a_hold_cancelled_while_its_release_waits_for_its_monitors_covers_nothing() {
+    let now = Instant::now();
+    let mut hold = listing(now);
+    release(&mut hold.shell, ACROSS, now);
+    hold.shell.hold_cancel();
+    hold.list(Some(beside(NAMED)), now);
+    assert_eq!(hold.shell.picture_due(), None);
+    assert_eq!(exclusions(&mut hold.shell), []);
+    assert_eq!(counts(&told(&hold.heard)).0, 0);
 }
 
 #[test]

@@ -520,13 +520,24 @@ its rectangle.
 
 On Windows the name is a hash of the monitor's display device and its device interface path
 (`EnumDisplayDevicesW`), made by `kumochi_protocol::geometry::monitor` for both sides; the monitor's
-handle isn't in it, since Windows doesn't say a replacement gets another one. The shell lists the
-monitors before and after it reads the pointer, and gives no answer when they differ. The worker takes the
+handle isn't in it, since Windows doesn't say a replacement gets another one. The worker takes the
 monitor that holds the point, never the nearest, and refuses `DisplayChanged` when there is none or
 its name can't be the one sent. It checks the point again once the frame has arrived. Two names are
 compared by path when both have one and by device otherwise, so a path that Windows doesn't give, or
 that one side couldn't read, never loses a screenshot. A release with no name, as the GPUI shell
 sends, takes the monitor that holds the point.
+
+Listing the monitors with their names took up to 3.7 ms on the reference machine [measured], too long
+for the thread that hears the keys or the one that lays out the peek. So on Windows a screen hold
+lists them on the blocking pool as it starts, and the release takes the name of the listed monitor
+that holds its pointer. A release whose list isn't ready waits for it, up to 250 ms. A list that
+can't be read or doesn't come leaves the release without a name, not without its picture. Any change
+of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
+with the list. A typed press reads the monitors on the pump, before and after its pointer, and is
+refused when the two reads differ.
+
+One change isn't seen: a monitor that is swapped for another and put back within one hold, before the
+shell hears of it. The picture is then of the original monitor.
 
 Only the shell's exclusion lease keeps Kumochi's windows out of a display frame, and exclusion
 takes effect when Windows next redraws. So the capture takes `excluded`, the performance-counter

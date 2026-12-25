@@ -148,6 +148,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
+use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_protocol::message::{GestureId, ModelChoice};
 use kumochi_shell_core::grants::place::Area;
@@ -485,6 +486,11 @@ pub(crate) trait Watch {
     fn display_at(point: PhysicalPoint) -> Option<(PhysicalRect, f32)> {
         Self::primary_display().filter(|(display, _)| display.contains(point))
     }
+
+    /// Every monitor and its name, for a hold's release to name the one under its pointer; none
+    /// when they can't be read. It takes milliseconds, so it runs on the blocking pool from the
+    /// hold's start. Without it, the keys name the display as they read the pointer.
+    const MONITORS: Option<fn() -> Option<Vec<Monitor>>> = None;
 
     /// Where the pointer is, with the display it's on named as it's read, so that another one can't
     /// pass for it once the displays change; no name where the system has none. Any thread.
