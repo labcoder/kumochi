@@ -1285,6 +1285,34 @@ fn esc_over_a_written_answer_stops_its_voice_and_the_next_stops_its_drawing() {
     assert_eq!(shell.chat.runs().stoppable(), None);
 }
 
+/// Once its voice is stopped, a written answer with no drawing leaves Esc to the typing panel,
+/// though its `RunEnd` isn't here yet. Mutation: count a quieted run as working.
+#[test]
+fn esc_after_a_written_answers_voice_stopped_closes_the_panel() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = escapable(&jobs);
+    open(&mut shell);
+    active(&mut shell, 1);
+    speaking_run(&mut shell);
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::ReplyWritten { run: RUN },
+        bytes: 2,
+    });
+    drop((controls(&heard), owed(&mut shell)));
+    let mut press = || {
+        let hides = typed(&mut shell, [TypingEvent::Escape(1)]);
+        let output = shell.link.output();
+        output.speech_for_tests(|speech| speech.lease = None);
+        shell.native(NativeEvent::Tick, Instant::now());
+        hides
+    };
+    assert_eq!(press(), Vec::<String>::new(), "the first stops the voice");
+    assert_eq!(controls(&heard), [ControlToBrain::StopSpeech { run: RUN }]);
+    assert_eq!(press(), ["Hide { opening: 1, restore: true }"]);
+    assert_eq!(controls(&heard), [], "and tells the brain nothing more");
+}
+
 #[test]
 fn with_the_panel_open_esc_stops_then_clears_a_drawing_before_it_dismisses() {
     let jobs = Jobs::default();

@@ -1348,10 +1348,11 @@ fn data(runs: &mut Runs, message: DataToShell) -> u32 {
 }
 
 /// A run whose answer is told written before its first state is named keeps it. Its first stop
-/// leaves it unfenced, the next fences it, and a lost link forgets it. Mutations: drop the word of
-/// a run not named yet; quiet a written run at every stop.
+/// leaves it unfenced and no longer working, the next has nothing to stop here, and a lost link
+/// forgets it. Mutations: drop the word of a run not named yet; quiet a written run at every stop;
+/// count a quieted run as working.
 #[test]
-fn a_written_answer_loses_only_its_voice_until_the_second_stop() {
+fn a_written_answer_loses_only_its_voice_at_a_stop() {
     let run = RunId(2);
     let fenced = Some(ControlToBrain::Stop {
         run,
@@ -1369,7 +1370,9 @@ fn a_written_answer_loses_only_its_voice_until_the_second_stop() {
     state(&mut runs, 2, Phase::Answering, None);
     assert_eq!(runs.stop(), stopped(None, quieted));
     assert!(!runs.output_fenced(run));
-    assert_eq!(runs.stop(), stopped(fenced, None));
+    assert!(!runs.working(), "only its drawing could still move");
+    assert_eq!(runs.stop(), stopped(None, None));
+    assert_eq!(runs.fence_run(run), fenced, "its drawing's stop");
     assert!(runs.output_fenced(run));
 
     let mut lost = answering(2);

@@ -489,8 +489,10 @@ input checks the run again.
   everything it wrote, and the shell leaves the drawing to finish. A run still being written goes on
   unspoken; for one already over it changes nothing.
 - **The shell's `Stop` or `StopScenes` ends the run as ever,** `interrupted(stop)`, and its drawing
-  with it. The box's Stop, a second Esc and a question typed over the speech send one of them, and
-  so does an Esc or a hold that crosses `ReplyWritten` on the wire.
+  with it. The box's Stop, a second Esc while the drawing has work left and a question typed over
+  the speech send one of them, and so does an Esc or a hold that crosses `ReplyWritten` on the wire.
+- **Known limit: a question typed while a hold's `StopSpeech` is still going quiet** waits for that
+  quiet and sends no second stop, so the old drawing can still finish.
 - **The stall timer.** A draining run that makes no progress for 5 s (no audio made, no progress
   played, no segment started) ends `interrupted(stop)`.
 - **Every other ending revokes the speech.** TTS stops, and the shell gets `SpeechRevoked`,

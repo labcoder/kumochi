@@ -230,14 +230,21 @@ fn presenter_clears(presenter: &Presenter) -> bool {
 }
 
 /// The run Esc's stop would stop at `now`: the moving run, else the one whose drawing still
-/// moves.
+/// moves. A written run whose voice was stopped here counts only while a drawing has work left.
 pub fn moving_run(runs: &Runs, presenter: &Presenter, now: Instant) -> Option<RunId> {
-    runs.stoppable()
+    runs.moving()
+        .or_else(|| quieted_run(runs, presenter, now))
         .map(|run| drawing_stop_target(presenter, run, now).unwrap_or(run))
         .or_else(|| {
             let moving = presenter.live_work(now);
             presenter.stoppable_run().filter(|_| moving)
         })
+}
+
+/// The written run whose voice was stopped here, while a drawing has work left for Esc to end.
+fn quieted_run(runs: &Runs, presenter: &Presenter, now: Instant) -> Option<RunId> {
+    runs.stoppable()
+        .filter(|_| runs.moving().is_none() && presenter.live_work(now))
 }
 
 fn drawing_stop_target(presenter: &Presenter, run: RunId, now: Instant) -> Option<RunId> {
@@ -280,8 +287,10 @@ pub fn stop_moving(
     presenter: &Presenter,
     now: Instant,
 ) -> (MovingStop, Option<ControlToBrain>) {
+    let quieted = quieted_run(runs, presenter, now);
     let stopped = runs.stop();
-    let stop = match (stopped.run, stopped.voice) {
+    let run = stopped.run.or_else(|| runs.fence_run(quieted?));
+    let stop = match (run, stopped.voice) {
         (Some(message), _) => MovingStop::Run(message),
         (None, Some(message)) => MovingStop::Voice(message),
         (None, None) if presenter.live_work(now) => MovingStop::Drawing,
@@ -727,6 +736,27 @@ mod tests {
             stop_drawing(&mut presenter, now).is_none(),
             "no drawing run to stop"
         );
+    }
+
+    /// Esc for a turn still waiting leaves a written answer with nothing left to draw to end done.
+    /// Mutation: fence a quieted run whether or not a drawing has work left.
+    #[test]
+    fn a_quieted_answer_with_no_drawing_left_gives_esc_nothing_to_stop() {
+        let mut runs = Runs::default();
+        let presenter = presenter();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        runs.apply_data(DataToShell::ReplyWritten { run: ANSWER }, 1);
+        let now = Instant::now();
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Voice(ControlToBrain::StopSpeech { run: ANSWER })
+        ));
+        assert_eq!(moving_run(&runs, &presenter, now), None);
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Idle
+        ));
+        assert!(!runs.output_fenced(ANSWER));
     }
 
     #[test]

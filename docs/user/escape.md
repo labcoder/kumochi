@@ -22,6 +22,7 @@ Otherwise, Esc does one thing at a time, in this order:
    includes a message you just sent that it hasn't started answering: its answer never shows.
    If the answer is already fully written and Kumo is only reading it aloud, just the voice stops:
    a drawing that was following it finishes at its own pace, and another Esc stops the drawing too.
+   With no drawing left to finish, that Esc does the next thing below.
 2. Otherwise, if a drawing is on screen, it clears. The answer's text stays. That includes
    drawings still coming back after a reconnect: they don't come back.
 3. Otherwise, it cancels an active inline rename, Settings field edit or

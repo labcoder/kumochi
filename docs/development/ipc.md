@@ -1066,8 +1066,10 @@ follows it. The brain sends it at most once, as the run starts to
 [drain](runs.md#draining-a-spoken-run), on the data pipe behind everything the run wrote. The shell
 keeps it with the live run (`Runs`), which decides at once what Esc or a hold stops: `quiet_run`
 returns `StopSpeech { run }` (control tag 53) without fencing the run, so the drawing goes on, where a
-run still being written is fenced and gets `Stop`. The Stop button for the box's own turn and a
-question typed over the speech always fence. The live run goes with its
+run still being written is fenced and gets `Stop`. Once its voice is stopped here, the run counts as
+moving only while its drawing has work left: the next Esc then fences it, and otherwise goes on to
+clear the drawing or close the panel, whether or not `RunEnd` has come. The Stop button for the
+box's own turn and a question typed over the speech always fence. The live run goes with its
 connection, and the brain ends the run then, so a reconnect has nothing to learn again. The variant
 is appended, carries no text and stores no payload in the tap.
 

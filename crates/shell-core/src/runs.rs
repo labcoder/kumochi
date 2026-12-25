@@ -992,9 +992,9 @@ impl Runs {
         self.ended.take()
     }
 
-    /// A run is moving that Esc hasn't stopped, or a turn is waiting for its run.
+    /// A run is [`Self::moving`], or a turn is waiting for its run.
     pub fn working(&self) -> bool {
-        self.hold.is_some() || self.stoppable().is_some() || self.submitted.len() > self.cancelled
+        self.hold.is_some() || self.moving().is_some() || self.submitted.len() > self.cancelled
     }
 
     /// Steps are on screen, or a recovery Esc could cancel is under way.
@@ -1179,6 +1179,13 @@ impl Runs {
             .filter(|&run| !self.output_fenced(run))
     }
 
+    /// The stoppable run, unless it was fully written and its voice was stopped here: only its
+    /// drawing, which the presenter knows, can still give a stop something to end.
+    pub fn moving(&self) -> Option<RunId> {
+        self.stoppable()
+            .filter(|_| self.live.is_none_or(|live| live.answer != Answer::Quieted))
+    }
+
     pub fn output_fenced(&self, run: RunId) -> bool {
         run <= self.fence || self.owned_disposition(run) == RunDisposition::Stopped
     }
@@ -1304,12 +1311,13 @@ impl Runs {
     }
 
     /// The first Esc: cancels every turn sent and not yet answered and stops the moving run. One
-    /// fully written loses its voice at the first press and is fenced at the next; any other is
-    /// fenced off, keeping what's on screen (a placeholder step has no entrance, so every one shown
-    /// has finished entering). Returns what to tell the brain after. A cancelled turn's `Stop`
-    /// comes from [`Runs::apply_state`] once its run is named.
+    /// fully written loses only its voice, and [`crate::escape::stop_moving`] fences it at a later
+    /// press while its drawing has work left; any other is fenced off, keeping what's on screen (a
+    /// placeholder step has no entrance, so every one shown has finished entering). Returns what to
+    /// tell the brain after. A cancelled turn's `Stop` comes from [`Runs::apply_state`] once its run
+    /// is named.
     pub fn stop(&mut self) -> Stopped {
-        let (run, voice) = match (self.stoppable(), self.live.map(|live| live.answer)) {
+        let (run, voice) = match (self.moving(), self.live.map(|live| live.answer)) {
             (Some(run), Some(Answer::Written)) => (None, self.quiet_run(run)),
             (Some(run), _) => (self.fence_run(run), None),
             (None, _) => (None, None),
