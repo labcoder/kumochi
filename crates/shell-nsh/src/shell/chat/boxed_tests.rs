@@ -538,6 +538,54 @@ fn a_replaced_messages_words_wait_behind_restore_unless_the_brain_kept_it() {
     }
 }
 
+/// A second message the brain didn't keep, then lost, joins the first one's words behind Restore and
+/// leaves what they say: the brain's own reason, or that their delivery is unknown. Mutation: say "Not
+/// sent" of both.
+#[test]
+fn an_unkept_message_that_joins_a_first_leaves_what_that_one_says() {
+    let reason = ErrorKey::ModelUnavailable;
+    for known in [true, false] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let field = chat.sent(field, "first");
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+        let field = chat.sent(field, "second");
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Interrupted));
+        let _ = chat.shell.apply(typed_state(6, 2, Phase::Thinking));
+        if known {
+            unkept(&mut chat, ThreadId(1), Some(reason));
+        }
+        let _ = chat.shell.apply(LinkEvent::TurnKept {
+            generation: 1,
+            run: RunId(6),
+            kept: false,
+        });
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        assert_eq!(written(&told), [""; 0], "known {known}: {told:?}");
+        let (why, held_for) = if known {
+            (Why::NotSent, Some(reason))
+        } else {
+            (Why::DeliveryUnknown, None)
+        };
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (None, Some(why)), "known {known}");
+        let told_for = (chat.shell.chat).custody(|custody| custody.held_for(SlotKey::Kumo));
+        assert_eq!(told_for, held_for, "known {known}");
+        let told = chat.boxed(BoxInput::Restore {
+            source: field,
+            field: String::new(),
+        });
+        let [BoxTold::Write(write)] = told.as_slice() else {
+            panic!("known {known}: {told:?}");
+        };
+        assert_eq!(write.words.as_str(), "first\n\nsecond", "known {known}");
+        chat.apply(write);
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (held_for.map(Said::Error), None), "known {known}");
+    }
+}
+
 #[test]
 fn a_leave_after_the_visit_ended_still_parks_its_words() {
     let mut chat = chat_open();

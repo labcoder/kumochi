@@ -390,6 +390,12 @@ impl Slot {
         }
     }
 
+    /// Whether words that come home now would wait with others that already say what became of them: the
+    /// item, or a fill, which joins it if its field doesn't take it.
+    pub(super) fn joins(&self) -> bool {
+        self.unsent.is_some() || (self.out.as_ref()).is_some_and(|out| out.purpose == Purpose::Fill)
+    }
+
     /// The hold whose words just came home had a picture, which didn't: it is told of wherever
     /// [`Self::turned_down`] would keep a reason.
     pub(super) fn picture_lost(&mut self) {

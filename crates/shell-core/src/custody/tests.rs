@@ -654,6 +654,59 @@ fn an_unkept_turn_lost_before_its_failure_comes_home_as_not_sent() {
     assert_eq!(c.given_back(SlotKey::Kumo), Some(Back::Hold));
 }
 
+/// Words lost after the brain said it didn't keep them say so only where nothing is said yet: joining
+/// others behind Restore, or beside a fill on its way, they leave the brain's reason or the unknown
+/// delivery those already tell. Mutation: say it wherever they land.
+#[test]
+fn unkept_words_that_join_others_leave_what_those_already_say() {
+    const KUMO: SlotKey = SlotKey::Kumo;
+    let reason = Some(kumochi_protocol::message::ErrorKey::ModelUnavailable);
+    let unkept = |run| Heard::Unkept {
+        pair: PAIR,
+        run: RunId(run),
+    };
+    for (known, held, says) in [
+        (true, (Some(Why::NotSent), reason), Some(Back::Turn(reason))),
+        (false, (Some(Why::DeliveryUnknown), None), None),
+    ] {
+        let mut c = Custody::default();
+        let field = typed(boxed(&mut c, 1, KUMO), 1);
+        let field = typed(send(&mut c, field, 1), 1);
+        assert_eq!(c.heard(named(1, 5, MAIN)), NOTHING);
+        let field = send(&mut c, field, 2);
+        assert_eq!(c.heard(named(2, 6, MAIN)), NOTHING);
+        if known {
+            let told = c.heard_under(ended(5, MAIN, End::Unkept), reason, |_| false);
+            assert_eq!(home_write(told), None, "it waits behind Restore");
+            c.turned_down(KUMO, reason);
+        }
+        assert_eq!(c.heard(unkept(6)), NOTHING);
+        assert_eq!(home_write(c.lost(PAIR).0), None, "known {known}");
+        let holds = (c.held(KUMO), c.held_for(KUMO));
+        assert_eq!(holds, held, "known {known}");
+        let restore = c.restore(field, "").expect("restores");
+        assert_eq!(restore.words, "one\n\ntwo", "known {known}");
+        let _ = apply(&mut c, &restore);
+        assert_eq!(c.given_back(KUMO), says, "known {known}: restored");
+    }
+
+    let mut c = Custody::default();
+    let field = typed(boxed(&mut c, 1, KUMO), 1);
+    let cleared = send(&mut c, field, 1);
+    assert_eq!(c.heard(named(1, 5, MAIN)), NOTHING);
+    assert_eq!(c.heard(unkept(5)), NOTHING);
+    let fill = (c.spoken_home(KUMO, "spoken".into(), &CLOUD)).expect("offered");
+    c.turned_down(KUMO, reason);
+    assert_eq!(
+        home_write(c.lost(PAIR).0),
+        None,
+        "they wait behind the fill"
+    );
+    let declined = Answer::Declined(typed(cleared, 1));
+    assert_eq!(c.answered(fill.id, declined), None);
+    assert_eq!(c.held_for(KUMO), reason, "the fill's reason, once it joins");
+}
+
 /// A turn the model server on this computer never had, and the brain never kept, goes back to New as
 /// not sent, its words still that model's. Mutation: treat it as any unkept end.
 #[test]

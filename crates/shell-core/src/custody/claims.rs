@@ -341,8 +341,9 @@ impl Custody {
         let Some((slot, mint)) = self.minting(claim.slot) else {
             return;
         };
+        let joins = slot.joins();
         let write = slot.home(claim.spent, why, claim.sent, || mint.write());
-        if why == Why::NotSent {
+        if why == Why::NotSent && !joins {
             slot.turned_down(None);
         }
         told.push(Told::Home {
