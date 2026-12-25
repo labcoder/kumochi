@@ -195,7 +195,7 @@ impl List {
             && event == anchor.event
             && event == passage.event
             && (passage.tall && size.width != passage.width
-                || untracked(font_scale) != passage.text)
+                || untracked(font_scale).to_bits() != passage.text.to_bits())
         {
             anchor.offset = size.height.0 * passage.fraction;
             passage.width = size.width;

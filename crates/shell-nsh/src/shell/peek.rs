@@ -277,7 +277,6 @@ impl DockGeometry {
 
     #[expect(
         clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "window-local device pixels and their bounded radius fit in layout points"
     )]
@@ -289,7 +288,7 @@ impl DockGeometry {
             (y - top) as f32,
             width as f32,
             height as f32,
-            shape.radius as f32,
+            shape.radius,
         ]
         .map(|value| value / self.scale)
     }

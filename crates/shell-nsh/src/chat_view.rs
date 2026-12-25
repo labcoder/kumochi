@@ -818,7 +818,7 @@ impl List {
         let last_text = stored(untracked(font_scale));
         effect(move || {
             let text = font_scale();
-            if last_text.replace(text) != text {
+            if last_text.replace(text).to_bits() != text.to_bits() {
                 self.sizes.with(HashMap::clear);
             }
             let active = self.active.get();

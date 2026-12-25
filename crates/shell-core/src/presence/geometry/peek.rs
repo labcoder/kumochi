@@ -67,7 +67,7 @@ pub(crate) fn pill_depth(scale: f64) -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedRect {
     pub rect: [i32; 4],
-    pub radius: f64,
+    pub radius: f32,
 }
 
 /// What a click in the proxy's hit region targets.
@@ -585,10 +585,15 @@ impl Shapes {
 }
 
 impl RoundedRect {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a radius of a few dozen points at a display's scale"
+    )]
     fn new(rect: [i32; 4], radius: f64) -> Self {
         Self {
             rect,
-            radius: radius.min(f64::from(rect[2].min(rect[3])) / 2.0),
+            radius: radius.min(f64::from(rect[2].min(rect[3])) / 2.0) as f32,
         }
     }
 
@@ -596,12 +601,13 @@ impl RoundedRect {
         let [_, top, _, height] = self.rect;
         let [left, right] = span(self.rect, y)?;
         let row = y - top;
-        let dy = self.radius - (f64::from(row.min(height - 1 - row)) + 0.5);
+        let radius = f64::from(self.radius);
+        let dy = radius - (f64::from(row.min(height - 1 - row)) + 0.5);
         if dy <= 0.0 {
             return Some([left, right]);
         }
-        let dx = (self.radius * self.radius - dy * dy).sqrt();
-        let inset = rounded((self.radius - dx - 0.5).ceil().max(0.0));
+        let dx = (radius * radius - dy * dy).sqrt();
+        let inset = rounded((radius - dx - 0.5).ceil().max(0.0));
         (left + inset < right - inset).then_some([left + inset, right - inset])
     }
 }

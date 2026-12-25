@@ -200,7 +200,7 @@ fn tab_face(
             let empty = shown == Tab::Tasks && counted() == 0;
             px(8.0
                 + if empty {
-                    (GAP + count_width()) / 2.0
+                    0.5 * GAP + 0.5 * count_width()
                 } else {
                     0.0
                 })
