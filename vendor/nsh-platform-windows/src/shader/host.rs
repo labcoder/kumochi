@@ -1,7 +1,7 @@
 // Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
-//! Fill shaders a window composes instead of drawing. A fill that stays
-//! where a window of the app's own puts it for [`SETTLED`] presents its
-//! frames to a DirectComposition visual of its own
+//! Fill shaders a window composes instead of drawing. A fill that has kept
+//! drawing for [`SETTLED`] where a window of the app's own puts it presents
+//! its frames to a DirectComposition visual of its own
 //! ([`ShaderView::show_on_visual`]), which the window places like a web
 //! view's ([`crate::compose`]): a frame where only the shader changed then
 //! draws nothing of the window. Any frame that finds it moved, or no longer
@@ -41,48 +41,47 @@ use crate::{
     view::{Hosted, NshView, ViewState},
 };
 
-/// The new frames of its own a fill shows in a row, staying put, before it
-/// is hosted: one that renders once (a warm-up), stays still or moves never
-/// is.
-const SETTLE: u8 = 2;
-
-/// How long a fill stays put before it is hosted, whatever the display's
-/// rate: each move ends its hosting, and hosting makes a swap chain, so one
-/// that only pauses on its way costs more hosted than drawn.
+/// How long a fill keeps drawing new frames in one place before it is
+/// hosted, whatever the display's rate: each move ends its hosting, and
+/// hosting makes a swap chain, so one that only pauses on its way, or changes
+/// for a moment now and then, is drawn by its window.
 pub(crate) const SETTLED: Duration = Duration::from_millis(500);
 
-/// How long a fill has stayed put, as its window's frames found it.
+/// A new frame this long after the last one starts the count again: well over
+/// the 40 ms between frames of an animation kept to 25 a second.
+const PAUSED: Duration = Duration::from_millis(100);
+
+/// How long a fill has kept drawing where it is, as its window's frames found
+/// it.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Settle {
-    /// Where the last frame could compose it, and since when it is there.
-    at: Option<(Placement, Instant)>,
+    /// Where the last frame could compose it.
+    at: Option<Placement>,
     /// The frame of its own it showed last.
     serial: u64,
-    /// How many new ones it showed there.
-    frames: u8,
+    /// When it showed the first and the last new frame there with no pause
+    /// between.
+    drew: Option<(Instant, Instant)>,
 }
 
 impl Settle {
     /// After a frame at `now` that could compose it `at` and showed its
     /// frame `serial`.
     fn seen(self, at: Option<Placement>, serial: u64, now: Instant) -> Settle {
-        match self.at {
-            Some((last, _)) if at == Some(last) => Settle {
-                serial,
-                frames: (self.frames).saturating_add(u8::from(serial != self.serial)),
-                ..self
-            },
-            _ => Settle {
-                at: at.map(|at| (at, now)),
-                serial,
-                frames: 0,
-            },
+        let stayed = at.is_some() && at == self.at;
+        if stayed && serial == self.serial {
+            return self;
+        }
+        let drawing = (self.drew).filter(|(_, last)| stayed && now.duration_since(*last) < PAUSED);
+        Settle {
+            at,
+            serial,
+            drew: Some((drawing.map_or(now, |(first, _)| first), now)),
         }
     }
 
-    fn settled(self, now: Instant) -> bool {
-        self.frames >= SETTLE
-            && (self.at).is_some_and(|(_, since)| now.duration_since(since) >= SETTLED)
+    fn settled(self) -> bool {
+        (self.drew).is_some_and(|(first, last)| last.duration_since(first) >= SETTLED)
     }
 }
 
@@ -208,13 +207,13 @@ pub(super) fn fill(
     let hostable = at.filter(|at| eligible(cx, view, state, shader, at));
     let serial = shader.view.frame().serial;
     let last = shader.settle.get();
-    let at_rest = hostable.filter(|p| last.at.is_some_and(|(at, _)| at == *p));
+    let at_rest = hostable.filter(|p| last.at == Some(*p));
     let now = Instant::now();
     let settle = last.seen(hostable, serial, now);
     shader.settle.set(settle);
     match &shader.host {
         Host::Drawn => {
-            if draw(cx) && settle.settled(now) && !shader.host_refused {
+            if draw(cx) && settle.settled() && !shader.host_refused {
                 ask(&shader.surface, state.id, Ask::Promote);
             }
         }
@@ -597,7 +596,7 @@ mod tests {
             let after = Duration::from_secs(1) * frame / hz;
             let place = after.as_micros() / stay.as_micros();
             settle = settle.seen(placed(place as f32), u64::from(frame), start + after);
-            if settle.settled(start + after) {
+            if settle.settled() {
                 return Some(after);
             }
         }
@@ -618,11 +617,37 @@ mod tests {
 
     #[test]
     fn a_fill_with_no_new_frames_or_no_place_never_settles() {
-        let now = Instant::now();
-        let late = now + SETTLED * 3;
-        let still = (0..9).fold(Settle::default(), |s, _| s.seen(placed(0.0), 1, now));
-        assert!(!still.settled(late), "one frame of its own");
-        let drawn = (0..9).fold(Settle::default(), |s, serial| s.seen(None, serial, now));
-        assert!(!drawn.settled(late), "nowhere to compose it");
+        let start = Instant::now();
+        let seen = |at, serial: fn(u32) -> u64| {
+            (0..90).fold(Settle::default(), |settle, frame| {
+                settle.seen(at, serial(frame), start + SETTLED * frame / 30)
+            })
+        };
+        assert!(seen(placed(0.0), u64::from).settled(), "it draws there");
+        assert!(!seen(placed(0.0), |_| 1).settled(), "one frame of its own");
+        assert!(!seen(None, u64::from).settled(), "nowhere to compose it");
+    }
+
+    /// Kumo rests on the open peek and blinks, then changes for a few frames as
+    /// he is pulled off it.
+    #[test]
+    fn a_fill_that_rests_and_changes_now_and_then_never_settles() {
+        let mut now = Instant::now();
+        let mut serial = 0;
+        let mut settle = Settle::default().seen(placed(0.0), serial, now);
+        let mut draws = |rest: Duration, frames: u32| {
+            now += rest;
+            for _ in 0..frames {
+                serial += 1;
+                settle = settle.seen(placed(0.0), serial, now);
+                now += Duration::from_millis(10);
+            }
+            settle.settled()
+        };
+        for blink in 0..9 {
+            assert!(!draws(SETTLED * 3, 20), "blink {blink}: 190 ms of drawing");
+        }
+        assert!(!draws(Duration::from_millis(90), 41), "400 ms: 100 is a pause");
+        assert!(draws(Duration::from_millis(89), 2), "509 ms: 99 is not");
     }
 }
