@@ -2232,7 +2232,11 @@ below the header shrinks, the empty place kept for Dismiss one… closes, a task
 line (its tooltip has the whole name), the heading scrolls away above the conversation, and last the
 card leaves the view. It is never cut to part of itself, which hid its button (`Room::under` counts
 its measured height): it scrolls with the same mounted editor in one viewport, which rests with none
-of the card in view; the wheel and Tab bring all of its button.
+of the card in view; the wheel and Tab bring all of its button. While it waits there, a draft still
+grows the box, out of the room past those three lines and the heading (`Room::draft_max`), so the
+page gives up what the draft takes (`Room::page_min`) and none of it shows the card. Only a mounted
+card counts (`Room::follow_card`): New task's page has none. The message under a failed Manage usage
+is revealed, since it makes the card taller and can leave it no room.
 The heading and the conversation share the page's viewport, and the box and its rows the footer's, so
 scrolling one never moves the other. Both rest at their end, where the newest words and the box
 are, until the reader scrolls, and a move to another address starts there again. Pressing the

@@ -128,9 +128,11 @@ panel is too short for the card, scroll up over the box, or press Shift+Tab from
 Connections** shows. You can also [use a model on your own computer](local-chat.md), with no account. If your
 newest message failed because your ChatGPT plan is used up, the card says so, with **Manage
 usage**, which opens ChatGPT's usage page. In Kumo's chat it also has **Pick another model**,
-which opens the model picker by the box. It goes away once you send another message, or in Kumo's
-chat once you pick a model. If the limit was hit before your message finished sending, the
-message only says something went wrong and no card shows, even after you reopen the chat.
+which opens the model picker by the box. Where the panel is too short for this card, in Kumo's chat
+or a task, its buttons show the same way: scroll up over the box, or press Shift+Tab from it. It
+goes away once you send another message, or in Kumo's chat once you pick a model. If the limit was
+hit before your message finished sending, the message only says something went wrong and no card
+shows, even after you reopen the chat.
 
 While the box is empty, its corner shows the keys to hold to talk instead (Ctrl and Alt, or
 [your own shortcut](shortcut.md#your-own-shortcut)); **Send** takes their place once you type. Type in the box under the conversation and

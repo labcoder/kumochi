@@ -5,11 +5,11 @@ use kumochi_shell_core::button::Size;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Card;
 use nsh_base::theme;
-use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, FontWeight, ParentElement, StyleRefinement, Styled, View, open_url, px, signal,
-    spawn, view, when,
+    Accessible, Element, FontWeight, ParentElement, StyleRefinement, Styled, View, element_ref,
+    open_url, px, request_animation_frame, signal, spawn, view, when,
 };
+use nsh_core::{LiveRegion, RevealOptions};
 
 use super::List;
 use super::row::caption;
@@ -35,7 +35,7 @@ pub(super) fn card(
         .with(|strings| std::rc::Rc::clone(strings));
     let visit = list.visit.get();
     let inactive = move || !list.active.get();
-    let (failed, opening) = (signal(false), signal(false));
+    let (failed, opening, said) = (signal(false), signal(false), element_ref());
     let (title, about, moves) = match card {
         Card::NoModel => (
             Text::ChatNoModelTitle,
@@ -71,6 +71,12 @@ pub(super) fn card(
                             let opened = opened.await;
                             opening.set(false);
                             failed.set(!opened);
+                            // The message can leave the card no room, which would take it out of view.
+                            if !opened {
+                                drop(request_animation_frame(move |_| {
+                                    said.reveal(RevealOptions::default().animated(false));
+                                }));
+                            }
                         }));
                     }
                 });
@@ -100,6 +106,6 @@ pub(super) fn card(
         .child(view().flex_row().flex_wrap().gap(px(8.0)).children(moves))
         .child(when(
             move || failed.get(),
-            move || caption(open_failed.clone()),
+            move || caption(open_failed.clone()).element_ref(&said),
         ))
 }

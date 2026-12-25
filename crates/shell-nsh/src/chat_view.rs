@@ -255,11 +255,6 @@ impl Conversation {
         self.pictures.covered()
     }
 
-    /// Whether a card says why Kumo can't answer now.
-    pub(crate) fn carded(self) -> bool {
-        self.page.with(|p| p.card.is_some())
-    }
-
     pub(crate) fn new(chat: Chat) -> Self {
         let draw = DIAGRAM_PICTURES.then(pictures::in_worker).flatten();
         let open = CHAT_VIDEO.then(clip::on_this_device);
@@ -1186,6 +1181,7 @@ pub(crate) fn content(
             .then(|| conversation.page.with(|p| p.card))
             .flatten()
     });
+    room.follow_card(move || recovery.with(Option::is_some));
     let history = view()
         .flex_grow(1.0)
         .flex_shrink_0()

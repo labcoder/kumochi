@@ -2586,6 +2586,10 @@ enum Redock {
     Arrive(Option<Tab>),
     Admit,
     ShowRecovery,
+    /// The plan's limit failed the newest message.
+    PlanUsedUp,
+    /// The Tasks tab is on a new task.
+    New,
     ReadOlder,
     /// Kumo is writing these words.
     Write(&'static str),
@@ -2797,6 +2801,54 @@ fn redock_steps(
                 Redock::ShowRecovery => {
                     chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
                     conversation.changed();
+                }
+                Redock::PlanUsedUp => {
+                    let connections = panel.settings.expect("the panel's settings").connections;
+                    connections.update(|shown| shown.can_manage_usage = true);
+                    use kumochi_protocol::message::{
+                        DataToBrain, DataToShell, DeliveryProof, EventId, HistoryFailure,
+                        HistoryFailureCause, PageEvent, PageEventKind, PageOf,
+                    };
+                    chat.fixture_update(|threads, _| {
+                        for asked in threads.requests() {
+                            if let DataToBrain::PageRequest {
+                                request,
+                                page: PageOf::Events { thread, .. },
+                            } = asked
+                            {
+                                let failed = PageEvent {
+                                    id: EventId(1),
+                                    created_ms: 0,
+                                    run: None,
+                                    kind: PageEventKind::ConnectionFailed {
+                                        failure: HistoryFailure {
+                                            cause: HistoryFailureCause::ChatGptUsageLimit,
+                                            delivery: DeliveryProof::NotAccepted,
+                                        },
+                                        screen: None,
+                                    },
+                                    text: "Where does the river go?".into(),
+                                    cut: false,
+                                    written: false,
+                                };
+                                let page = DataToShell::Page {
+                                    request,
+                                    thread,
+                                    events: vec![failed],
+                                    next: None,
+                                };
+                                threads.receive(page, 1);
+                            }
+                        }
+                    });
+                    conversation.changed();
+                }
+                Redock::New => {
+                    use crate::platform::shell::chat::tasks::{Cards, Opened};
+                    state.show_tasks(Cards {
+                        open: Opened::New,
+                        ..Cards::default()
+                    });
                 }
             }
         }
@@ -3670,6 +3722,193 @@ fn a_tasks_model_card_is_whole_or_out_of_view_beside_a_message_not_sent() {
                 }
                 assert_recovery_reveal(&mut core, &chain, button, label);
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Kumo's chat, or a new task's page, in `environment` once `card` shows and five lines are typed.
+fn with_five_lines(
+    environment: &Environment,
+    card: Option<Redock>,
+    new: bool,
+) -> (Core<TextEngine>, Vec<MountItem>, NodeId) {
+    let (mut core, mut items) = mount_panel_without_model::<false, true>(environment, (None, true));
+    let redock = REDOCK.take().expect("mounted dock");
+    let settle = |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>| {
+        items.extend(settle_recovery_panel(core));
+        items.extend(next_frame(core));
+        items.extend(settle_recovery_panel(core));
+        follow_scrolls(core, items, 0);
+    };
+    redock.try_send(Redock::Admit).expect("admit the dock");
+    if let Some(card) = card {
+        redock.try_send(card).expect("publish the card");
+    }
+    settle(&mut core, &mut items);
+    if new {
+        redock.try_send(Redock::New).expect("open a new task");
+        activate_tab(&mut core, tab_node(&items, "Tasks"));
+        settle(&mut core, &mut items);
+    }
+    let input = labelled(&items, if new { "Start a task" } else { "Message Kumo" });
+    core.input_changed(input, "one\ntwo\nthree\nfour\nfive", 1);
+    settle(&mut core, &mut items);
+    (core, items, input)
+}
+
+/// Mutations: give the conversation all the room a waiting card leaves; let the draft take the
+/// three lines; count a card that a new task's page doesn't mount.
+#[test]
+fn a_draft_grows_its_box_while_the_card_over_it_waits_out_of_view() {
+    let mut wrong = Vec::new();
+    for (display, ratio) in [([1280, 720], 2), ([1920, 1080], 2), ([1366, 768], 1)] {
+        for text in [1.0, 1.5, 2.25] {
+            let environment = docked_on(display, ratio, text);
+            let field = |card, new| {
+                let (core, _, input) = with_five_lines(&environment, card, new);
+                visible_frame(&core, input).size.height
+            };
+            let case = format!("{:?}, text x{text}", environment.window);
+            let (new, over) = (field(None, true), field(Some(Redock::ShowRecovery), true));
+            if new != over {
+                wrong.push(format!(
+                    "{case}: a new task's field is {over:?}, not {new:?}"
+                ));
+            }
+            let plain = field(None, false);
+            for (card, title) in [
+                (Redock::ShowRecovery, "I need a model to think with"),
+                (Redock::PlanUsedUp, "Your ChatGPT plan is used up for now"),
+            ] {
+                let (core, items, input) = with_five_lines(&environment, Some(card), false);
+                let case = format!("{case}, {title:?}");
+                assert_box_is_whole(&core, &items, "Kumo", &case);
+                let parts = shared_parts(&items, "Kumo");
+                let path = path_from_root(&items, items_text(&items, title));
+                let card = visible_frame(&core, path[path.len() - 2]);
+                let clip = visible_frame(&core, parts.footer);
+                let page = visible_frame(&core, parts.page.0).size.height;
+                let grown = visible_frame(&core, input).size.height;
+                let lines = px(3.0 * 20.0 * text + 6.0 + 28.0 + 8.0);
+                if grown > px(20.0 * text + 24.0) && page < lines - px(0.5) {
+                    wrong.push(format!(
+                        "{case}: {grown:?} of draft leaves {page:?} of page"
+                    ));
+                }
+                let (whole, out) = (card.top() >= clip.top(), card.bottom() <= clip.top());
+                if !(whole || out && grown >= plain) {
+                    wrong.push(format!(
+                        "{case}: the field is {grown:?}, {plain:?} with no card; {card:?} in {clip:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The engine draws once a turn, so the turn that mounts a card with no room also scrolls past it to
+/// the box. Mutation: scroll to the box a frame later.
+#[test]
+fn a_card_without_room_is_never_drawn_over_the_box() {
+    let cards: [(fn() -> Redock, &str); 2] = [
+        (|| Redock::ShowRecovery, "I need a model to think with"),
+        (
+            || Redock::PlanUsedUp,
+            "Your ChatGPT plan is used up for now",
+        ),
+    ];
+    for (display, text) in [
+        ([1280, 720], 1.0),
+        ([1280, 720], 2.25),
+        ([1920, 1080], 1.5),
+        ([1920, 1080], 2.25),
+    ] {
+        for (card, title) in cards {
+            let environment = docked_on(display, 2, text);
+            let (mut core, mut items) =
+                mount_panel_without_model::<false, true>(&environment, (None, true));
+            let redock = REDOCK.take().expect("mounted dock");
+            redock.try_send(Redock::Admit).expect("admit the dock");
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+            items.extend(settle_recovery_panel(&mut core));
+            follow_scrolls(&mut core, &mut items, 0);
+
+            redock.try_send(card()).expect("publish the card");
+            let mut drawn = 0;
+            for turn in 0..4 {
+                core.run_frame(nsh_core::time::now());
+                let from = items.len();
+                items.extend(settle_recovery_panel(&mut core));
+                for item in &items[from..] {
+                    if let MountItem::Command {
+                        id,
+                        command: Command::ScrollTo { y, .. },
+                    } = item
+                    {
+                        core.set_scroll_offset(*id, point(px(0.0), *y), u32::MAX);
+                    }
+                }
+                let case = format!(
+                    "{:?}, text x{text}, {title:?}, turn {turn}",
+                    environment.window
+                );
+                assert_box_is_whole(&core, &items, "Kumo", &case);
+                let shown = items.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == title => Some(*id),
+                    _ => None,
+                });
+                if let Some(shown) = shown {
+                    let path = path_from_root(&items, shown);
+                    let card = visible_frame(&core, path[path.len() - 2]);
+                    let clip = visible_frame(&core, shared_parts(&items, "Kumo").footer);
+                    assert!(card.bottom() <= clip.top(), "{case}: {card:?} in {clip:?}");
+                    drawn += 1;
+                }
+            }
+            assert!(drawn > 1, "the card mounts, and stays, within these turns");
+        }
+    }
+}
+
+/// The message under **Manage usage** makes the card taller, and a card that no longer fits waits
+/// out of view. Mutation: don't reveal the message.
+#[test]
+fn a_failed_manage_usage_says_so_in_view() {
+    let mut wrong = Vec::new();
+    for height in [360.0, 396.0, 408.0, 420.0, 432.0, 480.0] {
+        let environment = shown_at(Os::Windows, size(px(520.0), px(height)), 1.0);
+        let (mut core, mut items) =
+            mount_panel_without_model::<false, true>(&environment, (None, true));
+        let redock = REDOCK.take().expect("mounted dock");
+        redock.try_send(Redock::Admit).expect("admit the dock");
+        redock.try_send(Redock::PlanUsedUp).expect("the card");
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        items.extend(settle_recovery_panel(&mut core));
+        follow_scrolls(&mut core, &mut items, 0);
+
+        let button = pressable(&items, "Manage usage");
+        let footer = shared_parts(&items, "Kumo").footer;
+        if visible_frame(&core, button).top() < visible_frame(&core, footer).top() {
+            core.set_scroll_offset(footer, point(px(0.0), px(0.0)), 0);
+            items.extend(settle_recovery_panel(&mut core));
+        }
+        let from = items.len();
+        activate_tab(&mut core, button);
+        items.extend(settle_recovery_panel(&mut core));
+        let mut opens = Vec::new();
+        core.take_url_opens(&mut opens);
+        core.answer_open_url(opens[0].0, false);
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        follow_scrolls(&mut core, &mut items, from);
+        let said = visible_frame(&core, items_text(&items, "Couldn't open the link."));
+        let view = visible_frame(&core, footer);
+        if said.top() < view.top() || said.bottom() > view.bottom() {
+            wrong.push(format!("{height}: {said:?} in {view:?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

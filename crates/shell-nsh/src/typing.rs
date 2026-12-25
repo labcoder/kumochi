@@ -646,10 +646,13 @@ pub(crate) struct Room {
     card: Signal<Points>,
     /// What the conversation has under it: the whole card and Latest's slot, or room for that slot.
     under: Memo<Points>,
+    /// The message box, as tall as its draft asks while a card waits out of view over it.
+    plate: Signal<Points>,
     heading: Signal<Points>,
     tight: Signal<bool>,
     short_name: Signal<bool>,
-    carded: Memo<bool>,
+    /// A recovery card is mounted.
+    carded: Signal<bool>,
     shares_footer: Memo<bool>,
     /// The heading's name is being edited, so its new height scrolls nothing.
     naming: Memo<bool>,
@@ -657,11 +660,7 @@ pub(crate) struct Room {
 }
 
 impl Room {
-    pub(crate) fn new(
-        state: &BoxState,
-        carded: impl Fn() -> bool + 'static,
-        naming: impl Fn() -> bool + 'static,
-    ) -> Self {
+    pub(crate) fn new(state: &BoxState, naming: impl Fn() -> bool + 'static) -> Self {
         let state = *state;
         let height = signal(None::<Points>);
         let rows = [signal(px(0.0)), signal(px(0.0))];
@@ -675,7 +674,7 @@ impl Room {
             let rows = rows[0].get() + rows[1].get();
             Some((height.get()? - state.minimum_room() - rows - said).max(px(0.0)))
         });
-        let (card, carded) = (signal(px(0.0)), computed(carded));
+        let (card, carded) = (signal(px(0.0)), signal(false));
         let under = computed(move || {
             if carded.get() {
                 compact_height() + card.get()
@@ -691,6 +690,7 @@ impl Room {
             refused,
             card,
             under,
+            plate: signal(px(0.0)),
             heading: signal(px(0.0)),
             tight: signal(false),
             short_name: signal(false),
@@ -734,14 +734,14 @@ impl Room {
 
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
-        Self::new(&BoxState::fixture("", signal(true)), || false, || false)
+        Self::new(&BoxState::fixture("", signal(true)), || false)
     }
 
     /// Three lines beside the box, with Latest over the conversation's end.
     #[cfg(test)]
     pub(crate) fn fixture_short() -> Self {
         let state = BoxState::fixture("", signal(true));
-        let room = Self::new(&state, || false, || false);
+        let room = Self::new(&state, || false);
         room.height
             .set(Some(state.minimum_room() + reading_min() + px(1.0)));
         room
@@ -787,6 +787,11 @@ impl Room {
         Some((self.spare.get()? - card).max(px(0.0)))
     }
 
+    /// Follows whether the recovery card is mounted: a new task's page never mounts one.
+    pub(crate) fn follow_card(self, mounted: impl Fn() -> bool + 'static) {
+        effect(move || self.carded.set(mounted()));
+    }
+
     /// The recovery card's place over the box, which tells the page its height.
     pub(crate) fn card(self, card: impl IntoElement) -> View {
         measured(self.card).child(card)
@@ -801,30 +806,40 @@ impl Room {
         }
     }
 
-    fn page_min(self) -> Points {
-        self.beside_card().map_or(px(0.0), |left| {
-            // A card without room for its title line shows none of itself.
-            if self.carded.get() && self.shares_footer() {
-                left
-            } else {
-                left.min(self.heading.get() + self.list_min() + self.latest())
-            }
-        })
+    /// What the heading and the conversation keep of `left` however long the draft is.
+    fn page_floor(self, left: Points) -> Points {
+        left.min(self.heading.get() + self.list_min() + self.latest())
+    }
+
+    /// The most a draft adds to the box while a card without room for all of it waits out of view.
+    fn draft_max(self) -> Option<Points> {
+        let left = self.spare.get()?;
+        (self.carded.get() && self.shares_footer()).then(|| left - self.page_floor(left))
+    }
+
+    /// The page's least height. Over a waiting card it takes all the draft leaves, so none of the
+    /// card shows.
+    fn page_min(self, composer_min: Points) -> Points {
+        self.beside_card()
+            .map_or(px(0.0), |left| match self.draft_max() {
+                Some(draft) => left - (self.plate.get() - composer_min).max(px(0.0)).min(draft),
+                None => self.page_floor(left),
+            })
     }
 
     /// The heading over the conversation, in one viewport that rests at the conversation.
     fn page(
         self,
-        seat: Memo<u64>,
+        state: BoxState,
         heading: impl IntoElements,
         conversation: impl IntoElements,
     ) -> impl IntoElement {
-        rest_at_end(self.page, seat, move || self.naming.get_untracked());
+        rest_at_end(self.page, state.seat, move || self.naming.get_untracked());
         scroll()
             .element_ref(&self.page)
             .keep_content_mounted()
             .flex_1()
-            .min_h(move || self.page_min())
+            .min_h(move || self.page_min(state.composer_min()))
             .child(
                 measured(self.heading)
                     .flex_shrink_0()
@@ -973,6 +988,7 @@ pub(crate) fn field(
             theme().number(Size::PadPanel.token()).unwrap_or(16.0)
         })
     };
+    let boxed = *state;
     let shares_footer = computed(move || room.shares_footer());
     let footer = FooterScroll::new(field, state, shares_footer);
     // A reminder or a question over the box is read from its start.
@@ -1015,7 +1031,7 @@ pub(crate) fn field(
                     room.height.set(Some(frame.size.height));
                 }
             })
-            .child(room.page(address, heading, conversation))
+            .child(room.page(boxed, heading, conversation))
             .child(
                 scroll()
                     .element_ref(&footer.element)
@@ -1037,6 +1053,15 @@ pub(crate) fn field(
                     )
                     .child(
                         composer_plate(field, state, inset, keyed, footer.focused, events)
+                            .on_layout(move |frame: &nsh_core::Bounds<Points>| {
+                                room.plate.set(frame.size.height);
+                            })
+                            .style_with(move |s| match room.draft_max() {
+                                Some(draft) => {
+                                    s.flex_shrink(0.0).max_h(boxed.composer_min() + draft)
+                                }
+                                None => s.flex_shrink(1.0),
+                            })
                             .mt(px(RING_REACH)),
                     )
                     .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
@@ -1107,7 +1132,6 @@ fn composer_plate(
     view()
         .mx(inset)
         .min_h(move || shown.composer_min())
-        .flex_shrink(1.0)
         .flex_col()
         .rounded(px(16.0))
         .border_1()
