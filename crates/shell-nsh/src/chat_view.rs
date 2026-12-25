@@ -1274,6 +1274,8 @@ fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl I
             };
             floating(label, Kind::Secondary)
                 .max_h(relative(1.0))
+                // Its label's line, taller than that, would lengthen the page and move the words.
+                .overflow_hidden()
                 .on_press(move || {
                     if list.accepts(visit) {
                         list.latest();
