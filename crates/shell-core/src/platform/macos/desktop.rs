@@ -113,6 +113,7 @@ fn placed(
         area: DockArea {
             work: rect(area).ok_or(UnsupportedLayout)?,
             top: Some(desktop.display_top(camera).ok_or(UnsupportedLayout)?),
+            ..DockArea::default()
         },
         scale: primary.scale,
         primary_height: primary.points[1],
@@ -405,6 +406,7 @@ mod tests {
                         width: 3456,
                         cutout: None
                     }),
+                    ..DockArea::default()
                 },
                 scale: 2,
                 primary_height: 1117,
