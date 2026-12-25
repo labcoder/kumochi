@@ -150,6 +150,21 @@ impl DockPicture {
 thread_local! {
     /// The UI thread's last peek opening.
     static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
+    /// How much taller than usual the UI thread places the peek.
+    static TALLER: Cell<u16> = const { Cell::new(0) };
+}
+
+/// Takes how much taller than usual the peek's words need its card, and says whether it changed.
+pub(crate) fn taller_changed(points: u16) -> bool {
+    TALLER.replace(points) != points
+}
+
+/// The desktop `area` with the height the peek's words need.
+pub(crate) fn for_words(area: impl Into<DockArea>) -> DockArea {
+    DockArea {
+        taller: TALLER.get(),
+        ..area.into()
+    }
 }
 
 /// Physical geometry and input ownership accepted together by the UI thread.

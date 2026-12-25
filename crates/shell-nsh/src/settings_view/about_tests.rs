@@ -1,10 +1,13 @@
 //! About's Kumo in the Settings content, on a clock that moves a display frame at a time.
 
 use std::cell::Cell;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use kumochi_protocol::BUILD_ID;
 use kumochi_shell_core::presence::geometry::peek::KUMO_UNITS;
 use kumochi_shell_core::presence::navigation::Section;
+use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::desktop::{WindowPlacement, WindowState};
 use nsh_core::element::{Component, Environment, IntoElement, NoEvent, Root, Scope, signal, spawn};
 use nsh_core::geometry::{point, px, size};
@@ -321,6 +324,43 @@ fn about_s_kumo_takes_no_frames_out_of_sight() {
         let frames = page.watch(Duration::from_secs(10));
         assert!(frames.iter().any(|(asked, _)| *asked), "{name} moves again");
     }
+}
+
+/// The control screen readers hear as `name`, as last drawn in `items`.
+fn named(items: &[MountItem], name: &str) -> Option<NodeId> {
+    items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref() == Some(name) =>
+        {
+            Some(*id)
+        }
+        // A label that changes later arrives on its own.
+        MountItem::AccessibilityLabel { id, label } if label.as_deref() == Some(name) => Some(*id),
+        _ => None,
+    })
+}
+
+/// About shows the build id both halves share, and its button copies all of it.
+#[test]
+fn the_build_is_shown_and_copied_whole() {
+    let (mut page, items) = Page::open(&LIVE());
+    let clipboard = Arc::new(MemoryClipboard::new(None));
+    page.core
+        .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+    assert!(
+        items.iter().any(|item| matches!(
+            item,
+            MountItem::Text { text, .. } if text.text.replace('\u{200B}', "") == BUILD_ID
+        )),
+        "shown"
+    );
+    assert!(named(&items, BUILD_ID).is_some(), "read without its breaks");
+    let button = named(&items, "Copy version and build").expect("named for screen readers");
+    let mut items = page.press(button);
+    // The clipboard answers after the press's own commit.
+    items.extend(page.settle());
+    assert_eq!(clipboard.text().as_deref(), Some(BUILD_ID));
+    assert_eq!(named(&items, "Copied"), Some(button), "and says so");
 }
 
 /// The line that opens the licenses, as last drawn in `items`, and whether it says they're open.
