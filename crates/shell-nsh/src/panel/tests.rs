@@ -2557,7 +2557,11 @@ fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
 }
 
 /// The dock's confirmed geometry for `opening` on a work area at `scale`.
-fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
+fn panel_at(
+    opening: u64,
+    area: impl Into<kumochi_shell_core::presence::geometry::peek::DockArea>,
+    scale: f32,
+) -> DockGeometry {
     DockGeometry {
         panel: Some(opening),
         ..DockGeometry::new(Position::TopCenter, area, scale, None).expect("the area fits a dock")
@@ -2578,15 +2582,22 @@ thread_local! {
     static REDOCK: std::cell::Cell<Option<Sender<Redock>>> = const { std::cell::Cell::new(None) };
 }
 
+#[derive(Clone, Copy)]
 enum Redock {
     Arrive(Option<Tab>),
     Admit,
     ShowRecovery,
+    /// The plan's limit failed the newest message.
+    PlanUsedUp,
+    /// The Tasks tab is on a new task.
+    New,
     ReadOlder,
     /// Kumo is writing these words.
     Write(&'static str),
     /// The message came back over an image that can't go any more.
     KeepMessage,
+    /// The message came back, as no model on this computer is set up.
+    NotSent,
     /// Enter was pressed over that image.
     RefuseSend,
     /// The box's task will be linked to an app.
@@ -2697,6 +2708,40 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
     }
 }
 
+/// Answers the page the chat asked for with one message of `kind`.
+fn answer_page(
+    chat: &crate::platform::shell::chat::Chat,
+    kind: &kumochi_protocol::message::PageEventKind,
+) {
+    use kumochi_protocol::message::{DataToBrain, DataToShell, EventId, PageEvent, PageOf};
+
+    chat.fixture_update(|threads, _| {
+        for asked in threads.requests() {
+            if let DataToBrain::PageRequest {
+                request,
+                page: PageOf::Events { thread, .. },
+            } = asked
+            {
+                let page = DataToShell::Page {
+                    request,
+                    thread,
+                    events: vec![PageEvent {
+                        id: EventId(1),
+                        created_ms: 0,
+                        run: None,
+                        kind: kind.clone(),
+                        text: "Where does the river go?".into(),
+                        cut: false,
+                        written: false,
+                    }],
+                    next: None,
+                };
+                threads.receive(page, 1);
+            }
+        }
+    });
+}
+
 fn redock_steps(
     panel: Rc<Panel>,
     stopped: async_channel::Receiver<()>,
@@ -2727,34 +2772,11 @@ fn redock_steps(
                 Redock::ReadOlder => conversation.fixture_reads_older(),
                 Redock::Write(words) => {
                     use kumochi_protocol::message::{
-                        DataToBrain, DataToShell, EventId, PageEvent, PageEventKind, PageOf, Phase,
-                        RunId, ThreadId,
+                        DataToShell, PageEventKind, Phase, RunId, ThreadId,
                     };
                     let (thread, run) = (ThreadId(4), RunId(9));
-                    chat.fixture_update(|threads, runs| {
-                        for asked in threads.requests() {
-                            if let DataToBrain::PageRequest {
-                                request,
-                                page: PageOf::Events { .. },
-                            } = asked
-                            {
-                                let page = DataToShell::Page {
-                                    request,
-                                    thread,
-                                    events: vec![PageEvent {
-                                        id: EventId(1),
-                                        created_ms: 0,
-                                        run: None,
-                                        kind: PageEventKind::User,
-                                        text: "Where does the river go?".into(),
-                                        cut: false,
-                                        written: false,
-                                    }],
-                                    next: None,
-                                };
-                                threads.receive(page, 1);
-                            }
-                        }
+                    answer_page(&chat, &PageEventKind::User);
+                    chat.fixture_update(|_, runs| {
                         runs.apply_state(run, thread, Phase::Answering, None);
                         let delta = words.into();
                         runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
@@ -2773,6 +2795,14 @@ fn redock_steps(
                         ..Default::default()
                     });
                 }
+                Redock::NotSent => {
+                    state.composer(crate::platform::shell::chat::compose::Composer {
+                        online: true,
+                        held: Some(kumochi_shell_core::custody::Why::NotSent),
+                        held_for: Some(kumochi_protocol::message::ErrorKey::LocalOff),
+                        ..Default::default()
+                    });
+                }
                 Redock::RefuseName => state.renamed(
                     kumochi_protocol::message::ThreadId(4),
                     Some(kumochi_shell_core::strings::Text::RenameEmpty),
@@ -2783,6 +2813,32 @@ fn redock_steps(
                 Redock::ShowRecovery => {
                     chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
                     conversation.changed();
+                }
+                Redock::PlanUsedUp => {
+                    use kumochi_protocol::message::{
+                        DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind,
+                    };
+                    let connections = panel.settings.expect("the panel's settings").connections;
+                    connections.update(|shown| shown.can_manage_usage = true);
+                    let failure = HistoryFailure {
+                        cause: HistoryFailureCause::ChatGptUsageLimit,
+                        delivery: DeliveryProof::NotAccepted,
+                    };
+                    answer_page(
+                        &chat,
+                        &PageEventKind::ConnectionFailed {
+                            failure,
+                            screen: None,
+                        },
+                    );
+                    conversation.changed();
+                }
+                Redock::New => {
+                    use crate::platform::shell::chat::tasks::{Cards, Opened};
+                    state.show_tasks(Cards {
+                        open: Opened::New,
+                        ..Cards::default()
+                    });
                 }
             }
         }
@@ -2796,8 +2852,8 @@ fn recovery_and_composer_share_the_short_viewport_without_replacing_the_editor()
     let placement = Placement::from(panel_at(1, [0, 0, 1280, 696], ratio));
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
-    let near = size(px(width), px(320.0));
-    let tall = size(px(520.0), px(600.0));
+    let near = size(px(width), px(420.0));
+    let tall = size(px(683.0), px(672.0));
     recovery_panel_cases(
         Os::Windows,
         ratio,
@@ -2834,7 +2890,7 @@ fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
         ratio,
         &[
             (short, 2.25, true),
-            (size(px(width), px(600.0)), 2.25, false),
+            (size(px(width), px(960.0)), 2.25, false),
             (short, 2.25, true),
         ],
         None,
@@ -2890,7 +2946,7 @@ fn typing_in_the_short_dock_returns_to_the_scrolled_away_composer() {
     );
     let input = labelled(&items, "Message Kumo");
     let (_, _, chain) = recovery_action(&items);
-    let &[_, (footer, end)] = chain.as_slice() else {
+    let &[(footer, end)] = chain.as_slice() else {
         panic!("the card shares the short footer");
     };
     let path = path_from_root(&items, input);
@@ -3043,7 +3099,7 @@ fn a_footer_hidden_with_its_page_is_not_scrolled() {
     for (scale, card) in cases.into_iter().flatten() {
         let environment = Environment {
             font_scale: scale,
-            ..shown_at(Os::Windows, size(px(520.0), px(600.0)), 1.0)
+            ..shown_at(Os::Windows, size(px(520.0), px(900.0)), 1.0)
         };
         let (mut core, mut items) = mount_recovery_panel::<false, true>(&environment, None);
         let redock = REDOCK.take().expect("mounted dock");
@@ -3194,7 +3250,8 @@ fn assert_task_shares_its_dock(
             && box_frame.bottom() + px(4.0) <= clip.bottom().min(extent.height),
         "{case}: the box {box_frame:?} is cut by {clip:?}"
     );
-    if extent.height >= px(600.0) && scale < 2.0 {
+    // The whole card comes before the heading.
+    if extent.height >= px(600.0) && scale < if card { 1.5 } else { 2.0 } {
         assert_eq!(end, px(0.0), "{case}: the heading stays put");
     }
     if extent.height >= px(600.0) && scale < 1.5 {
@@ -3582,10 +3639,274 @@ fn assert_box_is_whole(core: &Core<TextEngine>, items: &[MountItem], title: &str
     );
 }
 
+/// The dock on a display of `pixels` at `ratio`, over a 48-point taskbar.
+fn docked_on([width, height]: [i32; 2], ratio: u8, text: f32) -> Environment {
+    use kumochi_shell_core::presence::geometry::peek::{DockArea, TextSize};
+
+    let area = DockArea {
+        text: TextSize::new(text),
+        ..[0, 0, width, height - 48 * i32::from(ratio)].into()
+    };
+    let ratio = f32::from(ratio);
+    let [_, _, width, height] = Placement::from(panel_at(1, area, ratio)).points();
+    Environment {
+        font_scale: text,
+        ..shown_at(Os::Windows, size(px(width), px(height)), ratio)
+    }
+}
+
+/// The card is whole wherever the box, what stands over it and three lines leave it the room, and
+/// otherwise out of view, where one scroll brings its whole button. Mutations: count only the card's
+/// title; count the heading before the card.
+#[test]
+fn a_tasks_model_card_is_whole_or_out_of_view_beside_a_message_not_sent() {
+    let title = "Focus check task";
+    let mut wrong = Vec::new();
+    for (display, ratio) in [
+        ([1280, 720], 3),
+        ([1280, 720], 2),
+        ([1920, 1080], 2),
+        ([1366, 768], 1),
+        ([1920, 1080], 1),
+    ] {
+        for text in [1.0, 1.5, 2.25] {
+            for not_sent in [false, true] {
+                let environment = docked_on(display, ratio, text);
+                let (mut core, mut items) =
+                    mount_panel_without_model::<false, true>(&environment, (Some(title), true));
+                let redock = REDOCK.take().expect("mounted dock");
+                if not_sent {
+                    redock.try_send(Redock::NotSent).expect("the box's state");
+                    items.extend(settle_recovery_panel(&mut core));
+                    items.extend(next_frame(&mut core));
+                    items.extend(settle_recovery_panel(&mut core));
+                }
+                follow_scrolls(&mut core, &mut items, 0);
+                let case = format!(
+                    "{:?}, text x{text}, not sent {not_sent}",
+                    environment.window
+                );
+                let (button, label, chain) = recovery_action(&items);
+                let (top, bottom) = chain.iter().fold(
+                    (px(0.0), environment.window.height),
+                    |(top, bottom), &(id, _)| {
+                        let clip = visible_frame(&core, id);
+                        (top.max(clip.top()), bottom.min(clip.bottom()))
+                    },
+                );
+                let shown = visible_frame(&core, button);
+                let path =
+                    path_from_root(&items, items_text(&items, "I need a model to think with"));
+                let card = visible_frame(&core, path[path.len() - 2]);
+                let whole = card.top() >= top && card.bottom() <= bottom;
+                let out = card.bottom() <= top || card.top() >= bottom;
+                let page = visible_frame(&core, shared_parts(&items, title).page.0);
+                // The card, its margin and Latest's slot, then three lines and what is under them.
+                let room = page.size.height
+                    - (card.size.height + px(12.0) + shown.size.height)
+                    - px(3.0 * 20.0 * text + 6.0 + 28.0 + 8.0);
+                if !(whole || out && room < px(0.0)) {
+                    wrong.push(format!(
+                        "{case}: {card:?}, its button {shown:?}, in {top:?} to {bottom:?}"
+                    ));
+                }
+                assert_recovery_reveal(&mut core, &chain, button, label);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Kumo's chat on `Tab::Chat`, or a new task's page, in `environment` once `card` shows and five lines are typed.
+fn with_five_lines(
+    environment: &Environment,
+    card: Option<Redock>,
+    tab: Tab,
+) -> (Core<TextEngine>, Vec<MountItem>, NodeId) {
+    let (mut core, mut items) = mount_panel_without_model::<false, true>(environment, (None, true));
+    let redock = REDOCK.take().expect("mounted dock");
+    let settle = |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>| {
+        items.extend(settle_recovery_panel(core));
+        items.extend(next_frame(core));
+        items.extend(settle_recovery_panel(core));
+        follow_scrolls(core, items, 0);
+    };
+    redock.try_send(Redock::Admit).expect("admit the dock");
+    if let Some(card) = card {
+        redock.try_send(card).expect("publish the card");
+    }
+    settle(&mut core, &mut items);
+    let new = tab == Tab::Tasks;
+    if new {
+        redock.try_send(Redock::New).expect("open a new task");
+        activate_tab(&mut core, tab_node(&items, "Tasks"));
+        settle(&mut core, &mut items);
+    }
+    let input = labelled(&items, if new { "Start a task" } else { "Message Kumo" });
+    core.input_changed(input, "one\ntwo\nthree\nfour\nfive", 1);
+    settle(&mut core, &mut items);
+    (core, items, input)
+}
+
+/// Mutations: give the conversation all the room a waiting card leaves; let the draft take the
+/// three lines; count a card that a new task's page doesn't mount.
+#[test]
+fn a_draft_grows_its_box_while_the_card_over_it_waits_out_of_view() {
+    let mut wrong = Vec::new();
+    for (display, ratio) in [([1280, 720], 2), ([1920, 1080], 2), ([1366, 768], 1)] {
+        for text in [1.0, 1.5, 2.25] {
+            let environment = docked_on(display, ratio, text);
+            let field = |card, tab| {
+                let (core, _, input) = with_five_lines(&environment, card, tab);
+                visible_frame(&core, input).size.height
+            };
+            let case = format!("{:?}, text x{text}", environment.window);
+            let new = field(None, Tab::Tasks);
+            let over = field(Some(Redock::ShowRecovery), Tab::Tasks);
+            if new != over {
+                wrong.push(format!(
+                    "{case}: a new task's field is {over:?}, not {new:?}"
+                ));
+            }
+            let plain = field(None, Tab::Chat);
+            for (card, title) in [
+                (Redock::ShowRecovery, "I need a model to think with"),
+                (Redock::PlanUsedUp, "Your ChatGPT plan is used up for now"),
+            ] {
+                let (core, items, input) = with_five_lines(&environment, Some(card), Tab::Chat);
+                let case = format!("{case}, {title:?}");
+                assert_box_is_whole(&core, &items, "Kumo", &case);
+                let parts = shared_parts(&items, "Kumo");
+                let path = path_from_root(&items, items_text(&items, title));
+                let card = visible_frame(&core, path[path.len() - 2]);
+                let clip = visible_frame(&core, parts.footer);
+                let page = visible_frame(&core, parts.page.0).size.height;
+                let grown = visible_frame(&core, input).size.height;
+                let lines = px(3.0 * 20.0 * text + 6.0 + 28.0 + 8.0);
+                if grown > px(20.0 * text + 24.0) && page < lines - px(0.5) {
+                    wrong.push(format!(
+                        "{case}: {grown:?} of draft leaves {page:?} of page"
+                    ));
+                }
+                let (whole, out) = (card.top() >= clip.top(), card.bottom() <= clip.top());
+                if !(whole || out && grown >= plain) {
+                    wrong.push(format!(
+                        "{case}: the field is {grown:?}, {plain:?} with no card; {card:?} in {clip:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The engine draws once a turn, so the turn that mounts a card with no room also scrolls past it to
+/// the box. Mutation: scroll to the box a frame later.
+#[test]
+fn a_card_without_room_is_never_drawn_over_the_box() {
+    let cards = [
+        (Redock::ShowRecovery, "I need a model to think with"),
+        (Redock::PlanUsedUp, "Your ChatGPT plan is used up for now"),
+    ];
+    for (display, text) in [
+        ([1280, 720], 1.0),
+        ([1280, 720], 2.25),
+        ([1920, 1080], 1.5),
+        ([1920, 1080], 2.25),
+    ] {
+        for (card, title) in cards {
+            let environment = docked_on(display, 2, text);
+            let (mut core, mut items) =
+                mount_panel_without_model::<false, true>(&environment, (None, true));
+            let redock = REDOCK.take().expect("mounted dock");
+            redock.try_send(Redock::Admit).expect("admit the dock");
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+            items.extend(settle_recovery_panel(&mut core));
+            follow_scrolls(&mut core, &mut items, 0);
+
+            redock.try_send(card).expect("publish the card");
+            let mut drawn = 0;
+            for turn in 0..4 {
+                core.run_frame(nsh_core::time::now());
+                let from = items.len();
+                items.extend(settle_recovery_panel(&mut core));
+                for item in &items[from..] {
+                    if let MountItem::Command {
+                        id,
+                        command: Command::ScrollTo { y, .. },
+                    } = item
+                    {
+                        core.set_scroll_offset(*id, point(px(0.0), *y), u32::MAX);
+                    }
+                }
+                let case = format!(
+                    "{:?}, text x{text}, {title:?}, turn {turn}",
+                    environment.window
+                );
+                assert_box_is_whole(&core, &items, "Kumo", &case);
+                let shown = items.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == title => Some(*id),
+                    _ => None,
+                });
+                if let Some(shown) = shown {
+                    let path = path_from_root(&items, shown);
+                    let card = visible_frame(&core, path[path.len() - 2]);
+                    let clip = visible_frame(&core, shared_parts(&items, "Kumo").footer);
+                    assert!(card.bottom() <= clip.top(), "{case}: {card:?} in {clip:?}");
+                    drawn += 1;
+                }
+            }
+            assert!(drawn > 1, "the card mounts, and stays, within these turns");
+        }
+    }
+}
+
+/// The message under **Manage usage** makes the card taller, and a card that no longer fits waits
+/// out of view. Mutation: don't reveal the message.
+#[test]
+fn a_failed_manage_usage_says_so_in_view() {
+    let mut wrong = Vec::new();
+    for height in [360.0, 396.0, 408.0, 420.0, 432.0, 480.0] {
+        let environment = shown_at(Os::Windows, size(px(520.0), px(height)), 1.0);
+        let (mut core, mut items) =
+            mount_panel_without_model::<false, true>(&environment, (None, true));
+        let redock = REDOCK.take().expect("mounted dock");
+        redock.try_send(Redock::Admit).expect("admit the dock");
+        redock.try_send(Redock::PlanUsedUp).expect("the card");
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        items.extend(settle_recovery_panel(&mut core));
+        follow_scrolls(&mut core, &mut items, 0);
+
+        let button = pressable(&items, "Manage usage");
+        let footer = shared_parts(&items, "Kumo").footer;
+        if visible_frame(&core, button).top() < visible_frame(&core, footer).top() {
+            core.set_scroll_offset(footer, point(px(0.0), px(0.0)), 0);
+            items.extend(settle_recovery_panel(&mut core));
+        }
+        let from = items.len();
+        activate_tab(&mut core, button);
+        items.extend(settle_recovery_panel(&mut core));
+        let mut opens = Vec::new();
+        core.take_url_opens(&mut opens);
+        core.answer_open_url(opens[0].0, false);
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        follow_scrolls(&mut core, &mut items, from);
+        let said = visible_frame(&core, items_text(&items, "Couldn't open the link."));
+        let view = visible_frame(&core, footer);
+        if said.top() < view.top() || said.bottom() > view.bottom() {
+            wrong.push(format!("{height}: {said:?} in {view:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Mutation: split the scrolling before the rows over the box are counted.
 #[test]
 fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
-    let environment = shown_at(Os::Windows, size(px(403.0), px(320.0)), 1.0);
+    let environment = shown_at(Os::Windows, size(px(403.0), px(420.0)), 1.0);
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
     let input = labelled(&items, "Message Kumo");
@@ -3599,7 +3920,7 @@ fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
     };
     assert!(read(&core, &items) >= lines);
     assert_eq!(
-        recovery_action(&items).2[1].1,
+        recovery_action(&items).2[0].1,
         px(0.0),
         "the card has its room"
     );
@@ -3619,6 +3940,8 @@ fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
         let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
         let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
         let input = labelled(&items, "Message Kumo");
+        // The dock opens with the box in view, past a card it has no room for.
+        follow_scrolls(&mut core, &mut items, 0);
         let from = items.len();
         show_local_reminder(&mut core, &mut items, input, &receipt, || {
             recovery_box_input(&reports)
@@ -3671,16 +3994,15 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(340.0), px(528.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(340.0), px(860.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
     let input = labelled(&items, "Message Kumo");
     let (_, _, chain) = recovery_action(&items);
-    let &[(card, card_end), (footer, footer_end)] = chain.as_slice() else {
-        panic!("recovery and the composer each have a viewport");
+    let &[(footer, footer_end)] = chain.as_slice() else {
+        panic!("recovery and the composer have one footer");
     };
-    assert!(card_end > px(0.0));
     assert_eq!(footer_end, px(0.0));
     core.set_states(input, nsh_core::tailwind::state::FOCUSED);
     items.extend(settle_recovery_panel(&mut core));
@@ -3691,8 +4013,7 @@ fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     });
     let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
     assert!(matches!(recovery_action(&items).2.as_slice(),
-        [(card_id, card_end), (footer_id, footer_end)]
-            if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
+        [(footer_id, footer_end)] if *footer_id == footer && *footer_end > px(0.0)
     ));
     assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
 
@@ -3704,8 +4025,7 @@ fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     resize_recovery_panel(&mut core, &narrow);
     items.extend(settle_recovery_panel(&mut core));
     assert!(matches!(recovery_action(&items).2.as_slice(),
-        [(card_id, card_end), (footer_id, footer_end)]
-            if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
+        [(footer_id, footer_end)] if *footer_id == footer && *footer_end > px(0.0)
     ));
     assert_visible_warning_start(&mut core, &items[before_resize..], footer, reminder);
 }
@@ -3730,7 +4050,7 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
     let take_box = || recovery_box_input(&reports);
     let input = labelled(&items, "Message Kumo");
     let (_, _, chain) = recovery_action(&items);
-    let &[_, (footer, _)] = chain.as_slice() else {
+    let &[(footer, _)] = chain.as_slice() else {
         panic!("the short panel has a shared footer");
     };
     core.set_states(input, nsh_core::tailwind::state::FOCUSED);
@@ -3750,8 +4070,8 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
     assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
     let send = labelled(&items, "Send");
     let (action, label, chain) = recovery_action(&items);
-    let &[_, (footer, end)] = chain.as_slice() else {
-        panic!("recovery and composer keep their viewports");
+    let &[(footer, end)] = chain.as_slice() else {
+        panic!("recovery and composer keep their footer");
     };
     let path = path_from_root(&items, input);
     let composer = path[path.len() - 2];
@@ -4077,16 +4397,12 @@ fn recovery_panel_cases(
         let resize_items = items.len();
         items.extend(resized);
         let chain = recovery_scroll_chain(&items, &button_path);
-        let recovery_bottom = chain.first().map_or_else(
-            || frame_of(&items, label).bottom(),
-            |(card, _)| frame_of(&items, *card).bottom(),
-        );
         assert!(
-            recovery_bottom <= frame_of(&items, composer).top(),
+            frame_of(&items, button).bottom() <= frame_of(&items, composer).top(),
             "the recovery action must not paint over or past the composer",
         );
-        let [(card, card_end), (footer, footer_end)] = chain.as_slice() else {
-            panic!("the recovery card and editor need bounded viewports");
+        let [(footer, footer_end)] = chain.as_slice() else {
+            panic!("the recovery card and editor share one bounded viewport");
         };
         if index > 0 && sharing && !cases[index - 1].2 {
             assert!(
@@ -4097,21 +4413,13 @@ fn recovery_panel_cases(
                 "shortening the dock with the editor focused reveals it without asking for focus"
             );
         }
-        assert!(input_path.contains(footer) && !input_path.contains(card));
+        assert!(input_path.contains(footer));
         assert_eq!(
             *footer_end > px(0.5),
             sharing,
             "{os:?}, {extent:?}, {scale}"
         );
         let button_height = frame_of(&items, button).size.height;
-        if sharing {
-            assert!(
-                *card_end <= px(0.5),
-                "only the common footer scrolls: card range {card_end:?}, footer range \
-                 {footer_end:?}, action {button_height:?}, footer {:?}",
-                frame_of(&items, *footer),
-            );
-        }
         if scale > 2.0 {
             assert!(button_height >= px(38.0), "the enlarged label fits");
         } else {

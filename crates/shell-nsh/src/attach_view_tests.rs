@@ -81,7 +81,7 @@ impl Component for Boxed {
             ((), ()),
             (
                 (),
-                crate::platform::typing_view::Room::new(&state, || false, || false),
+                crate::platform::typing_view::Room::new(&state, || false),
             ),
             events,
         )
