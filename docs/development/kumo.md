@@ -195,20 +195,21 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   still asks for no frame.
 - **His own window** (`ui/kumo/away.rs`) is what shows him off the peek: small, transparent, never
   focused, and passing every click through, since the press's own surface keeps the pointer. The
-  peek's mount opens it for a pull and shares its picture with it, so he has one face. It holds
-  him at his widest and only moves after that, once a commit, through its marker
-  (`Dock::place_kumo`) in physical pixels. The peek goes on drawing him until this window is on
-  screen, has drawn a frame, and has made a move to where he is that the system took. Then, in one
-  commit, the peek leaves his body out and this window shows it. The trail there fades as he goes,
-  and then the peek's empty picture rests where he does at home and changes with nothing he does, so
-  carrying him doesn't draw the dock again. Once he has been 24 points away the trail stays hidden,
-  because he swings past his place on the way home. It fades back in as he comes to rest, when he
-  can no longer swing more than 2 points from it (`Off::trail`). He lands on the pixels the peek
-  draws him at and goes back the same way: one commit gives him to the peek and empties the window,
-  which closes two frames later. If it can't open, the peek draws him throughout, cut off at the
-  dock's edge, and only the next pull asks again. The mount lasts while he is away, so his
-  window outlives a peek that closes, and he then flies into the bar. The label for the window under
-  him hangs below his floor in the same window.
+  peek's mount opens it for a pull and shares its picture with it, so he has one face. It holds him
+  at his widest and only moves after that, once a commit, through its marker (`Dock::place_kumo`) in
+  physical pixels. The peek goes on drawing him until this window is on screen, has drawn a frame,
+  and has made a move to where he is that the system took. Then, in one commit, the peek leaves his
+  body out and this window shows it. The trail there fades as he goes, and then the peek's empty
+  picture rests where he does at home and changes with nothing he does, so carrying him doesn't draw
+  the dock again. Its box goes there 200 ms after it empties, since a box moves a frame or two
+  before its last picture is off it. Once he has been 24 points away the trail stays hidden, because
+  he swings past his place on the way home. It fades back in as he comes to rest, when he can no
+  longer swing more than 2 points from it (`Off::trail`). He lands on the pixels the peek draws him
+  at and goes back the same way: one commit gives him to the peek and empties the window, which
+  closes two frames later. If it can't open, the peek draws him throughout, cut off at the dock's
+  edge, and only the next pull asks again. The mount lasts while he is away, so his window outlives
+  a peek that closes, and he then flies into the bar. The label for the window under him hangs below
+  his floor in the same window.
 - **Captures.** Sitting on another app's window he is left out of a capture: `Slot::Kumo` covers his
   window, hidden or shown, and a capture that can't find or cover it is refused. Windows drops a
   window's exclusion as it hides, so one hidden under a capture stays hidden until that is over
@@ -513,6 +514,18 @@ focus and sits directly under his (`Dock::place_puffs`).
   Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
   costs no shading, and one with no puff in it isn't drawn again. With nothing left to fade, no
   frame is asked for and nothing redraws.
+- **Taking turns.** Shading all three in one frame is about a fifth of an ordinary carried frame's
+  work, so on a fast display they take turns to change, each still at least 48 times a second while
+  frames keep up: over three frames at 144 Hz, over two at 120, and all in every frame at 60 or
+  where the display doesn't tell its rate. Only a frame moves the turn on, not a step the pointer
+  brings between two. Frames can come slower than the display's rate, late or beside a display of
+  another one, so a puff that has waited too long changes whoever's turn it is. That is best effort:
+  at a steady 130 Hz on a display that says 144 a puff can wait about 23 ms, and one missed frame
+  can hold up a change. A puff's first and last pictures are drawn in the frame they are due.
+- **A new puff in an old one's place.** Its box moves there a frame or two before the old picture is
+  off it, so the box is hidden until then. The new puff's own picture takes as long to come.
+  shortcut: a renderer that falls further behind than that can still show the old picture for a
+  moment, here and as the peek's trail ends.
 - **Another display.** The sheet moves there with a fresh trail, since what was out was left in the
   other display's points. Once he is let go the sheet stays where it is, so what is out fades there
   while he flies home.

@@ -4,7 +4,9 @@ use kumochi_protocol::message::{DockEdge, DockPosition, GestureId, Permille};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::macos::keys::MacKeys;
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::{Action, DisplayTop, DockArea, Hit};
+use kumochi_shell_core::presence::geometry::peek::{
+    Action, DisplayTop, DockArea, Hit, TextSize, Widths,
+};
 use kumochi_shell_core::presence::role::Capability;
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::voice::gates::CutView;
@@ -264,6 +266,9 @@ const WITH_MENU: DockArea = DockArea {
         width: 2000,
         cutout: None,
     }),
+    text: TextSize::USUAL,
+    taller: 0,
+    widths: Widths::USUAL,
 };
 
 #[test]
@@ -297,6 +302,7 @@ fn a_half_point_camera_edge_expands_the_window_not_the_hover_or_click_rows() {
             width: 3456,
             cutout: Some([1401, 2055, 64]),
         }),
+        ..DockArea::default()
     };
     let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Open)).unwrap();
     let regions = Regions::requested(Some(&g));
@@ -315,6 +321,7 @@ fn approaching_either_side_of_the_cutout_reveals_the_peek_without_taking_menu_cl
                 width: 2880,
                 cutout: Some([1300, 1580, 64]),
             }),
+            ..DockArea::default()
         };
         let mut g =
             DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Rest)).unwrap();
@@ -376,6 +383,7 @@ fn the_cutouts_sides_reveal_the_peek_on_a_display_an_odd_number_of_points_wide()
             width: 2882,
             cutout: Some([1300, 1582, 64]),
         }),
+        ..DockArea::default()
     };
     let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Rest)).unwrap();
     assert_eq!(approach(&g), Some([1268, 0, 346, 76]));
@@ -397,6 +405,7 @@ fn the_rectangle_fallback_refuses_a_partial_mask_but_allows_intentionally_absent
             width: 2880,
             cutout: Some([1300, 1580, 64]),
         }),
+        ..DockArea::default()
     };
     let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Open)).unwrap();
     let wanted = Regions::requested(Some(&g));
@@ -1172,6 +1181,7 @@ fn a_kumo_who_can_be_pulled_adds_only_his_body_to_the_mask() {
             width: 1440 * points,
             cutout: None,
         }),
+        ..DockArea::default()
     };
     for (scale, area) in [
         (1.0, DockArea::from([0, 0, 1440, 900])),

@@ -7,7 +7,9 @@ use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::kumo::{Body, Facts};
 use nsh_core::access::{Access, Capabilities};
-use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowPointerEvents, WindowState};
+use nsh_core::desktop::{
+    DesktopCommand, Display as Screen, DisplayId, WindowEvent, WindowPointerEvents, WindowState,
+};
 use nsh_core::element::{Environment, Root, point, px, size};
 use nsh_core::geometry::Bounds;
 use nsh_core::platform::Os as System;
@@ -31,6 +33,8 @@ thread_local! {
     static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
     /// Whether the system refuses to move it.
     static REFUSED: Cell<bool> = const { Cell::new(false) };
+    /// How many frames were asked for to fade what is out.
+    pub(super) static ASKED: Cell<usize> = const { Cell::new(0) };
     /// The input the next step hands the pull.
     static INPUT: Cell<Option<PullInput>> = const { Cell::new(None) };
 }
@@ -55,12 +59,18 @@ const DISPLAY: (PhysicalRect, f32) = (
     2.0,
 );
 
+/// The display every window here is on.
+const SHEET_ON: DisplayId = DisplayId(7);
+
 /// The pointer's place on `DISPLAY`, in its sheet's points.
 fn on_sheet([x, y]: [i32; 2]) -> [f64; 2] {
     [f64::from(x + 200) / 2.0, f64::from(y + 100) / 2.0]
 }
 
 type Act = fn(&KumoPull, Instant);
+
+/// A puff's box: its centre on the sheet, its alpha, and whether it is drawn.
+type Slot = ([f64; 2], f32, bool);
 
 /// The desktop as the renderer has it: which windows are open and where the puffs are drawn.
 struct Desktop {
@@ -72,8 +82,16 @@ struct Desktop {
     layers: HashMap<NodeId, Vec<f32>>,
     parents: HashMap<NodeId, NodeId>,
     frames: HashMap<NodeId, [f32; 4]>,
+    /// The views that draw nothing, whatever is in them.
+    clear: Vec<NodeId>,
     /// How many times a puff's layer that showed nothing was sent nothing again.
     wasted: usize,
+    /// Each puff's layer, in the order they came.
+    slots: Vec<NodeId>,
+    /// Which of them were drawn since this was last taken.
+    changed: [bool; 3],
+    /// How long a frame lasts.
+    frame: Duration,
 }
 
 impl Desktop {
@@ -97,13 +115,29 @@ impl Desktop {
             layers: HashMap::new(),
             parents: HashMap::new(),
             frames: HashMap::new(),
+            clear: Vec::new(),
             wasted: 0,
+            slots: Vec::new(),
+            changed: [false; 3],
+            frame: Duration::from_nanos(16_666_667),
         }
+    }
+
+    /// Runs at `hertz` from here. His display says it is `told`, and the primary 60.
+    fn refreshes(&mut self, hertz: f32, told: Option<f32>) {
+        self.frame = Duration::from_secs_f32(hertz.recip());
+        let mut his = Screen::default();
+        his.id = SHEET_ON;
+        his.refresh_rate = told;
+        let mut primary = Screen::default();
+        primary.primary = true;
+        primary.refresh_rate = Some(60.0);
+        self.core.set_displays(vec![primary, his].into());
     }
 
     fn run(&mut self, frames: u32) {
         for _ in 0..frames {
-            let at = self.clock.now() + Duration::from_nanos(16_666_667);
+            let at = self.clock.now() + self.frame;
             self.clock.advance_to(at);
             if self.core.wants_frame() {
                 self.core.run_frame(at);
@@ -140,6 +174,12 @@ impl Desktop {
                     let size = [frame.size.width.0, frame.size.height.0];
                     self.frames.insert(id, [at[0], at[1], size[0], size[1]]);
                 }
+                MountItem::ViewStyle { id, style } => {
+                    self.clear.retain(|node| *node != id);
+                    if style.opacity <= 0.0 {
+                        self.clear.push(id);
+                    }
+                }
                 MountItem::Shader {
                     id,
                     layer: Some(layer),
@@ -148,6 +188,12 @@ impl Desktop {
                     let words = words.collect::<Vec<_>>();
                     let puff = words[34].to_bits() == 1.0_f32.to_bits();
                     let nothing = puff && words[43] <= 0.0;
+                    if puff && !self.slots.contains(&id) {
+                        self.slots.push(id);
+                    }
+                    if let Some(slot) = self.slots.iter().position(|slot| *slot == id) {
+                        self.changed[slot] = true;
+                    }
                     let was = self.layers.insert(id, words);
                     self.wasted += usize::from(nothing && was.is_some_and(|was| was[43] <= 0.0));
                     if let Some(payload) = self.core.shader_first_frame(id, layer.source_revision) {
@@ -171,6 +217,7 @@ impl Desktop {
                 }
                 MountItem::Delete { id } => {
                     self.layers.remove(&id);
+                    self.slots.retain(|slot| *slot != id);
                     self.windows.retain(|(_, node)| *node != id);
                 }
                 _ => {}
@@ -186,6 +233,7 @@ impl Desktop {
     fn shown(&mut self, name: &str, width: f32) {
         let mut state = WindowState::default();
         state.visible = true;
+        state.display = Some(SHEET_ON);
         state.content_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(550.0)));
         self.report(name, state);
     }
@@ -227,6 +275,21 @@ impl Desktop {
         let mut puffs = self.boxes();
         puffs.retain(|(_, alpha)| *alpha > 0.0);
         puffs
+    }
+
+    /// The box of the puff in `slot`.
+    fn slot(&self, slot: usize) -> Option<Slot> {
+        let layer = *self.slots.get(slot)?;
+        let mut at = BOX_POINTS.map(|side| side / 2.0);
+        let (mut node, mut drawn) = (Some(layer), true);
+        while let Some(id) = node {
+            if let Some([x, y, ..]) = self.frames.get(&id) {
+                at = [at[0] + x, at[1] + y];
+            }
+            drawn &= !self.clear.contains(&id);
+            node = self.parents.get(&id).copied();
+        }
+        Some((at.map(f64::from), self.layers.get(&layer)?[43], drawn))
     }
 
     /// The box of each mounted puff, showing or not: its centre on the sheet, and its alpha.
@@ -305,6 +368,28 @@ impl Held {
             self.step(PullInput::Move([x, 400]), 4);
         }
         [x, 400]
+    }
+
+    /// How many boxes went to a new puff since the frame before last, whose words are on screen by now
+    /// in the box as it is. `before` is the last two frames.
+    fn boxes_reused(&self, before: &mut [[Option<Slot>; 3]; 2]) -> usize {
+        let now = [0, 1, 2].map(|slot| self.desktop.slot(slot));
+        let mut reused = 0;
+        for (now, before) in now.into_iter().zip(before[0]) {
+            let (Some((at, alpha, drawn)), Some((was, shows, _))) = (now, before) else {
+                continue;
+            };
+            let moved = (at[0] - was[0]).hypot(at[1] - was[1]);
+            if shows > 0.0 && moved > 12.0 {
+                reused += 1;
+                assert!(!drawn, "{shows} moved {moved}");
+            } else if shows > 0.0 {
+                assert!(drawn, "its own picture is late");
+            }
+            assert!(drawn || alpha > 0.0, "hidden with nothing to come");
+        }
+        *before = [before[1], now];
+        reused
     }
 
     fn sheet_shown(&mut self) {
@@ -561,6 +646,316 @@ fn a_place_with_no_puff_in_it_is_left_alone() {
     assert!((1..3).contains(&most), "{most} at once");
     assert!(shut < open / 2.0, "he blinks: {shut} of {open}");
     assert_eq!(held.desktop.wasted, 0);
+}
+
+/// One frame of a carry: which puffs were drawn in it, and which show after it.
+type Drawn = ([bool; 3], [bool; 3]);
+
+/// A carry back and forth at `hertz`, long enough for him to blink, and then let go. The pointer also
+/// moves between some frames.
+fn carried(hertz: f32, told: Option<f32>) -> Vec<Drawn> {
+    FACTS.set(Facts::READY);
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.desktop.refreshes(hertz, told);
+    held.sheet_shown();
+    held.desktop.run(6);
+    held.desktop.changed = [false; 3];
+    let mut frames = Vec::new();
+    let stride = 1500.0 / hertz;
+    let mut x = 300.0;
+    let count = hertz.round();
+    let mut frame = 0.0;
+    while frame < 6.0 * count {
+        let away = (frame / (0.7 * count)) % 2.0 < 1.0;
+        x += if away { stride } else { -stride };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "a place on the display"
+        )]
+        let at = [x as i32, 400];
+        if frame < 5.2 * count {
+            if frame % 3.0 < 1.0 {
+                held.step(PullInput::Move([at[0] - 1, 400]), 0);
+                held.desktop.core.run_component_tasks();
+                held.desktop.settle();
+            }
+            held.step(PullInput::Move(at), 1);
+        } else if frame < 5.2 * count + 1.0 {
+            held.step(PullInput::Up(at), 1);
+        } else {
+            held.desktop.run(1);
+        }
+        let shows = [0, 1, 2].map(|slot| {
+            let layer = held.desktop.slots.get(slot);
+            layer.is_some_and(|id| held.desktop.layers.get(id).is_some_and(|w| w[43] > 0.0))
+        });
+        frames.push((std::mem::take(&mut held.desktop.changed), shows));
+        frame += 1.0;
+    }
+    frames
+}
+
+/// Frames can come slower than the sheet's display refreshes, beside one of another rate. Mutations: a
+/// fixed count of turns; the primary display's rate; turns for a display that doesn't tell its own;
+/// one light for the three; only the turn, however slowly frames come.
+#[test]
+fn the_puffs_take_turns_as_long_as_each_changes_48_times_a_second() {
+    for (hertz, told, turns, together) in [
+        (60.0, Some(60.0), 1, 3),
+        (75.0, Some(75.0), 1, 3),
+        (120.0, Some(120.0), 2, 2),
+        (143.0, Some(143.0), 2, 2),
+        (144.0, Some(144.0), 3, 1),
+        (240.0, Some(240.0), 3, 1),
+        (144.0, None, 1, 3),
+        (100.0, Some(144.0), 2, 2),
+        (60.0, Some(144.0), 1, 3),
+    ] {
+        let frames = carried(hertz, told);
+        let mut since = [0; 3];
+        let mut before = [false; 3];
+        let (mut longest, mut most, mut all) = (0, 0, 0);
+        for (drawn, shows) in frames {
+            // First and last pictures come on top.
+            let steady = [0, 1, 2].map(|i| before[i] && shows[i]);
+            most = most.max((0..3).filter(|i| steady[*i] && drawn[*i]).count());
+            all += usize::from(steady == [true; 3]);
+            for i in 0..3 {
+                since[i] = if drawn[i] { 0 } else { since[i] + 1 };
+                if steady[i] {
+                    longest = longest.max(since[i] + 1);
+                }
+            }
+            before = shows;
+        }
+        assert!(all > 10, "all three show at {hertz}: {all}");
+        let at = format!("at {hertz} of {told:?}");
+        assert_eq!(longest, turns, "frames between two changes {at}");
+        assert_eq!(most, together, "in one frame {at}");
+    }
+}
+
+/// Mutation: wait for the turn after a missed frame.
+#[test]
+fn a_missed_frame_holds_up_one_change_at_most() {
+    let start = Instant::now();
+    let frame = Duration::from_secs_f32(144.0_f32.recip());
+    let mut turns = Turns::default();
+    let mut waits = Vec::new();
+    for at in (0..60).filter(|at| *at != 30) {
+        let now = start + frame * at;
+        turns.advance(now, 3);
+        for i in (0..3).filter(|i| turns.due[*i]) {
+            if let Some(last) = turns.changed[i].replace(now) {
+                waits.push((now - last).as_secs_f32() * 144.0);
+            }
+        }
+    }
+    let long = waits.iter().filter(|wait| **wait > 3.5).count();
+    assert!(long <= 1, "{waits:?}");
+    assert!(waits.iter().all(|wait| *wait < 4.5), "{waits:?}");
+}
+
+/// A hand at rest that moves on steps him between two frames, while his puffs still fade. Mutations:
+/// give that step a turn of its own; let it change nothing.
+#[test]
+fn a_step_between_two_frames_goes_by_the_turn_of_the_first() {
+    for late in [1, 4, 6].map(Duration::from_millis) {
+        let mut held = Held::new(Motion::Full, &[DISPLAY]);
+        held.desktop.refreshes(144.0, Some(144.0));
+        held.sheet_shown();
+        // By then only the pointer moves him, so a move between two frames steps him at once.
+        held.desktop.run(144);
+        let [x, y] = held.carry(300);
+        assert_eq!(held.desktop.puffs().len(), 3);
+        let whole = held.desktop.frame;
+        let frame = |held: &mut Held, after| {
+            held.desktop.changed = [false; 3];
+            held.desktop.frame = after;
+            held.desktop.run(1);
+            std::mem::take(&mut held.desktop.changed)
+        };
+        let first = frame(&mut held, whole);
+        let clock = held.desktop.clock.clone();
+        clock.advance_to(clock.now() + late);
+        held.step(PullInput::Move([x + 1, y]), 0);
+        held.desktop.core.run_component_tasks();
+        held.desktop.settle();
+        let between = held.desktop.changed;
+        let second = frame(&mut held, whole.saturating_sub(late));
+        let third = frame(&mut held, whole);
+        assert_eq!(between, first, "{late:?} after the first");
+        let mut slots = [first, second, third].map(|slots| slots.iter().position(|drawn| *drawn));
+        slots.sort_unstable();
+        assert_eq!(
+            slots,
+            [Some(0), Some(1), Some(2)],
+            "{late:?} after the first"
+        );
+    }
+}
+
+/// Mutations: ask for a frame in each step; ask for one with no puff out; let the wait end with the
+/// pose that steps him.
+#[test]
+fn the_fade_asks_for_each_frame_once_however_often_he_is_stepped() {
+    for hertz in [60.0, 144.0] {
+        let mut held = Held::new(Motion::Full, &[DISPLAY]);
+        held.desktop.refreshes(hertz, Some(hertz));
+        held.sheet_shown();
+        held.desktop.run(144);
+        let [mut x, y] = held.carry(300);
+        let mut nudge = |held: &mut Held| {
+            x += 1;
+            held.step(PullInput::Move([x, y]), 0);
+            held.desktop.core.run_component_tasks();
+        };
+        let clock = held.desktop.clock.clone();
+        let mut slots = [0; 3];
+        for _ in 0..3 {
+            let next = clock.now() + held.desktop.frame;
+            ASKED.set(0);
+            for _ in 0..3 {
+                clock.advance_to(clock.now() + Duration::from_millis(1));
+                nudge(&mut held);
+                held.desktop.settle();
+            }
+            assert_eq!(ASKED.get(), 0, "between two frames at {hertz}");
+            // The frame begins with a pose waiting, which steps him before the fade's own wait ends.
+            nudge(&mut held);
+            clock.advance_to(next);
+            held.desktop.changed = [false; 3];
+            held.desktop.core.run_frame(next);
+            held.desktop.settle();
+            held.desktop.core.run_component_tasks();
+            held.desktop.settle();
+            assert_eq!(ASKED.get(), 1, "in a frame at {hertz}");
+            for (slot, changed) in slots.iter_mut().zip(held.desktop.changed) {
+                *slot += usize::from(changed);
+            }
+        }
+        let each = if hertz > 60.0 { 1 } else { 3 };
+        assert_eq!(slots, [each; 3], "at {hertz}");
+        held.desktop.run(144);
+        assert_eq!(held.desktop.puffs(), [], "the fade went on at {hertz}");
+        ASKED.set(0);
+        nudge(&mut held);
+        held.desktop.run(3);
+        assert_eq!(ASKED.get(), 0, "with nothing out at {hertz}");
+    }
+}
+
+/// He can be stepped again after a frame's own step, as when a hand at rest moves on. Mutation: let
+/// only the first step of a frame change a puff, where there is only one turn too.
+#[test]
+fn with_no_turns_the_last_step_before_a_frame_is_the_one_that_shows() {
+    for told in [Some(60.0), None] {
+        let mut held = Held::new(Motion::Full, &[DISPLAY]);
+        held.desktop.refreshes(60.0, told);
+        held.sheet_shown();
+        let [x, y] = held.carry(300);
+        let was = held.desktop.puffs();
+        let clock = held.desktop.clock.clone();
+        clock.advance_to(clock.now() + Duration::from_millis(1));
+        held.step(PullInput::Move([x + 1, y]), 0);
+        held.desktop.core.run_component_tasks();
+        held.desktop.settle();
+        let now = held.desktop.puffs();
+        // A young one is as strong as it gets for a while.
+        let fading = was.iter().filter(|(_, alpha)| *alpha < 0.85);
+        assert_eq!(fading.clone().count(), 2, "{was:?}");
+        let same = fading.filter(|puff| now.contains(puff)).count();
+        assert_eq!(same, 0, "at {told:?}: {was:?} {now:?}");
+    }
+}
+
+/// Mutations: hold a puff's first picture for its turn; hold its last.
+#[test]
+fn a_puff_that_takes_turns_shows_and_goes_when_one_that_does_not_would() {
+    for hertz in [120.0, 144.0] {
+        let shows = |told| carried(hertz, told).into_iter().map(|(_, shows)| shows);
+        let mut ended = [0; 3];
+        let mut before = [false; 3];
+        for (frame, (turned, all)) in shows(Some(hertz)).zip(shows(None)).enumerate() {
+            assert_eq!(turned, all, "frame {frame} at {hertz}");
+            for i in 0..3 {
+                ended[i] += usize::from(before[i] && !turned[i]);
+            }
+            before = turned;
+        }
+        assert!(ended.iter().all(|ends| *ends > 1), "{ended:?} at {hertz}");
+        assert_eq!(before, [false; 3], "none left behind at {hertz}");
+    }
+}
+
+/// A picture is taken to be on screen two frames after its words, in the box as that is by then.
+/// Mutations: draw the box as soon as it moves; draw it a frame early; hide it two frames longer;
+/// never draw one that was reused.
+#[test]
+fn a_new_puff_s_box_never_shows_the_last_one_s_picture() {
+    for (hertz, between) in [60.0, 120.0, 144.0]
+        .map(|hertz| [(hertz, false), (hertz, true)])
+        .concat()
+    {
+        let mut held = Held::new(Motion::Full, &[DISPLAY]);
+        held.desktop.refreshes(hertz, Some(hertz));
+        held.sheet_shown();
+        held.desktop.run(if between { 144 } else { 6 });
+        let mut before = [[None; 3]; 2];
+        let mut reused = 0;
+        let mut x = -100.0_f32;
+        while x < 1400.0 {
+            x += 1500.0 / hertz;
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::as_conversions,
+                reason = "a place on the display"
+            )]
+            held.step(PullInput::Move([x as i32, 400]), u32::from(!between));
+            if between {
+                held.desktop.core.run_component_tasks();
+                held.desktop.settle();
+                held.desktop.run(1);
+            }
+            reused += held.boxes_reused(&mut before);
+        }
+        assert!(reused > 2, "{reused} reused at {hertz}");
+    }
+}
+
+/// With no puff out no frame is asked for, so a step then says nothing about how old a picture is.
+/// Mutation: count such a step as a frame.
+#[test]
+fn a_rest_hides_the_last_puff_s_picture_no_less() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.desktop.refreshes(144.0, Some(144.0));
+    held.sheet_shown();
+    held.desktop.run(144);
+    let mut before = [[None; 3]; 2];
+    let clock = held.desktop.clock.clone();
+    // Only the first move after a rest steps him before the next frame does.
+    let step = |held: &mut Held, x| {
+        clock.advance_to(clock.now() + Duration::from_millis(1));
+        held.step(PullInput::Move([x, 400]), 0);
+        held.desktop.core.run_component_tasks();
+        held.desktop.settle();
+    };
+    step(&mut held, 800);
+    held.desktop.run(6);
+    assert_eq!(held.desktop.puffs().len(), 1);
+    while !held.desktop.puffs().is_empty() {
+        held.desktop.run(1);
+        assert_eq!(held.boxes_reused(&mut before), 0);
+    }
+    step(&mut held, 900);
+    held.desktop.run(1);
+    assert_eq!(held.boxes_reused(&mut before), 1);
+    for _ in 0..6 {
+        held.desktop.run(1);
+        assert_eq!(held.boxes_reused(&mut before), 0);
+    }
+    assert_eq!(held.desktop.puffs().len(), 1);
 }
 
 /// Mutations: earn puffs on the way home; keep the sheet once he is let go and they are gone.

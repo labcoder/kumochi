@@ -608,6 +608,24 @@ fn the_talk_keys_pause_a_video_until_the_person_plays_it() {
     assert_eq!(paused(&m), [false]);
 }
 
+/// Mutations: pause only a file that is open; pause only what the message shows.
+#[test]
+fn the_talk_keys_pause_a_video_still_opening_and_one_over_the_chat() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    m.press("Play video");
+    let (_, answer) = asked.try_recv().expect("a file is asked for");
+    m.tell(|conversation, _| conversation.hush());
+    answer.try_send(Ok(mp4())).expect("the card waits");
+    m.settle();
+    assert_eq!(paused(&m), [true], "it opens paused");
+
+    let (mut m, _asked) = between();
+    m.press("Expand");
+    m.tell(|conversation, _| conversation.hush());
+    assert_eq!(paused(&m), [true]);
+    assert!(covered(&mut m), "it stays over the chat");
+}
+
 #[test]
 fn a_time_reads_as_a_player_shows_it() {
     let shown = [0.0, 7.9, 65.0, 750.0, 3723.0].map(clock);

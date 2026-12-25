@@ -2017,12 +2017,22 @@ fn offered_with_sources(
     tools: Option<crate::context::ToolSchema>,
     sources: &[ThreadId],
 ) -> Coordinator {
+    offered_from(super::super::fresh(), kind, model, tools, sources)
+}
+
+/// [`offered_with_sources`], its turn the first of `core`.
+fn offered_from(
+    mut core: Coordinator,
+    kind: kumochi_protocol::message::ConnectionKind,
+    model: &str,
+    tools: Option<crate::context::ToolSchema>,
+    sources: &[ThreadId],
+) -> Coordinator {
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
     };
 
-    let mut core = super::super::fresh();
     let model = ModelSlug::new(model).expect("slug");
     core.handle(Input::Engines(
         kind,
@@ -6661,6 +6671,64 @@ fn a_spare_cloud_redraw_stop_beats_queued_first_paint() {
     let drained = drain(&mut core, &mut store, lookup);
     assert!(!cleared_ids(&drained).contains(&old));
     assert_eq!(saved_scene_ids(&store), [old]);
+}
+
+/// The user's Stop of a fully written answer that is still being read out cancels a replacement
+/// saved but not yet painted, as it does while the answer is written: a shell that left before it
+/// got the replacement recovers only the original. Mutation: revoke only the speech.
+#[test]
+fn a_stop_while_a_written_answer_is_read_cancels_its_unpainted_redraw() {
+    use crate::engines::{Finish, TurnEvent};
+    use crate::store::{Interruption, RunEnd};
+    use kumochi_protocol::message::{
+        ConnectionKind::AnthropicKey, OutputGeneration, SpokenLanguage,
+    };
+
+    let scratch = Scratch::new("cloud-redraw-stop-while-read");
+    let mut store = store(&scratch);
+    let mut core = super::super::fresh();
+    core.handle(Input::AudioOutput {
+        rate: 24_000,
+        generation: OutputGeneration(1),
+    })
+    .expect("a speaker");
+    core.handle(Input::SpokenReplies {
+        language: Some(SpokenLanguage::English),
+    })
+    .expect("spoken replies");
+    let mut core = offered_from(core, AnthropicKey, "claude-sonnet-5-5", None, &[T]);
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+    for event in [
+        TurnEvent::TextDelta("Hello there. ".to_owned()),
+        TurnEvent::Finished(Finish::Completed),
+    ] {
+        let key = super::super::engine_key(&core, R);
+        core.handle(Input::Engine { key, event }).expect("current");
+    }
+    let current = core.current(R).expect("the answer is still read out");
+    assert!(
+        current
+            .reply
+            .as_ref()
+            .is_some_and(crate::voice::reply::Reply::is_closed)
+    );
+    let stop = Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    };
+    let stopped = core.handle(stop).expect("the box's Stop");
+    assert_eq!(cleared_ids(&stopped), [new]);
+    let end = stopped.iter().find_map(|effect| match effect {
+        Effect::Store(StoreOp::EndRun { end, .. }) => Some(*end),
+        _ => None,
+    });
+    assert_eq!(end, Some(RunEnd::Interrupted(Interruption::Stop)));
+    super::settle(&mut core, &mut store, stopped);
+    assert_eq!(
+        saved_scene_ids(&store),
+        [old],
+        "a new shell recovers only the original"
+    );
 }
 
 #[test]

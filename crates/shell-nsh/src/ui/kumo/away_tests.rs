@@ -31,6 +31,8 @@ thread_local! {
     static POSED: Cell<Option<(Body, Option<u64>, bool)>> = const { Cell::new(None) };
     /// The watches whose label was told as shown.
     pub(super) static LABELLED: RefCell<Vec<WatchGen>> = const { RefCell::new(Vec::new()) };
+    /// Where the next move of a slow carry goes.
+    static TO: Cell<[i32; 2]> = const { Cell::new([0; 2]) };
     /// Whether the system refuses to move it.
     static REFUSED: Cell<bool> = const { Cell::new(false) };
 }
@@ -481,6 +483,72 @@ fn the_peek_s_empty_picture_is_left_alone_while_he_is_away() {
     desktop.run(120);
     assert_eq!(desktop.draws_him(), [true], "home");
     assert_eq!(stands(&desktop), home);
+}
+
+/// A picture is taken to be on screen two frames after its words, in the box as that is by then.
+/// Mutations: send the box home with the words that empty it, or a frame later; leave it where it was;
+/// empty the picture as it was last lifted and again as it is at home; empty it in the pose he has.
+#[test]
+fn the_peek_s_box_goes_home_only_once_its_last_trail_is_off_the_screen() {
+    FACTS.set(Facts::READY);
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a place on the peek"
+    )]
+    let [x, y] = pull_body(g)
+        .expect("open")
+        .floor
+        .map(|side| side as i32 - 4);
+    assert!(pulls.grab(7, Origin::Dock, [x, y], clock.now()));
+    let (tell, inputs) = async_channel::unbounded::<fn(&KumoPull, Instant)>();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted(clock);
+    desktop.run(5);
+    let peeks = desktop.layers[0].0;
+    let stands = |desktop: &Desktop| {
+        let at = desktop.core.measure(peeks).expect("laid out").page;
+        [at.x.0, at.y.0]
+    };
+    desktop.shown(400.0);
+    desktop.draws = true;
+    desktop.run(1);
+    assert_eq!(desktop.draws_him(), [false, true]);
+    // Long enough that he blinks as the box goes home.
+    desktop.run(192);
+    let mut before = [(stands(&desktop), desktop.trail); 2];
+    let mut last = before[0].0;
+    for down in 0..60 {
+        if desktop.trail > 0.0 {
+            desktop.sent.clear();
+        }
+        TO.set([x, y + 2 * down]);
+        tell.try_send(|pulls, at| pulls.step(PullInput::Move(TO.get()), at))
+            .expect("pumped");
+        desktop.run(1);
+        let now = stands(&desktop);
+        let (was, trail) = before[0];
+        let moved = (now[0] - was[0]).hypot(now[1] - was[1]);
+        if trail > 0.0 {
+            assert!(moved < 16.0, "{trail} of the trail moved {moved}");
+            last = now;
+        }
+        before = [before[1], (now, desktop.trail)];
+    }
+    assert_eq!(desktop.trail.to_bits(), 0);
+    let home = stands(&desktop);
+    let went = (last[0] - home[0]).hypot(last[1] - home[1]);
+    assert!(went > 16.0, "{went} from its last trail");
+    let empty = desktop.sent.iter().filter(|(id, _)| *id == peeks).count();
+    assert_eq!(
+        empty, 1,
+        "one empty picture, however far its box still goes"
+    );
 }
 
 /// He swings past his place on the way home. Mutations: show the trail by how near he is; hide it

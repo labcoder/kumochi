@@ -10,8 +10,9 @@ use kumochi_protocol::message::{
     AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
     DataToShell, DeliveryProof, DockEdge, DockPosition, Effort, ErrorKey, EventId, GitHubView,
     HelpInstructions, HistoryFailure, HistoryFailureCause, KeyView, LocalModelId, LocalServer,
-    LoopbackAddress, MicrophoneId, ModelName, ModelSlug, PageEvent, PageEventKind, PageOf,
-    Permille, RepeatHow, ScreenRecipient, SettingsView, SttUnload, ThreadId, UserError, UserName,
+    LoopbackAddress, MaxFrameRate, MicrophoneId, ModelName, ModelSlug, PageEvent, PageEventKind,
+    PageOf, Permille, RepeatHow, ScreenRecipient, SettingsView, SttUnload, ThreadId, UserError,
+    UserName,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
@@ -30,6 +31,7 @@ use kumochi_shell_core::settings::{
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{Group, List, Pending};
 use nsh_core::element::AnyElement;
+use nsh_core::keymap::Keystroke;
 
 use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowKind, WindowOptions};
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
@@ -37,18 +39,19 @@ use nsh_core::tailwind::state;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     Accessibility, AccessibilityRole, Bounds, Checked, Command, Core, EdgeInsets, EventKind,
-    EventPayload, MountItem, NodeId, Points, Size, ViewKind,
+    EventPayload, MountItem, NodeId, PayloadValue, Points, ROOT_ID, Size, ViewKind,
 };
 
-use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
+use super::tests::{activate_tab, choose_bar_position, path_from_root, ring_fault, tab_node};
 use super::*;
 use crate::platform::chat_view::Conversation;
 use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::quit_question::QuitQuestion;
 use crate::platform::settings_view::{
-    AboutDisplay, Document, GeneralDisplay, LoginBusy, LoginDisplay, NameDisplay, Preference,
-    PrivacyDisplay, TaskbarDisplay, TaskbarSaveNotice, VoiceDisplay,
+    AboutDisplay, Document, FrameRateDisplay, GeneralDisplay, GeneralPress, HelpInput, LoginBusy,
+    LoginDisplay, NameDisplay, NameInput, Preference, PrivacyDisplay, TaskbarDisplay,
+    TaskbarSaveNotice, VoiceDisplay,
 };
 use crate::platform::shell::SettingsPress;
 use crate::platform::shell::chat::compose::{Asking, Composer};
@@ -135,6 +138,14 @@ fn opened(state: ViewState, to: impl FnOnce(&mut Navigation) -> Focus) -> impl I
     bodies
 }
 
+/// A frame rate cap as read: Automatic.
+fn rate_read() -> FrameRateDisplay {
+    FrameRateDisplay {
+        choice: Some(0),
+        ..FrameRateDisplay::default()
+    }
+}
+
 fn settings() -> Settings {
     const BYTES: [u64; 2] = [670_478_772, 65_051_089];
     let (_, other) = SHOWN.get();
@@ -181,6 +192,7 @@ fn settings() -> Settings {
             user: name("Sam"),
             assistant_saved: "Kumo".to_owned(),
             position: Some(0),
+            frame_rate: rate_read(),
             quit_warning: on(),
             login: LoginDisplay {
                 offered: true,
@@ -964,6 +976,79 @@ fn a_button_holds_its_words_at_every_text_size() {
         assert_eq!(icon.count(), 1, "the icon keeps its size at {scale}×");
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// In a window with the height for it, a compact button has room above and below its words from 150%
+/// text; a shorter window gives that room to the words between its buttons. Mutations: no room; the
+/// same room in every window.
+#[test]
+fn a_compact_button_has_room_around_its_words_where_the_window_does() {
+    use crate::ui::button::{Kind, compact};
+    let tall = |height: f32, scale: f32| {
+        let page = scene(size(px(520.0), px(height)), scale, false, || {
+            view()
+                .items_start()
+                .child(compact("Expand", Kind::Secondary, || false))
+                .into_element()
+        });
+        page.controls()[0].1.size.height.0
+    };
+    for (scale, short, roomy, from) in [
+        (1.0, 28.0, 28.0, 280.0),
+        (1.25, 28.0, 28.0, 350.0),
+        (1.5, 28.0, 32.0, 420.0),
+        (1.75, 33.0, 37.0, 490.0),
+        (2.0, 38.0, 42.0, 560.0),
+        (2.25, 42.0, 46.0, 630.0),
+    ] {
+        assert_eq!(
+            [tall(from - 1.0, scale), tall(from, scale)],
+            [short, roomy],
+            "{scale}×"
+        );
+    }
+}
+
+/// Every number of a list is whole on its one line inside the panel, up to three digits. Mutations:
+/// leave the number's place at its usual width; leave the list's indent.
+#[test]
+fn a_list_s_numbers_are_whole_at_every_text_size() {
+    let mut cut = Vec::new();
+    for scale in [1.0, 1.5, 2.25] {
+        for first in [1, 9, 99] {
+            let words = format!("{first}. Rain lands\n{}. Rivers gather it", first + 1);
+            let page = scene(size(px(520.0), px(600.0)), scale, false, move || {
+                let chat = history(&[(PageEventKind::AssistantText, &words)]);
+                on(
+                    Tab::Chat,
+                    ViewState::with_chat(Conversation::new(chat), None),
+                )
+            });
+            for number in [first, first + 1].map(|number| format!("{number}.")) {
+                let (id, at, _) = (page.texts().into_iter())
+                    .find(|(.., text)| *text == number)
+                    .expect("its number");
+                let font = page.items.iter().rev().find_map(|item| match item {
+                    MountItem::Text { id: of, text, .. } if *of == id => {
+                        Some(text.spans[0].style.font_size.0 / scale)
+                    }
+                    _ => None,
+                });
+                let (font, said) = (font.expect("its size"), number.clone());
+                let alone = scene(size(px(520.0), px(600.0)), scale, false, move || {
+                    let line = nsh_core::element::text(said).text_size(px(font));
+                    view().items_start().child(line).into_element()
+                });
+                let natural = alone.texts()[0].1.size;
+                // Six points of padding stand between the number and the words.
+                let left = at.right() - px(6.0) - natural.width;
+                if at.size.width < natural.width + px(6.0) || left < px(0.0) {
+                    cut.push(format!("{number} at {scale}×: {natural:?} in {at:?}"));
+                }
+            }
+        }
+    }
+    assert!(cut.is_empty(), "{}", cut.join("\n"));
 }
 
 /// Mutations: leave the host's own controls to Tab; leave them to a screen reader.
@@ -2044,6 +2129,229 @@ fn a_control_is_described_by_its_status_alone() {
     assert_eq!(page.description(&microphone), Some(whole));
 }
 
+/// Max frame rate says what it limits and what that comes to, apart from Kumo's own rate, and a
+/// pick by keyboard asks for that cap.
+#[test]
+fn max_frame_rate_says_it_limits_drawings_and_takes_a_pick_by_keyboard() {
+    const HELP: &str = "Limits how fast drawings on your screen animate. Kumo has his own setting.";
+    let mut page = Saving::open(Section::General, 920.0, 1.0);
+    let label = catalog().get(Text::MaxFrameRate);
+    for words in [
+        label.as_str(),
+        HELP,
+        "Drawing at 60 frames a second on this display.",
+        &catalog().get(Text::AppearanceKumoRate),
+    ] {
+        page.says(words);
+    }
+    assert_eq!(page.faults, [""; 0]);
+    let said = page.description(&label).expect("described");
+    assert!(said.contains(HELP), "{said}");
+
+    let sent = SENT.take().expect("a mounted panel");
+    while sent.try_recv().is_ok() {}
+    let (trigger, _) = page.named(AccessibilityRole::Combobox, &label);
+    assert!(page.page.takes_focus(trigger));
+    let mut items = std::mem::take(&mut page.page.items);
+    choose_bar_position(
+        &mut page.page.core,
+        &mut items,
+        trigger,
+        nsh_core::platform::Os::Windows,
+        &["down", "down", "enter"],
+    );
+    page.page.items = items;
+    page.page.settle();
+    let presses: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+        .filter_map(|event| match event {
+            NativeEvent::Typing(TypingEvent::Settings(_, SettingsPress::General { press, .. })) => {
+                Some(press)
+            }
+            _ => None,
+        })
+        .collect();
+    let thirty = MaxFrameRate::cap(30).expect("a cap");
+    assert_eq!(presses, [GeneralPress::FrameRate(thirty)]);
+}
+
+/// A dock that didn't move is said under Bar position, whole at any size.
+#[test]
+fn bar_position_says_the_dock_didn_t_move() {
+    let words = catalog().get(Text::SettingsPositionUnavailable);
+    for (width, scale) in [(426.0, 2.25), (520.0, 2.25), (520.0, 1.0)] {
+        let mut page = Saving::open(Section::General, width, scale);
+        page.show(|s| Arc::make_mut(&mut s.general).position_failed = true);
+        page.says(&words);
+        let bar = catalog().get(Text::SettingsBarPosition);
+        assert_eq!(page.description(&bar).as_deref(), Some(words.as_str()));
+        assert_eq!(page.faults, [""; 0]);
+    }
+}
+
+/// Presses `keys` as the window's keymap takes them, `editing` a text field or not, and says whether
+/// a section took the focus.
+#[expect(clippy::fn_params_excessive_bools, reason = "as the keymap asks")]
+fn chord(page: &mut Page, keys: &str, editing: bool) -> bool {
+    let map = page.items.iter().rev().find_map(|item| match item {
+        MountItem::Keymap(map) => Some(Arc::clone(map)),
+        _ => None,
+    });
+    let stroke = Keystroke::parse(keys, nsh_core::platform::Os::Windows).expect("a key");
+    let binding = map
+        .and_then(|map| {
+            map.find_at(ROOT_ID, stroke, editing, !editing, false)
+                .fired()
+        })
+        .unwrap_or_else(|| panic!("{keys} is bound"));
+    let before = page.items.len();
+    assert!(page.core.component_event(
+        ROOT_ID,
+        EventKind::KeyCommand,
+        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+    ));
+    page.settle();
+    page.items[before..].iter().any(|item| {
+        matches!(
+            item,
+            MountItem::Command {
+                command: Command::Focus,
+                ..
+            }
+        )
+    })
+}
+
+/// Behind a question, Settings' own or the working task's in its own window, Ctrl+Tab leaves
+/// Settings where it is.
+#[test]
+fn ctrl_tab_changes_nothing_behind_a_question() {
+    let mut page = Page::mount((Section::Privacy, false), 520.0, 1.0, false);
+    page.press("Clear…");
+    page.question("Clear Kumo’s chat?");
+    let privacy = tab_node(&page.items, "Privacy");
+    for editing in [false, true] {
+        assert!(!chord(&mut page, "ctrl+tab", editing), "{editing}");
+    }
+    assert_eq!(tab_node(&page.items, "Privacy"), privacy);
+    page.question("Clear Kumo’s chat?");
+
+    let mut page = Saving::open(Section::General, 920.0, 1.0);
+    page.show(|s| Arc::make_mut(&mut s.general).quit_action = QuitAction::Pending);
+    assert!(!chord(&mut page.page, "ctrl+tab", false));
+    page.show(|s| Arc::make_mut(&mut s.general).quit_action = QuitAction::Quit);
+    assert!(chord(&mut page.page, "ctrl+tab", false), "answered");
+}
+
+/// General's text box named `label`.
+fn draft_box(page: &Saving, label: Text) -> NodeId {
+    let label = catalog().with_names(label, "Kumo");
+    let items = &page.page.items;
+    let named = |of: NodeId| {
+        items.iter().any(|item| {
+            matches!(item, MountItem::ViewProps { id, props }
+                if *id == of && props.accessibility.label.as_deref() == Some(label.as_str()))
+        })
+    };
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, .. } if named(*id) => Some(*id),
+            _ => None,
+        })
+        .expect("the box")
+}
+
+/// Takes the focus to `field` and types `text` there.
+fn type_in(page: &mut Page, field: NodeId, text: &str) {
+    let core = &mut page.core;
+    core.set_states(field, state::FOCUSED);
+    assert!(core.component_event(field, EventKind::Focus, &EventPayload::None));
+    core.input_changed(field, text, 1);
+    let stamp = core.input_stamp(field);
+    assert!(core.component_event(
+        field,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text: text.into(),
+            count: 1,
+            stamp,
+            splice: None,
+        }
+    ));
+    page.settle();
+}
+
+/// The drafts the shell was asked to save, of what it was asked.
+fn saves(asked: impl Iterator<Item = NativeEvent>) -> Vec<GeneralPress> {
+    asked
+        .filter_map(|event| match event {
+            NativeEvent::Typing(TypingEvent::Settings(
+                _,
+                SettingsPress::General {
+                    press:
+                        press @ (GeneralPress::Name(_, NameInput::Save)
+                        | GeneralPress::Help(HelpInput::Save)),
+                    ..
+                },
+            )) => Some(press),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Ctrl+Tab from a text field leaves General and saves that field's draft, as a click away does.
+#[test]
+fn ctrl_tab_leaves_a_text_field_and_saves_its_draft() {
+    for (keys, label, save) in [
+        (
+            "ctrl+tab",
+            Text::UserName,
+            GeneralPress::Name(Field::User, NameInput::Save),
+        ),
+        (
+            "ctrl+shift+tab",
+            Text::SettingsHelpInstructions,
+            GeneralPress::Help(HelpInput::Save),
+        ),
+    ] {
+        let mut page = Saving::open(Section::General, 920.0, 1.0);
+        let field = draft_box(&page, label);
+        type_in(&mut page.page, field, "Sam");
+        let sent = SENT.take().expect("a mounted panel");
+        while sent.try_recv().is_ok() {}
+        assert!(chord(&mut page.page, keys, true), "{keys}");
+        let asked = std::iter::from_fn(|| sent.try_recv().ok());
+        assert_eq!(saves(asked), [save], "{keys}");
+    }
+}
+
+/// A draft left behind, such as one the save refused, isn't sent again by leaving from elsewhere.
+#[test]
+fn ctrl_tab_from_another_control_saves_no_draft() {
+    let mut page = Saving::open(Section::General, 920.0, 1.0);
+    let field = draft_box(&page, Text::SettingsHelpInstructions);
+    type_in(&mut page.page, field, "Be brief.");
+    let none = EventPayload::None;
+    page.page.core.set_states(field, 0);
+    assert!(
+        page.page
+            .core
+            .component_event(field, EventKind::Blur, &none)
+    );
+    let bar = catalog().get(Text::SettingsBarPosition);
+    let (dropdown, _) = page.named(AccessibilityRole::Combobox, &bar);
+    assert!(
+        page.page
+            .core
+            .component_event(dropdown, EventKind::Focus, &none)
+    );
+    page.page.settle();
+    let sent = SENT.take().expect("a mounted panel");
+    while sent.try_recv().is_ok() {}
+    assert!(chord(&mut page.page, "ctrl+tab", false));
+    assert_eq!(saves(std::iter::from_fn(|| sent.try_recv().ok())), []);
+}
+
 /// What the taskbar last did stays said until the next save shows, so its row doesn't change
 /// height for a save's first moments.
 #[test]
@@ -2121,7 +2429,7 @@ fn no_row_keeps_an_empty_line_at_rest() {
                 }
             }
             let expected = match section {
-                Section::General => 8,
+                Section::General => 9,
                 Section::Voice => 4,
                 _ => 1,
             };

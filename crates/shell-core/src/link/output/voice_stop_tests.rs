@@ -1,14 +1,19 @@
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
+use kumochi_brain::coordinator::NarratedRun;
+use kumochi_brain::store::{Interruption, RunEnd};
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, Incarnation, RunId, SceneId, SegmentId, SegmentStart,
-    SpeechDecision, SpeechDispatch, SpeechPromise, StepRef,
+    ControlToBrain, Cursor, DataToShell, Incarnation, Phase, RunId, SceneId, SegmentId,
+    SegmentStart, SpeechDecision, SpeechDispatch, SpeechPromise, SpeechRetirement, StepRef,
+    ThreadId,
 };
 
 use super::{LOCAL_QUIET, Narrated, Output, RECEIPT_QUEUED, bound, narrated_shared};
+use crate::escape::{MovingStop, RunStop, run_stop, stop_moving};
 use crate::link::{LinkEvent, LinkHandle, Session, queued::Reader};
-use crate::presenter::{Presenter, fixture};
+use crate::presenter::{Effect, Presenter, fixture};
+use crate::runs::Runs;
 use crate::speaker::conductor::{
     Assignment, Binding, Picture, PictureLevel, PictureState, RouteStamp, View,
 };
@@ -398,4 +403,224 @@ fn a_busy_bridge_delays_a_released_step_until_its_retry() {
     assert!(pair.session.resumes_narration(&pair.session));
     pair.advance();
     pair.paint(a);
+}
+
+/// A real answer of three narrated boxes read by the shell, `a` first.
+struct Answer {
+    pair: Pair,
+    brain: NarratedRun,
+    runs: Runs,
+    steps: [Assignment; 3],
+    commands: mpsc::Receiver<Command>,
+}
+
+impl Answer {
+    fn new() -> Self {
+        let pair = Pair::new();
+        let (bound, commands) = pair.bind(NarratedRun::RUN.0, 0, 0);
+        let (brain, frames) = NarratedRun::new(bound.output, 3);
+        let scene = frames
+            .iter()
+            .find_map(|frame| match frame {
+                DataToShell::SceneBegin { scene, .. } => Some(*scene),
+                _ => None,
+            })
+            .expect("a drawing");
+        let steps = [0, 1, 2].map(|index| Assignment {
+            segment: SegmentId(index),
+            step: StepRef { scene, index },
+            ..bound
+        });
+        let mut runs = Runs::default();
+        runs.connected(1);
+        runs.settings(ThreadId(1));
+        runs.apply_scenes(&[]).expect("valid");
+        runs.apply_state(bound.run, ThreadId(4), Phase::Answering, None);
+        let mut answer = Self {
+            pair,
+            brain,
+            runs,
+            steps,
+            commands,
+        };
+        answer.read(frames);
+        answer
+    }
+
+    /// Reads frames off the pipe, each to the drawing or the runs as a shell routes it. The sound
+    /// itself has no speaker here.
+    fn read(&mut self, frames: Vec<DataToShell>) {
+        for frame in frames {
+            if matches!(frame, DataToShell::SpeechPcm(_)) {
+                continue;
+            }
+            let Some(frame) = self.pair.read(frame) else {
+                continue;
+            };
+            match frame {
+                DataToShell::SceneStepCommit { .. } => self.pair.prepare(frame),
+                DataToShell::SceneBegin { .. } | DataToShell::SceneEnd { .. } => {
+                    fixture::data(&mut self.pair.presenter, frame, self.pair.now).unwrap();
+                }
+                frame => {
+                    self.runs.apply_data(frame, 1);
+                }
+            }
+        }
+        while !self.pair.wakes.is_empty() {
+            self.pair.reconcile_wake();
+        }
+    }
+
+    fn tell(&mut self, message: ControlToBrain) {
+        let frames = self.brain.hear(message);
+        self.read(frames);
+    }
+
+    /// The first sentence plays with its box shown.
+    fn speak_first(&mut self) {
+        let [a, ..] = self.steps;
+        self.pair.advance();
+        let _binding = self.pair.allow(a, &self.commands);
+        self.pair.advance();
+        self.pair.paint(a);
+        self.tell(ControlToBrain::SpeechDecision(
+            SpeechDispatch {
+                run: a.run,
+                output: a.output,
+                segment: a.segment,
+            },
+            SpeechDecision::Allow,
+        ));
+    }
+
+    /// The first sentence played to its end, and the second hasn't started.
+    fn end_first(&mut self) {
+        let [a, ..] = self.steps;
+        let mut worker = self.pair.bridge.worker(a.run, || {}, |_| {});
+        let view = worker.view().unwrap().expect("the first sentence");
+        assert_eq!(view.binding.assignment, a);
+        assert!(worker.ordered(Ordered::Ended {
+            binding: view.binding,
+            played: true,
+        }));
+        self.pair.reconcile_wake();
+        self.tell(ControlToBrain::SpeechRetired(SpeechRetirement {
+            run: a.run,
+            output: a.output,
+            segment: a.segment,
+            retired: NarratedRun::SAMPLES,
+            heard: NarratedRun::SAMPLES,
+            final_segment: true,
+        }));
+    }
+
+    /// Esc, as both shells ask what it stops.
+    fn esc(&mut self) {
+        let (stop, _) = stop_moving(&mut self.runs, &self.pair.presenter, self.pair.now);
+        self.stop(stop);
+    }
+
+    /// A hold over the voice, as `NativeShell` asks what it stops.
+    fn hold(&mut self) {
+        let run = NarratedRun::RUN;
+        let stop = match self.runs.quiet_run(run) {
+            Some(message) => MovingStop::Voice(message),
+            None => MovingStop::Run(self.runs.fence_run(run).expect("the live run")),
+        };
+        self.stop(stop);
+    }
+
+    fn stop(&mut self, stop: MovingStop) {
+        let run = NarratedRun::RUN;
+        let (now, presenter) = (self.pair.now, &mut self.pair.presenter);
+        let messages = match stop {
+            MovingStop::Voice(message) => vec![message],
+            MovingStop::Run(message) => match run_stop(presenter, message, now) {
+                RunStop::Tell(message) => vec![message],
+                RunStop::PlaceAndStop(run) => {
+                    let effects = presenter.stop(run, now).unwrap().into_iter();
+                    let told = effects.filter_map(|effect| match effect {
+                        Effect::Control(message) => Some(message),
+                        _ => None,
+                    });
+                    told.collect()
+                }
+            },
+            MovingStop::Drawing | MovingStop::Idle => panic!("the answer moves"),
+        };
+        assert_eq!(self.pair.link.shared.output.stop(1, run), Ok(()));
+        for message in messages {
+            self.tell(message);
+        }
+    }
+}
+
+/// Mutations: the brain never says the answer is written; the shell fences a written run as any
+/// other; a hold or an Esc sends the run's own `Stop`.
+#[test]
+fn a_stop_over_a_written_answer_ends_its_voice_and_leaves_its_drawing() {
+    for (hold, between, written) in [false, true].into_iter().flat_map(|hold| {
+        [(false, true), (true, true), (false, false), (true, false)]
+            .map(|(between, written)| (hold, between, written))
+    }) {
+        let case = format!("hold={hold} between={between} written={written}");
+        let mut answer = Answer::new();
+        let [a, b, c] = answer.steps;
+        if written {
+            let frames = answer.brain.finish_writing();
+            assert!(frames.contains(&DataToShell::ReplyWritten { run: a.run }));
+            answer.read(frames);
+        }
+        answer.speak_first();
+        if between {
+            answer.end_first();
+        }
+        if hold {
+            answer.hold();
+        } else {
+            answer.esc();
+        }
+        for step in [b, c] {
+            answer.pair.advance();
+            if written {
+                answer.pair.paint(step);
+            }
+        }
+        let shown = fixture::activated(&answer.pair.presenter, a.step.scene);
+        assert_eq!(shown, if written { 3 } else { 1 }, "{case}");
+        assert_eq!(answer.runs.output_fenced(a.run), !written, "{case}");
+        let cursor = between.then_some(Cursor {
+            segment: a.segment,
+            sample: NarratedRun::SAMPLES,
+        });
+        answer.tell(ControlToBrain::SpeechStopped { run: a.run, cursor });
+        let end = if written {
+            RunEnd::Done
+        } else {
+            // The answer's words are made up, so nothing was ever sent to a model.
+            RunEnd::Interrupted(Interruption::StoppedUnsent)
+        };
+        assert_eq!(answer.brain.end(), Some(end), "{case}");
+    }
+}
+
+/// Mutation: quiet a written run at every press.
+#[test]
+fn a_second_esc_after_the_voice_stopped_ends_the_drawing() {
+    let mut answer = Answer::new();
+    let [a, ..] = answer.steps;
+    let frames = answer.brain.finish_writing();
+    answer.read(frames);
+    answer.speak_first();
+    answer.esc();
+    answer.esc();
+    answer.pair.advance();
+    assert_eq!(
+        fixture::activated(&answer.pair.presenter, a.step.scene),
+        1,
+        "the waiting steps never show"
+    );
+    let end = RunEnd::Interrupted(Interruption::Stop);
+    assert_eq!(answer.brain.end(), Some(end), "stopped, as before");
 }

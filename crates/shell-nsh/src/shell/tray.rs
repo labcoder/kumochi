@@ -409,7 +409,7 @@ impl Shell {
                 let pair = self.session.as_ref().map(|session| (&self.link, session));
                 self.prefs.apply_save(Save::DockPosition(position), pair);
                 let choice = self.prefs.dock_position_choice()?;
-                self.placing.want(choice.into(), &mut self.dock, now)
+                self.placing.pick(choice.into(), &mut self.dock, now)
             }
             Pick::Retry(id) if self.offer == Offer::Shown(id) => {
                 self.offer = Offer::Retrying;

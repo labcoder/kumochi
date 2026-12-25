@@ -4394,6 +4394,62 @@ fn a_stop_a_wake_decides_goes_out_in_that_turn() {
     assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
 }
 
+/// A question typed while Kumo reads out a fully written answer ends that answer's drawing as well
+/// as its voice: the question goes once the pair is quiet, and neither before nor after its own run
+/// starts does the old answer's waiting step show. Mutation: stop a typed question's speech as a
+/// hold's, by its voice alone.
+#[test]
+fn a_question_over_a_written_answer_ends_its_drawing_too() {
+    use kumochi_shell_core::presenter::fixture::{activated, rect};
+    use kumochi_shell_core::presenter::owner::Port as _;
+
+    const OLD: SceneId = SceneId(10);
+    let t0 = Instant::now();
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (painter, _stage) = stage::painter();
+    let mut chat = chat_open_with(|link| {
+        let queued = crate::drawing::tests::queued(&jobs);
+        Shell::drawing(link, Drawings::new(staged(), painter, queued, system_dark))
+    });
+    chat.shell.apply(LinkEvent::ScenesV1 {
+        generation: 1,
+        scenes: Bounded::default(),
+    });
+    chat.shell.apply(run_state(1, 7, Phase::Answering));
+    chat.shell.apply(begin(1, OLD, 10));
+    let waiting = DataToShell::SceneStepCommit {
+        run: RunId(7),
+        scene: OLD,
+        index: 0,
+        step: rect("a"),
+        speech: None,
+    };
+    chat.shell.apply(scene(1, waiting, 20));
+    chat.shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::ReplyWritten { run: RunId(7) },
+        bytes: 2,
+    });
+    speak(&chat.shell, Some((7, t0 + NEVER)));
+    pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Live(RunId(7))));
+    chat.press("something else");
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), false)]);
+    assert_eq!(
+        written(&chat),
+        Vec::<String>::new(),
+        "it waits for the quiet"
+    );
+    assert_eq!(chat.shell.chat.runs().stoppable(), None, "run 7 is fenced");
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(written(&chat), ["something else"]);
+    chat.shell
+        .apply(accepted_turn(1, 8, RunOrigin::Typed { turn: 1 }));
+    super::super::drawing_tests::prepare(&mut chat.shell, &jobs);
+    let shown = (chat.shell).drive(|driver| activated(driver.presenter(), OLD));
+    assert_eq!(shown, Some(0), "the old answer's waiting step never shows");
+}
+
 /// The task Kumo's note says stopped, and its stopped run.
 const STOPPED: (ThreadId, RunId) = (ThreadId(5), RunId(4));
 
