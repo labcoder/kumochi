@@ -402,6 +402,10 @@ The caller gives each bind its deadline. Once bound, `Binding::ask` mints the bo
   way out stops the placing instead, so a quit asks nothing back.
 - At its deadline a `Place` has failed for good: the dock is `Uncertain`, a `Hide` goes out behind
   it unless something newer is wanted, and a late `Done` is dropped.
+- A person's move is asked with `pick`, the saved place and the recovery of a dropped dock with
+  `want`. `failed` says the newest pick was answered with a failure or went unanswered, until the
+  person picks again or the dock reaches a place; automatic placements never set it, and a stopped
+  dock keeps it. Settings says so under **Bar position**.
 - A `Hide` is an undo, so it has no deadline: it waits for its answer or the surface's end, and a
   newer want waits behind it.
 - A `Refused` or `Gone` answer, the window's destruction and the quit stop it: what is out ends

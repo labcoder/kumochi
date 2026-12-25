@@ -344,6 +344,7 @@ impl Shell {
         crate::words::with_catalog(|words| GeneralDisplay {
             login: self.login,
             taskbar: self.taskbar_display(),
+            position_failed: self.placing.failed(),
             ..GeneralDisplay::new(&self.prefs, words, self.tray.quit_action())
         })
     }

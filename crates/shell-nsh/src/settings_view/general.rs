@@ -1,17 +1,19 @@
-//! Settings → General: names, language, position, taskbar and Quit, as Paper lays them out.
+//! Settings → General: names, language, position, taskbar, frame rates and Quit, as Paper lays
+//! them out.
 
 use std::fmt;
 use std::rc::Rc;
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
-use kumochi_protocol::message::{DockPosition, HelpError, MAX_HELP_CHARS, UserError};
+use kumochi_protocol::message::{DockPosition, HelpError, MAX_HELP_CHARS, MaxFrameRate, UserError};
+use kumochi_shell_core::presence::frame_rate;
 use kumochi_shell_core::settings::{DockPositionPicker, Field, Settings as Prefs, TaskbarChoice};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, Element, ElementTarget, Input, Interactive, IntoElement, Memo, ParentElement,
-    Signal, Styled, computed, dynamic, effect, element_ref, input_modality, px,
+    Signal, Stored, Styled, cleanup, computed, dynamic, effect, element_ref, input_modality, px,
     request_animation_frame, signal, stored, use_context, view, when,
 };
 use nsh_core::platform::InputModality;
@@ -24,6 +26,7 @@ use crate::platform::{Login as _, LoginState, LoginWords, Os};
 use crate::ui::button::{Kind, action, action_with_focus};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
+use crate::ui::kumo::view::refresh;
 use crate::ui::setting::{Placement, field_height, row, row_with_placement, saving_notes, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
@@ -41,12 +44,26 @@ pub(crate) struct GeneralDisplay {
     pub(crate) position: Option<usize>,
     pub(crate) nearest_position: Option<Text>,
     pub(crate) position_save: Preference<()>,
+    /// The dock didn't go where it was asked.
+    pub(crate) position_failed: bool,
+    pub(crate) frame_rate: FrameRateDisplay,
     pub(crate) quit_warning: Preference<bool>,
     pub(crate) quit_action: QuitAction,
     pub(crate) login: LoginDisplay,
     pub(crate) taskbar: Option<TaskbarDisplay>,
     /// Why the brain refused Kumo's frame rate.
     pub(crate) rate_error: Option<UserError>,
+}
+
+/// The Max frame rate row: the drawings' cap, not Kumo's rate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FrameRateDisplay {
+    /// The newest choice, queued or saved, as a place in the list; none until it's read.
+    pub(crate) choice: Option<usize>,
+    /// The saved cap, which drawings keep to now.
+    pub(crate) cap: MaxFrameRate,
+    pub(crate) saving: bool,
+    pub(crate) error: Option<UserError>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -187,6 +204,15 @@ impl GeneralDisplay {
                     .and_then(|_| prefs.notice().cloned()),
                 ..Preference::default()
             },
+            position_failed: false,
+            frame_rate: FrameRateDisplay {
+                choice: prefs
+                    .max_frame_rate_choice()
+                    .map(|_| prefs.frame_rate_index()),
+                cap: prefs.view().map_or_default(|view| view.max_frame_rate),
+                saving: prefs.frame_rate_saving(),
+                error: prefs.frame_rate_error().cloned(),
+            },
             quit_action,
             login: LoginDisplay::default(),
             quit_warning: Preference {
@@ -229,6 +255,23 @@ pub(crate) enum TextField {
     Help,
 }
 
+impl TextField {
+    fn change(self, text: &str) -> GeneralPress {
+        let text = text.to_owned();
+        match self {
+            Self::Name(field) => GeneralPress::Name(field, NameInput::Change(text)),
+            Self::Help => GeneralPress::Help(HelpInput::Change(text)),
+        }
+    }
+
+    pub(super) fn save(self) -> GeneralPress {
+        match self {
+            Self::Name(field) => GeneralPress::Name(field, NameInput::Save),
+            Self::Help => GeneralPress::Help(HelpInput::Save),
+        }
+    }
+}
+
 /// The host's Esc for a focused field of General, provided where the host mounts its bodies.
 #[derive(Clone)]
 pub(crate) struct FieldEscape(pub(crate) Rc<dyn Fn(TextField)>);
@@ -238,6 +281,7 @@ pub(crate) enum GeneralPress {
     Name(Field, NameInput),
     Help(HelpInput),
     Position(DockPosition),
+    FrameRate(MaxFrameRate),
     Taskbar(TaskbarChoice),
     Quit,
     CancelQuit(Ticket),
@@ -283,6 +327,7 @@ impl fmt::Debug for GeneralPress {
             Self::Name(field, NameInput::Save) => write!(f, "Name({field:?}, Save)"),
             Self::Help(input) => write!(f, "Help({input:?})"),
             Self::Position(position) => write!(f, "Position({position:?})"),
+            Self::FrameRate(rate) => write!(f, "FrameRate({rate:?})"),
             Self::Taskbar(choice) => write!(f, "Taskbar({choice:?})"),
             Self::Quit => f.write_str("Quit"),
             Self::CancelQuit(_) => f.write_str("CancelQuit"),
@@ -300,8 +345,12 @@ pub(super) fn content(
     appearance: LiveAppearance,
     generation: Option<u64>,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
-    focus_general: impl Fn() + Clone + 'static,
+    (editing, focus_general): (Stored<Option<TextField>>, impl Fn() + Clone + 'static),
 ) -> impl IntoElement {
+    // A field that goes with this page may not be heard to blur.
+    cleanup(move || {
+        editing.replace(None);
+    });
     let strings = catalog();
     let save = {
         let preference = preference.clone();
@@ -320,12 +369,19 @@ pub(super) fn content(
     let cancel = strings.get(Text::SettingsCancelQuit);
     let offered = computed(move || screen.with(|s| s.general.quit_action));
     let taskbar_press = press.clone();
+    let rate_press = press.clone();
     view()
         .child(title(strings.get(Text::General)))
         .child(caption(strings.get(Text::SettingsSaveHelp)))
-        .child(name(screen, visible, Field::Assistant, press.clone()))
-        .child(name(screen, visible, Field::User, press.clone()))
-        .child(help(screen, visible, press.clone()))
+        .child(name(
+            screen,
+            visible,
+            Field::Assistant,
+            editing,
+            press.clone(),
+        ))
+        .child(name(screen, visible, Field::User, editing, press.clone()))
+        .child(help(screen, visible, editing, press.clone()))
         .child(language())
         .child(position(screen, press.clone()))
         .child(when(
@@ -333,6 +389,7 @@ pub(super) fn content(
             move || taskbar(screen, taskbar_press.clone()),
         ))
         .child(super::frame_rate(screen, appearance, save))
+        .child(max_frame_rate(screen, rate_press))
         .child(when(move || screen.with(|s| s.general.login.offered), {
             let press = press.clone();
             move || open_at_login(screen, press.clone())
@@ -371,6 +428,7 @@ fn name(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + 'static,
     field: Field,
+    editing: Stored<Option<TextField>>,
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
@@ -385,20 +443,13 @@ fn name(
         .child(saved_line(shown, visible));
     let kept = [strings.get(Text::RenameNameTooLong)];
     let notes = saving_notes(notes, move || shown.get().status, kept);
-    let (change, submit) = (press.clone(), press.clone());
     row(label.clone(), notes, move |notes| {
-        let save = move || press(GeneralPress::Name(field, NameInput::Save));
-        drafted(TextField::Name(field), shown, save)
+        let submit = press.clone();
+        drafted(TextField::Name(field), shown, editing, press)
             .label(label)
             .readonly(move || offline() || shown.get().saving)
             .value(move || shown.get().value)
-            .on_change(move |value: &str| {
-                change(GeneralPress::Name(
-                    field,
-                    NameInput::Change(value.to_owned()),
-                ));
-            })
-            .on_submit(move |_: &str| submit(GeneralPress::Name(field, NameInput::Save)))
+            .on_submit(move |_: &str| submit(TextField::Name(field).save()))
             .accessibility_described_by(move || Some(notes))
             .w(px(150.0))
             .h(field_height)
@@ -410,23 +461,35 @@ fn name(
     })
 }
 
-/// The input of `field`, whose draft saves as the person leaves it. The engine gives a focused
-/// field's keys to that field alone, so it reports its Esc to the host itself; the system then takes
-/// the focus from it. That isn't leaving: the draft doesn't save, and one that Esc's order left
-/// unsaved, as when the press stopped Kumo, takes the focus back.
-fn drafted(field: TextField, shown: Memo<NameDisplay>, save: impl Fn() + 'static) -> Input {
-    let (input, escaped) = (element_ref(), stored(false));
+/// The input of `field`, which is the one in use (`editing`) while the person is in it, and whose
+/// draft saves as they leave. The engine gives a focused field's keys to that field alone, so it
+/// reports its Esc to the host itself; the engine then takes the focus from it. That isn't leaving:
+/// the draft doesn't save, and one that Esc's order left unsaved, as when the press stopped Kumo,
+/// takes the focus back.
+fn drafted(
+    field: TextField,
+    shown: Memo<NameDisplay>,
+    editing: Stored<Option<TextField>>,
+    press: impl Fn(GeneralPress) + Clone + 'static,
+) -> Input {
+    let (input, change) = (element_ref(), press.clone());
     let escape = use_context::<FieldEscape>();
     text_input()
         .element_ref(&input)
+        .on_focus(move || {
+            editing.replace(Some(field));
+        })
+        .on_change(move |text: &str| {
+            editing.replace(Some(field));
+            change(field.change(text));
+        })
         .on_key_press(move |key: &str| {
             let Some(FieldEscape(escape)) = escape.as_ref().filter(|_| key == "Escape") else {
                 return;
             };
-            escaped.replace(true);
+            editing.replace(None);
             escape(field);
             drop(request_animation_frame(move |_| {
-                escaped.replace(false);
                 let unsaved = Some(Text::SettingsFieldUnsaved);
                 if shown.with_untracked(|shown| shown.state == unsaved && !shown.saving) {
                     input.focus();
@@ -434,8 +497,8 @@ fn drafted(field: TextField, shown: Memo<NameDisplay>, save: impl Fn() + 'static
             }));
         })
         .on_blur(move || {
-            if !escaped.get() {
-                save();
+            if editing.replace(None) == Some(field) {
+                press(field.save());
             }
         })
 }
@@ -482,6 +545,7 @@ fn saved_line(field: Memo<NameDisplay>, visible: impl Fn() -> bool + 'static) ->
 fn help(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + 'static,
+    editing: Stored<Option<TextField>>,
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
     let label = move || {
@@ -504,18 +568,13 @@ fn help(
     let kept = [HelpError::Empty, HelpError::TooLong, HelpError::Control];
     let kept = kept.map(|error| catalog().help_error(error));
     let notes = saving_notes(notes, move || shown.get().status, kept);
-    let change = press.clone();
     row_with_placement(label, notes, Placement::Filling, move |notes| {
-        let save = move || press(GeneralPress::Help(HelpInput::Save));
-        drafted(TextField::Help, shown, save)
+        drafted(TextField::Help, shown, editing, press)
             .label(label)
             .multiline(true)
             .max_length(u32::try_from(MAX_HELP_CHARS).expect("the bound fits u32"))
             .readonly(move || offline() || shown.get().saving)
             .value(move || shown.get().value)
-            .on_change(move |text: &str| {
-                change(GeneralPress::Help(HelpInput::Change(text.to_owned())));
-            })
             .accessibility_described_by(move || Some(notes))
             .flex_1()
             .h(px(88.0))
@@ -554,13 +613,20 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
         .iter()
         .map(|(_, text)| strings.nearest_dock_preset(*text));
     let longest = hints.max_by_key(String::len).unwrap_or_default();
-    let kept = [help.clone(), longest];
+    let unmoved = strings.get(Text::SettingsPositionUnavailable);
+    let kept = [help.clone(), longest, unmoved.clone()];
     let nearest = computed(move || screen.with(|s| s.general.nearest_position));
     let notes = caption(move || {
         let hint = nearest.get().map(|near| strings.nearest_dock_preset(near));
         hint.unwrap_or_else(|| help.clone())
     });
-    let status = move || screen.with(|s| feedback(&s.general.position_save));
+    let status = move || {
+        screen.with(|s| {
+            let general = &s.general;
+            feedback(&general.position_save)
+                .or_else(|| general.position_failed.then(|| unmoved.clone()))
+        })
+    };
     let notes = saving_notes(notes, status, kept);
     row(label.clone(), notes, move |notes| {
         dropdown(
@@ -576,6 +642,57 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
             move |place| {
                 if let Some((position, _)) = options.get(place) {
                     press(GeneralPress::Position(*position));
+                }
+            },
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
+}
+
+/// The cap on how fast drawings animate, and the rate it comes to on this window's display.
+fn max_frame_rate(
+    screen: Signal<Screen>,
+    press: impl Fn(GeneralPress) + 'static,
+) -> impl IntoElement {
+    let strings = catalog();
+    let label = strings.get(Text::MaxFrameRate);
+    let titles = Prefs::frame_rate_options()
+        .map(|rate| match rate.fps() {
+            Some(fps) => fps.to_string(),
+            None => strings.get(Text::FrameRateAutomatic),
+        })
+        .collect();
+    let help = move || {
+        let assistant = screen.with(|s| s.general.assistant_saved.clone());
+        catalog().with_names(Text::MaxFrameRateHelp, &assistant)
+    };
+    let drawn = computed(move || {
+        let cap = screen.with(|s| s.general.frame_rate.cap);
+        catalog().frame_rate(frame_rate::effective(cap, refresh()))
+    });
+    let notes = view()
+        .child(caption(help))
+        .child(caption(move || drawn.get()));
+    let status = move || {
+        screen.with(|s| {
+            let rate = &s.general.frame_rate;
+            if rate.saving {
+                return Some(catalog().get(Text::SettingsSaving));
+            }
+            rate.error.as_ref().map(|error| catalog().error(error))
+        })
+    };
+    let notes = saving_notes(notes, status, []);
+    row(label.clone(), notes, move |notes| {
+        dropdown(
+            label,
+            titles,
+            None,
+            move || screen.with(|s| s.general.frame_rate.choice),
+            move || screen.with(|s| s.appearance_generation.is_none()),
+            move |place| {
+                if let Some(rate) = Prefs::frame_rate_at(place) {
+                    press(GeneralPress::FrameRate(rate));
                 }
             },
         )
