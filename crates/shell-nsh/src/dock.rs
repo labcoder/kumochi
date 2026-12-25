@@ -8,10 +8,11 @@ use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::element::{
     AdaptiveColor, BoxShadow, Memo, NativeView, ParentElement, Signal, Styled, View, color, effect,
-    px, signal, spawn, timer_until, untracked, view,
+    font_scale, px, run_on_main_thread, signal, spawn, timer_until, untracked, view,
 };
 use nsh_core::time::now;
 
+use crate::platform::shell::peek::text_changed;
 use crate::platform::shell::pull::KumoPull;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Dock, Os};
@@ -85,6 +86,11 @@ pub(super) fn content(
     chords: Signal<u64>,
     pulls: KumoPull,
 ) -> View {
+    effect(move || {
+        if text_changed(font_scale()) {
+            drop(run_on_main_thread(Os::place_again));
+        }
+    });
     let pill = view()
         .size_full()
         .style_with(move |s| {

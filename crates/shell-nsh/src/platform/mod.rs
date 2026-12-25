@@ -352,6 +352,10 @@ pub(crate) trait Dock {
     /// Shows the dock as the pump wants it.
     fn present(want: Presentation);
 
+    /// Places the dock again where it was last asked for, as a display change does, once the text
+    /// size it grows with changed. On the UI thread.
+    fn place_again() {}
+
     /// Settles the bar's preview `id`.
     fn settle(id: u64);
 

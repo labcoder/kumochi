@@ -11,6 +11,53 @@ use crate::presence::line::machine::RowSpans;
 pub const ACTION_WIDTH: f32 = 80.0;
 pub const ACTION_HEIGHT: f32 = 24.0;
 pub const ACTION_TOP: f32 = 50.0;
+/// The top of the card's first line, in logical pixels on the card.
+pub const CARD_TOP: f32 = 27.0;
+/// The card's height under that top at 100% text, less [`CARD_FOOT`].
+pub const CARD_ROOM: f32 = 61.0;
+const CARD_FOOT: f32 = 4.0;
+
+/// The button's width, top and height on a card grown for `text` times the usual text.
+pub fn action_box(text: f32) -> [f32; 3] {
+    [
+        ACTION_WIDTH * text,
+        CARD_TOP + (ACTION_TOP - CARD_TOP) * text,
+        ACTION_HEIGHT * text,
+    ]
+}
+
+/// The system's text size in whole percent, from 100 to the 225 Windows stops at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSize(u8);
+
+impl Default for TextSize {
+    fn default() -> Self {
+        Self::USUAL
+    }
+}
+
+impl TextSize {
+    pub const USUAL: Self = Self(100);
+
+    /// The nearest text size to `factor` times the usual one.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions,
+        reason = "clamped to 100 through 225"
+    )]
+    pub fn new(factor: f32) -> Self {
+        if factor.is_finite() {
+            Self((factor * 100.0).round().clamp(100.0, 225.0) as u8)
+        } else {
+            Self::default()
+        }
+    }
+
+    pub fn factor(self) -> f32 {
+        f32::from(self.0) / 100.0
+    }
+}
 
 pub(crate) fn pill_depth(scale: f64) -> i32 {
     rounded(6.0 * scale)
@@ -110,13 +157,16 @@ pub struct Shapes {
     corridor: [i32; 4],
     /// Kumo where he takes a press; no width where he takes none.
     kumo_body: Body,
+    text: TextSize,
 }
 
-/// The usable desktop and, where a dock may sit over the menu, the primary display's top.
+/// The usable desktop, the text size the peek and panel grow with and, where a dock may sit over
+/// the menu, the primary display's top.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DockArea {
     pub work: [i32; 4],
     pub top: Option<DisplayTop>,
+    pub text: TextSize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +187,10 @@ impl DisplayTop {
 
 impl From<[i32; 4]> for DockArea {
     fn from(work: [i32; 4]) -> Self {
-        Self { work, top: None }
+        Self {
+            work,
+            ..Self::default()
+        }
     }
 }
 
@@ -172,7 +225,8 @@ impl Position {
         }
     }
 
-    /// Place the dock's shapes in a physical work area at its current scale. Returns `None` if
+    /// Place the dock's shapes in a physical work area at its current scale. The card and panel
+    /// grow with the text, the panel's width to half the work area. Returns `None` if
     /// the inputs are invalid or the edge insets leave no room for the pill, card and panel:
     /// one place yields every shape or none.
     pub fn peek_shapes(self, area: impl Into<DockArea>, scale: f32) -> Option<Shapes> {
@@ -184,10 +238,14 @@ impl Position {
         let right = x.checked_add(width)?;
         y.checked_add(height)?;
         let (edge, permille) = self.edge_place();
+        let text = f64::from(area.text.0) / 100.0;
+        // Whole points, as the shapes are at 100% text.
+        let card_width = (340.0 * text).round();
+        let card_height = (f64::from(CARD_TOP + CARD_FOOT) + f64::from(CARD_ROOM) * text).round();
         let (span, depth, card_span, card_depth, card_inset) = match edge {
-            DockEdge::Top => (width, height, 340.0, 92.0, 64.0),
-            DockEdge::Bottom => (width, height, 340.0, 92.0, 30.0),
-            DockEdge::Left | DockEdge::Right => (height, width, 92.0, 340.0, 30.0),
+            DockEdge::Top => (width, height, card_width, card_height, 64.0),
+            DockEdge::Bottom => (width, height, card_width, card_height, 30.0),
+            DockEdge::Left | DockEdge::Right => (height, width, card_height, card_width, 30.0),
         };
         let scale = f64::from(scale);
         let px = |dp: f64| rounded(dp * scale);
@@ -219,10 +277,11 @@ impl Position {
             return None;
         }
         let panel_inset = px(24.0).checked_sub(rise.min(0))?;
-        let panel_height = px(600.0).min(height - px(48.0));
+        let panel_height = px((600.0 * text).round()).min(height - px(48.0));
+        let panel_width = px((520.0 * text).round()).min(whole(width / 2).max(px(520.0)));
         let (panel_span, panel_depth) = match edge {
-            DockEdge::Top | DockEdge::Bottom => (px(520.0), panel_height),
-            DockEdge::Left | DockEdge::Right => (panel_height, px(520.0)),
+            DockEdge::Top | DockEdge::Bottom => (panel_width, panel_height),
+            DockEdge::Left | DockEdge::Right => (panel_height, panel_width),
         };
         let panel_span = panel_span.min(span - 2 * margin);
         let panel_depth = panel_depth.min(depth - panel_inset - margin);
@@ -272,6 +331,7 @@ impl Position {
             band: rect([band_start, -rise, band_span, px(24.0)]),
             corridor: rect([band_start, -rise, band_span, card_inset + rise]),
             kumo_body: Body::default(),
+            text: area.text,
         })
     }
 }
@@ -452,11 +512,12 @@ impl Shapes {
         {
             let [x, y, width, _] = self.card.rect;
             let px = |dp| rounded(f64::from(dp) * f64::from(scale));
-            let w = px(ACTION_WIDTH).min(width);
+            let [w, top, height] = action_box(self.text.factor()).map(px);
+            let w = w.min(width);
             let left = x + (width - w) / 2;
-            let dy = i64::from(point[1]) - i64::from(y) - i64::from(px(ACTION_TOP));
+            let dy = i64::from(point[1]) - i64::from(y) - i64::from(top);
             if (left..left + w).contains(&point[0])
-                && (0..i64::from(px(ACTION_HEIGHT))).contains(&dy)
+                && (0..i64::from(height)).contains(&dy)
                 && self
                     .card
                     .span(point[1])
@@ -518,7 +579,7 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 mod tests {
     use super::{
         Action, Click, DisplayTop, DockArea, DockEdge, Escape, Hit, Permille, Position, Press,
-        RoundedRect, RowSpans, Shapes, Visibility, body_bounds, body_span,
+        RoundedRect, RowSpans, Shapes, TextSize, Visibility, body_bounds, body_span,
     };
     use crate::presence::kumo::Body;
     use kumochi_protocol::message::DockPosition;
@@ -553,6 +614,7 @@ mod tests {
                         width: width * scale,
                         cutout: cutout.map(|housing| housing.map(|side| side * scale)),
                     }),
+                    ..DockArea::default()
                 };
                 let named = [
                     Position::TopLeft,
@@ -788,6 +850,94 @@ mod tests {
                     assert_eq!(over, expected, "{position:?} {visibility:?} x{scale}");
                 }
             }
+        }
+    }
+
+    /// The card and panel in points on a taskbar's work area, at 100%, 150%, 200% and 225% text.
+    #[test]
+    fn the_peek_and_panel_grow_with_the_text_inside_the_work_area() {
+        let cards = [[340, 92], [510, 123], [680, 153], [765, 168]];
+        let sized = |[width, height]: [i32; 2], scale: u8, percent: u8| {
+            let area = DockArea {
+                text: TextSize::new(f32::from(percent) / 100.0),
+                ..[0, 0, width, height - 48 * i32::from(scale)].into()
+            };
+            let shapes = [
+                Position::TopCenter,
+                Position::BottomRight,
+                Position::MiddleLeft,
+            ]
+            .map(|at| at.peek_shapes(area, f32::from(scale)).expect("fits"));
+            for shape in shapes {
+                for rect in [shape.card().rect, shape.panel().rect] {
+                    let [x, y, w, h] = rect;
+                    let [_, _, right, bottom] = area.work;
+                    assert!(x >= 0 && y >= 0 && x + w <= right && y + h <= bottom);
+                }
+                assert_eq!(shape.card().rect[3], shapes[0].card().rect[3]);
+            }
+            let points = |[_, _, w, h]: [i32; 4]| [w, h].map(|side| side / i32::from(scale));
+            [
+                points(shapes[0].card().rect),
+                points(shapes[0].panel().rect),
+            ]
+        };
+        for (screen, scale, panels) in [
+            (
+                [1920, 1080],
+                1,
+                [[520, 600], [780, 900], [960, 984], [960, 984]],
+            ),
+            (
+                [2560, 1440],
+                1,
+                [[520, 600], [780, 900], [1040, 1200], [1170, 1344]],
+            ),
+            (
+                [1366, 768],
+                1,
+                [[520, 600], [683, 672], [683, 672], [683, 672]],
+            ),
+        ] {
+            for ((percent, card), panel) in [100, 150, 200, 225].into_iter().zip(cards).zip(panels)
+            {
+                assert_eq!(
+                    sized(screen, scale, percent),
+                    [card, panel],
+                    "{screen:?} at {percent}%"
+                );
+            }
+        }
+        for (percent, card) in [
+            (100, [340, 92]),
+            (150, [510, 123]),
+            (200, [616, 153]),
+            (225, [616, 168]),
+        ] {
+            assert_eq!(
+                sized([1280, 720], 2, percent),
+                [card, [520, 264]],
+                "{percent}%"
+            );
+        }
+    }
+
+    /// The button's whole drawn box takes the press on a grown card, and nothing past it does.
+    #[test]
+    fn the_peeks_button_takes_presses_over_its_grown_box() {
+        let area = DockArea {
+            text: TextSize::new(2.0),
+            ..[0, 0, 1440, 900].into()
+        };
+        let shapes = Position::TopCenter.peek_shapes(area, 1.0).expect("fits");
+        let hit = |point| {
+            shapes.hit_with_action(point, Visibility::Open, 1.0, Some(Action::Retry(7)))
+                == Some(Hit::Action(Action::Retry(7)))
+        };
+        assert_eq!(shapes.card().rect, [380, 64, 680, 153]);
+        assert!(hit([640, 137]) && hit([799, 184]));
+        for past in [[639, 137], [800, 184], [640, 136], [799, 185]] {
+            assert!(!hit(past), "{past:?}");
         }
     }
 

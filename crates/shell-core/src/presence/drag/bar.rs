@@ -201,6 +201,7 @@ mod tests {
                     width: 2000,
                     cutout: None,
                 }),
+                ..DockArea::default()
             };
             let mut drag = BarDrag::default();
             assert!(drag.press([from, 3], area, 1.0, 1));

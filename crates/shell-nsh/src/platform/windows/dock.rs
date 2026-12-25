@@ -27,7 +27,7 @@ use super::watch::Display;
 use crate::drawing::Anchor;
 use kumochi_shell_core::platform::host::HostId;
 
-use crate::platform::shell::peek::DockPicture;
+use crate::platform::shell::peek::{DockPicture, with_text};
 use crate::platform::shell::seat::Perched;
 use crate::platform::shell::tray::Ticket as TrayTicket;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
@@ -303,7 +303,7 @@ fn geometry(
 ) -> Option<DockGeometry> {
     DockGeometry::new(
         position,
-        presence::primary_work_area().ok()?,
+        with_text(presence::primary_work_area().ok()?),
         presence::scale(window).ok()?,
         visibility,
     )
@@ -409,6 +409,15 @@ pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
         return;
     }
     update(surface, window, Change::Display);
+}
+
+/// Re-places the dock after a text size change, by the same rules as a display change.
+fn place_again() {
+    if busy() {
+        DISPLAY_CHANGED.set(true);
+    } else {
+        current(Change::Display);
+    }
 }
 
 fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
@@ -696,6 +705,10 @@ impl crate::platform::Dock for super::Windows {
 
     fn present(want: Presentation) {
         present(want);
+    }
+
+    fn place_again() {
+        place_again();
     }
 
     fn settle(id: u64) {

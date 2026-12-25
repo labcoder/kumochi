@@ -6,7 +6,9 @@ use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
+use kumochi_shell_core::presence::geometry::peek::{
+    DockArea, RoundedRect, Shapes, TextSize, Visibility,
+};
 use kumochi_shell_core::presence::wanted::{
     Ask, Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
     PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
@@ -150,6 +152,22 @@ impl DockPicture {
 thread_local! {
     /// The UI thread's last peek opening.
     static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
+    /// The text size the UI thread places the dock for.
+    static TEXT: Cell<TextSize> = Cell::new(TextSize::default());
+}
+
+/// Takes the text size the dock's window shows, and says whether it changed.
+pub(crate) fn text_changed(factor: f32) -> bool {
+    let text = TextSize::new(factor);
+    TEXT.replace(text) != text
+}
+
+/// The desktop `area` with the text size the dock's window shows.
+pub(crate) fn with_text(area: impl Into<DockArea>) -> DockArea {
+    DockArea {
+        text: TEXT.get(),
+        ..area.into()
+    }
 }
 
 /// Physical geometry and input ownership accepted together by the UI thread.
