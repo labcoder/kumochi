@@ -4404,6 +4404,67 @@ fn a_dropped_check_says_why_until_the_next_send() {
     }
 }
 
+/// A press that sends nothing leaves the line with its draft: one too long to go, and one that asks
+/// about a working task and is declined. The replacement that then goes takes it. Mutations: drop
+/// the line as the press is read; keep it once the replacement went.
+#[test]
+fn a_dropped_checks_line_outlasts_a_press_that_sends_nothing() {
+    use chat::boxed::BoxInput;
+    use chat::compose::Input;
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    typed.tick(now);
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    assert!(typed.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+    let gone = Some(Text::TypedScreenRemoved);
+    assert_eq!(typed.screen(now).expect("a button").gone, gone);
+    let sent = |typed: &Typed| -> Vec<DataToBrain> {
+        (std::iter::from_fn(|| typed.sent.try_recv().ok()))
+            .filter(|frame| !matches!(frame, DataToBrain::PageRequest { .. }))
+            .collect()
+    };
+    drop(sent(&typed));
+
+    let long = "x".repeat(kumochi_protocol::frame::Pipe::Data.max_payload());
+    typed.press(&long, now);
+    assert_eq!(typed.screen(now).expect("a button").gone, gone, "too long");
+
+    typed.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(8),
+        phase: Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    typed.press(WORDS, now);
+    assert!(typed.shell.asking(), "task 8 works, so the box asks");
+    let source = typed.at.expect("pressed");
+    let offer = typed.shell.asking_offer_for_tests();
+    typed.ask(Input::Box(BoxInput::NotNow { source, offer }), now);
+    assert!(!typed.shell.asking());
+    assert_eq!(typed.screen(now).expect("a button").gone, gone, "declined");
+    assert_eq!(sent(&typed), [], "neither press sent anything");
+
+    typed.press(WORDS, now);
+    let source = typed.at.expect("pressed");
+    let offer = typed.shell.asking_offer_for_tests();
+    let words = WORDS.into();
+    let confirm = BoxInput::Confirm {
+        source,
+        words,
+        offer,
+    };
+    typed.ask(Input::Box(confirm), now);
+    assert_eq!(typed.screen(now).expect("a button").gone, None, "sent");
+    let sent = sent(&typed);
+    assert!(
+        matches!(&sent[..], [DataToBrain::ReplaceTask { text, .. }] if text.as_str() == WORDS),
+        "{sent:?}"
+    );
+}
+
 /// A check dropped while no box shows, as in Settings, still says so once the person is back.
 /// Mutation: forget the line while nothing shows.
 #[test]

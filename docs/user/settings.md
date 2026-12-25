@@ -120,6 +120,7 @@ on its model, and a hold to talk in progress is cancelled.
 In NativeShell, the default model has its own tab, **Models**. **Chat** is the model Kumo uses,
 and every new task starts with it. Its button shows the model and how hard it thinks; press it
 to pick another with the same picker as the chip in Kumo's chat ([chat](chat.md#nativeshell)).
+The same tab sets up a [model on your own computer](local-chat.md).
 
 **Dock position** offers the same nine anchors as the tray. Choosing one here moves the dock
 without closing Settings; the panel follows its new anchor. The choice is saved for the next

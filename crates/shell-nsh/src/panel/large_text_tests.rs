@@ -10,8 +10,8 @@ use kumochi_protocol::message::{
     AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
     DataToShell, DeliveryProof, DockEdge, DockPosition, Effort, ErrorKey, EventId, GitHubView,
     HelpInstructions, HistoryFailure, HistoryFailureCause, KeyView, LocalModelId, LocalServer,
-    LoopbackAddress, MicrophoneId, ModelName, PageEvent, PageEventKind, PageOf, Permille,
-    SettingsView, SttUnload, ThreadId, UserError, UserName,
+    LoopbackAddress, MicrophoneId, ModelName, ModelSlug, PageEvent, PageEventKind, PageOf,
+    Permille, RepeatHow, ScreenRecipient, SettingsView, SttUnload, ThreadId, UserError, UserName,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
@@ -21,6 +21,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{
     Focus, Intent, Navigation, Section, SettingsTarget,
 };
+use kumochi_shell_core::presence::typing::Admission;
 use kumochi_shell_core::runs::{EraseStatus, NotSent};
 use kumochi_shell_core::settings::{
     Field, LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion, MicrophoneAccess,
@@ -864,6 +865,12 @@ fn on(tab: Tab, state: ViewState) -> AnyElement {
 
 /// A panel on a chat whose one message is of `kind`.
 fn chat(kind: PageEventKind) -> ViewState {
+    let chat = history(&[(kind, "What changed?")]);
+    ViewState::with_chat(Conversation::new(chat), None)
+}
+
+/// A chat whose page holds these events, oldest first.
+fn history(events: &[(PageEventKind, &str)]) -> Chat {
     const MAIN: ThreadId = ThreadId(2);
     let chat = Chat::default();
     chat.fixture_update(|threads, runs| {
@@ -884,26 +891,30 @@ fn chat(kind: PageEventKind) -> ViewState {
                 _ => None,
             })
             .expect("the first Chat page was requested");
-        let event = PageEvent {
-            id: EventId(1),
-            created_ms: 0,
-            run: None,
-            kind,
-            text: "What changed?".into(),
-            cut: false,
-            written: false,
-        };
+        let mut events: Vec<_> = (1..)
+            .zip(events)
+            .map(|(id, (kind, text))| PageEvent {
+                id: EventId(id),
+                created_ms: 0,
+                run: None,
+                kind: kind.clone(),
+                text: (*text).into(),
+                cut: false,
+                written: false,
+            })
+            .collect();
+        events.reverse();
         threads.receive(
             DataToShell::Page {
                 request,
                 thread: MAIN,
-                events: vec![event],
+                events,
                 next: None,
             },
             1,
         );
     });
-    ViewState::with_chat(Conversation::new(chat), None)
+    chat
 }
 
 /// A button is never shorter than its words, and at 100% text it is the height it was drawn at. An
@@ -1041,6 +1052,122 @@ fn a_failed_messages_reason_and_its_button_stay_in_the_panel_at_any_text_size() 
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+const ANSWER: &str = "Made-up answer.";
+
+/// A chat of one message of `kind` and its answer. The message's repeat was refused, or for Ask
+/// again would go to a cloud model, and says so.
+fn answered(kind: PageEventKind, repeat: Option<RepeatHow>) -> Chat {
+    let chat = history(&[
+        (kind, "What changed?"),
+        (PageEventKind::AssistantText, ANSWER),
+    ]);
+    match repeat {
+        Some(RepeatHow::AskAgain) => {
+            let to = ScreenRecipient {
+                connection: ConnectionKind::ChatGpt,
+                slug: ModelSlug::new("luna").expect("a slug"),
+            };
+            chat.fixture_repeat_line(EventId(1), to, "Luna");
+        }
+        Some(how) => chat.fixture_update(|_, runs| {
+            assert!(runs.ask_repeat(EventId(1), how));
+            runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
+        }),
+        None => {}
+    }
+    chat
+}
+
+/// A message's row is as tall as every line under it, so the answer after it starts below them all.
+/// Mutation: give the person's column a largest width and no width.
+#[test]
+fn no_line_under_a_message_runs_over_the_answer_at_any_text_size() {
+    use kumochi_protocol::message::{FallbackReason, HeldScreen, ScreenClass};
+
+    const UNREADABLE: &str = "Screen not included: something is drawn over the window under your pointer, so I couldn't tell which one you meant";
+    let screen = HeldScreen::NotIncluded(ScreenClass::Unreadable);
+    let failed = |cause, screen| PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        },
+        screen,
+    };
+    let mut found = Vec::new();
+    for (kind, repeat, says) in [
+        (PageEventKind::HeldTurn { screen }, None, UNREADABLE),
+        (PageEventKind::FailedHeldTurn { screen }, None, UNREADABLE),
+        (
+            failed(HistoryFailureCause::AnthropicRetention, Some(screen)),
+            Some(RepeatHow::TryAgain),
+            "This one can't be sent again.",
+        ),
+        (
+            failed(HistoryFailureCause::LocalMoved, None),
+            None,
+            "This message was for a model on this computer that isn't available right now. Start that model, or choose another.",
+        ),
+        (
+            PageEventKind::FailedLocal { failure: None },
+            Some(RepeatHow::AskAgain),
+            "You wrote this for the model on this computer. Press Ask again to send it to Luna.",
+        ),
+        (
+            PageEventKind::Repeated {
+                how: RepeatHow::AskAgain,
+                failure: None,
+                screen: Some(screen),
+            },
+            None,
+            UNREADABLE,
+        ),
+        (
+            PageEventKind::FellBack {
+                why: FallbackReason::PlanUsedUp,
+                from: ConnectionKind::ChatGpt,
+                model: ModelName::new("Qwen3 8B").expect("a name"),
+                without_screen: true,
+            },
+            None,
+            "I moved this one to Qwen3 8B",
+        ),
+    ] {
+        for width in WIDTHS {
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+                for rtl in [false, true] {
+                    let chat = answered(kind.clone(), repeat);
+                    // Tall enough to show both rows whole.
+                    let page = scene(size(px(width), px(1600.0)), scale, rtl, move || {
+                        let chat = Conversation::new(chat);
+                        on(Tab::Chat, ViewState::with_chat(chat, None))
+                    });
+                    let texts = page.texts();
+                    let shows = |words: &str| texts.iter().any(|(.., text)| text.contains(words));
+                    assert!(
+                        shows(says) && shows(ANSWER),
+                        "{says:?} in {width} at {scale}×"
+                    );
+                    for (place, (_, at, words)) in texts.iter().enumerate() {
+                        for (_, other, over) in &texts[place + 1..] {
+                            if overlap(*at, *other) {
+                                found.push(format!(
+                                    "in {width} at {scale}×, rtl={rtl}: {words:?} runs over {over:?}: {at:?}, {other:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
 }
 
 /// The dock's height on a display 1280 by 720 pixels at 200%, whose work area is 640 by 312 points.
@@ -2388,6 +2515,7 @@ fn the_suggested_models_are_picked_by_name() {
     for text in [Text::LocalFits, Text::LocalAlso, Text::LocalSwitching] {
         assert!(words.contains(&catalog().get(text)), "{text:?}");
     }
+    assert!(words.contains(&catalog().with_app(Text::LocalUse)));
     let model = LocalModelId::new("gemma4:12b").expect("an id");
     let pick = LocalPress::Pick(local_address(), model);
     assert_eq!(page.press_local(radio), [pick]);

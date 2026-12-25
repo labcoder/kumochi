@@ -123,7 +123,8 @@ or replies. A question that takes several steps to work out may get a weaker ans
 can't stop thinking works as before.
 
 If nothing is connected that could answer, a card above the box says **I need a model to think
-with**, and **Open Connections** takes you there; the box stays, so you can write ahead. If your
+with**, and **Open Connections** takes you there; the box stays, so you can write ahead. You can
+also [use a model on your own computer](local-chat.md), with no account. If your
 newest message failed because your ChatGPT plan is used up, the card says so, with **Manage
 usage**, which opens ChatGPT's usage page. In Kumo's chat it also has **Pick another model**,
 which opens the model picker by the box. It goes away once you send another message, or in Kumo's
