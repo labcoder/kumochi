@@ -1111,8 +1111,8 @@ When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), t
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::QueuedRequired`, and `shell::narration` picks what each pair asks:
 `Conducted` where the host speaks replies (`Host::VOICE_MODELS`, so Windows) and the shell draws,
-otherwise `Plain`. On a `Conducted` pair a drawing step waits for its sentence
-([narration](#the-drawing-owners-port)). A shell that doesn't draw has no presenter to answer for a
+otherwise `Plain`. On a `Conducted` pair an English drawing step waits for its
+sentence ([narration](#the-drawing-owners-port), [languages](voice.md#a-spoken-run)). A shell that doesn't draw has no presenter to answer for a
 step, so narrated speech would end its pair. The rest is the GPUI shell's: output registration,
 speech packets, retirement and cancellation. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link

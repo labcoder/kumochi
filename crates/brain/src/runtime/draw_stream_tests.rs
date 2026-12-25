@@ -2785,3 +2785,62 @@ async fn a_provider_step_is_laid_out_on_the_preparation_thread_before_its_write(
             if *began == scene && *committed == scene
     ));
 }
+
+/// On a Conducted pair, only an English reply's step waits for its sentence.
+#[tokio::test]
+async fn a_step_waits_for_its_sentence_only_in_english() {
+    use kumochi_protocol::message::SpokenLanguage;
+
+    for (language, start) in [
+        (SpokenLanguage::English, SegmentStart::Speech),
+        (SpokenLanguage::Spanish, SegmentStart::Plain),
+        (SpokenLanguage::French, SegmentStart::Plain),
+        (SpokenLanguage::BrazilianPortuguese, SegmentStart::Plain),
+    ] {
+        let scratch = Scratch::new("step-timing-language");
+        let mut brain = brain(&scratch);
+        let output = OutputGeneration(17);
+        brain.offline(Input::SpokenReplies {
+            language: Some(language),
+        });
+        assert_eq!(
+            brain
+                .coordinator
+                .register_queued_output(24_000, output, Narration::Conducted),
+            Ok(vec![])
+        );
+        let (out, _controls) = mpsc::channel(64);
+        let queue = RefCell::new(DataQueue::new(window()));
+        let ready = Notify::new();
+        let mut tap = Tap::from_env();
+        let registration = std::cell::Cell::new(super::Registration::Applied(output));
+        let mut link = Link::new(&out, &queue, &ready, &mut tap);
+        link.registration = Some(&registration);
+        link.recovery = brain.describe(&mut link).expect("initial membership");
+        let key = start_step(&mut brain, &mut link).await;
+        let mut heard = Vec::new();
+        for frame in all_frames(&queue) {
+            match frame {
+                DataToShell::SceneStepCommit { speech, .. } => heard.push((None, speech.is_some())),
+                DataToShell::SegmentQueued { run, start, .. } if run == key.run => {
+                    heard.push((Some(start), false));
+                }
+                _ => {}
+            }
+        }
+        let promised = start == SegmentStart::Speech;
+        assert_eq!(
+            heard,
+            [(None, promised), (Some(start), false)],
+            "{language:?}"
+        );
+        brain.close().await;
+    }
+}
+
+async fn start_step(brain: &mut Brain, link: &mut Link<'_, '_>) -> BuildKey {
+    let key = start(brain, link).await;
+    let _step = submit_narrating_step(brain, link, key, "Narrate this.");
+    step_landed(brain, link).await;
+    key
+}

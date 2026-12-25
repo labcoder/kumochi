@@ -79,8 +79,9 @@ too:
 **Voice language** changes the voice, not the words, so pick the language your answers are in. It
 applies from the next answer. Until the voice for the chosen language is installed, answers stay as
 text: English needs **Talking back**, and the other three need this one. This voice takes longer to
-start than the English one, so an answer's words often show before you hear them. A drawing step
-that appears with its sentence waits for this voice too.
+start than the English one, so an answer's words often show before you hear them. Drawing
+steps don't wait for it, so a step can show before its sentence. In English, each step shows as
+Kumo says its sentence.
 
 Supertonic 3's license doesn't allow some uses, such as giving medical advice or impersonating
 someone without their consent. Read it under **Settings → About → Licenses and notices**.

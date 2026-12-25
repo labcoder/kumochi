@@ -335,6 +335,11 @@ stateDiagram-v2
   and a bounded segment. Any other decision for an unknown run stays stale.
   Authoritative whole-scene removal cancels only its queued Speech assignments, settling their
   existing decisions and ordered finals without stopping other narration.
+- **Only English steps wait.** In a Spanish, French or Brazilian Portuguese reply, a drawing step's
+  sentence is a Plain segment (`Reply::times_steps`), so its step keeps the drawing's own timing
+  even on a `Conducted` pair, whichever engine speaks. The next sentence is made only once the
+  previous one ends, and that voice takes about two seconds to start, so waiting doubled the
+  silence between sentences. OSC-2004 makes the next sentence early and removes this.
 - **Chunks.** Audio goes out as it's made, in chunks of at most 100 ms. Every queued segment ends with one empty chunk whose `last` carries the samples sent. TTS reaching `Done`, a failure, a zero-output segment and a failed scene all end a segment that way. Final chunks go out in segment order, so a dropped segment's waits for every earlier one's.
 - **Finality.** The producer must be closed and synthesis idle. Queued output waits for worker finals, even for a scene failure that already refunded synthesis debt. After revoke it waits for confirmed `SpeechStopped`.
 - **Revoke.** A revoke stops the run's speech for good, and nothing more goes out for the run, a later scene failure included. A Stop from the shell isn't told back to it; any revoke from the brain sends `SpeechRevoked`. A new output-device generation mid-run revokes too: the text stays, and nothing is replayed at the new rate.

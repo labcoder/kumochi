@@ -284,6 +284,13 @@ impl Reply {
         reserved
     }
 
+    /// Whether a drawing step may wait for this reply's sentence. The voice for the other
+    /// languages takes about two seconds to start one.
+    // shortcut: English only until the next sentence is made ahead (OSC-2004).
+    pub(crate) fn times_steps(&self) -> bool {
+        self.language == SpokenLanguage::English
+    }
+
     /// Binds a reserved segment to its durable scene before announcing it. A producer that
     /// stopped during the write still owes an empty final, unless the run was revoked.
     pub(crate) fn publish_say(
