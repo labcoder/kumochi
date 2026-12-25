@@ -20,6 +20,7 @@ screen-picture-typed = The image is a screenshot of the user's screen, { $width 
 image-attached = The image is one the user attached to this message. It is a picture they chose, not a screenshot of their screen, so it is likely part of what they are asking about. Use it only as far as the question needs.
 screen-picture-too-large = The screen was not included: its picture was too large.
 screen-display-changed = The screen was not included: the display changed while it was being captured.
+screen-display-mirrored = The screen was not included: it is on a mirrored display, which can't be captured yet.
 
 # Settings → Voice's Play, said in the language chosen there.
 voice-preview = Hello, this is how I sound when I speak.

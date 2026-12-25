@@ -666,9 +666,9 @@ pub const FIXTURE_ENV: &str = "KUMOCHI_FIXTURE";
 /// Dev builds only: fail the screen worker's next request.
 pub const SCREEN_FAULT_ENV: &str = "KUMOCHI_SCREEN_FAULT";
 
-/// Whether a user may point Kumochi at a model server on this machine's loopback address. Off:
-/// no setting, saved choice or job can reach one until a release turns it on.
-pub const LOCAL_CHAT: bool = false;
+/// Whether a user may point Kumochi at a model server on this machine's loopback address. While
+/// it's off no setting, saved choice or job can reach one.
+pub const LOCAL_CHAT: bool = true;
 
 /// Whether that server may be sent pictures. Off: no request to it carries one, and Settings doesn't
 /// ask the user to allow it.

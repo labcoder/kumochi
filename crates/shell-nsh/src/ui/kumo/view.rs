@@ -1092,16 +1092,20 @@ async fn admitted(stage: &RefCell<Stage>, input: Input, refresh: Option<Duration
     }
 }
 
-/// The refresh interval of the display the dock is on, or the primary one's, if either tells.
-fn refresh() -> Option<Duration> {
+/// The refresh interval of the display this window is on, or the primary one's, if either tells.
+pub(crate) fn refresh() -> Option<Duration> {
+    hertz().map(|hertz| Duration::from_secs_f32(hertz.recip()))
+}
+
+/// The refresh rate of the display this window is on, or the primary one's, if either tells.
+pub(super) fn hertz() -> Option<f32> {
     let on = window_state().and_then(|window| window.display);
     let displays = displays();
     let display = displays
         .iter()
         .find(|display| Some(&display.id) == on.as_ref())
         .or_else(|| displays.iter().find(|display| display.primary))?;
-    let hertz = display.refresh_rate.filter(|hertz| *hertz >= 1.0)?;
-    Some(Duration::from_secs_f32(hertz.recip()))
+    display.refresh_rate.filter(|hertz| *hertz >= 1.0)
 }
 
 #[cfg(all(test, windows))]

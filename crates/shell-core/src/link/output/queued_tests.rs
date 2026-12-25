@@ -16,6 +16,9 @@ use crate::link::{
 };
 use crate::speaker::conductor::Assignment;
 
+#[path = "voice_stop_tests.rs"]
+mod voice_stop;
+
 /// A registered, acknowledged Plain pair with Talk-back on and Show Screen off.
 fn speaking(deadline: Instant) -> Queued {
     let (ack, _) = mpsc::sync_channel(1);
@@ -802,6 +805,121 @@ fn a_conducted_preview_waits_for_the_promised_runs_handoff() {
         owner.try_preview_ready(1),
         Ok(true),
         "its exact RunEnd hands off"
+    );
+}
+
+/// A promised run 1 at its exact end on `owner`, its input retired and nothing left to deliver.
+fn promised_end(owner: &OutputOwner) -> (Arc<Narrated>, Assignment) {
+    use super::{CONTROL_ENDED, DATA_ENDED};
+
+    let bridge = owner
+        .lock()
+        .queued
+        .as_ref()
+        .and_then(|queued| queued.narrated.clone())
+        .expect("a conducted pair");
+    let Output::Queued(output) = owner.lock().output else {
+        panic!("a queued pair");
+    };
+    let assignment = Assignment {
+        session: 1,
+        output,
+        run: RunId(1),
+        segment: SegmentId(0),
+        step: StepRef {
+            scene: SceneId(1),
+            index: 0,
+        },
+    };
+    assert!(bridge.promised(assignment));
+    {
+        let mut state = owner.lock();
+        let mut active = bound(DATA_ENDED | CONTROL_ENDED | RECEIPT_QUEUED);
+        active.delivery = None;
+        state.queued.as_mut().expect("the pair").active = Some(active);
+    }
+    (bridge, assignment)
+}
+
+/// Both arrival orders release the exact run, and the control thread's bind takes the preview
+/// reservation. A ready snapshot is not a Ready event: Stop unparks the data reader only, so the
+/// next probe or bind sees the release, not an automatic `VoicePreviewReady`.
+#[test]
+fn a_stop_and_the_exact_run_end_release_the_run_through_bind_in_either_order() {
+    use super::BindingOrigin;
+    use kumochi_protocol::message::VoicePreviewAction::Play;
+
+    for stop_first in [true, false] {
+        let (shared, _opened) = narrated_shared();
+        let owner = &shared.output;
+        let (bridge, _assignment) = promised_end(owner);
+        if stop_first {
+            bridge.stop(RunId(1));
+        } else {
+            bridge.run_end(RunId(1));
+        }
+        assert_eq!(
+            owner.try_preview_ready(1),
+            Ok(false),
+            "neither the Stop nor the exact RunEnd releases it alone: stop_first={stop_first}"
+        );
+        if stop_first {
+            bridge.run_end(RunId(1));
+        } else {
+            bridge.stop(RunId(1));
+        }
+        assert_eq!(
+            owner.try_preview_ready(1),
+            Ok(true),
+            "the exact RunEnd and Stop release it in either order: stop_first={stop_first}"
+        );
+        assert!(owner.queued_preview(1, 1, Play, || true));
+        let (out, _control) = async_channel::bounded(8);
+        assert!(
+            owner.bind_queued(
+                1,
+                RunId(2),
+                BindingOrigin::Preview(1),
+                &out,
+                |_| {},
+                Arc::downgrade(&shared)
+            ),
+            "the control-thread bind takes the preview reservation: stop_first={stop_first}"
+        );
+        let state = owner.lock();
+        let active = state
+            .queued
+            .as_ref()
+            .and_then(|queued| queued.active.as_ref())
+            .expect("the bound preview");
+        assert!(active.preview);
+        assert_eq!(active.id, RunId(2));
+    }
+}
+
+#[test]
+fn a_released_runs_stop_does_not_release_its_successor() {
+    let (shared, _opened) = narrated_shared();
+    let owner = &shared.output;
+    let (bridge, assignment) = promised_end(owner);
+    bridge.run_end(RunId(1));
+    bridge.stop(RunId(1));
+    assert_eq!(owner.try_preview_ready(1), Ok(true));
+    let successor = Assignment {
+        run: RunId(2),
+        segment: SegmentId(1),
+        step: StepRef {
+            scene: SceneId(2),
+            index: 0,
+        },
+        ..assignment
+    };
+    assert!(bridge.promised(successor));
+    bridge.run_end(successor.run);
+    assert_eq!(
+        owner.try_preview_ready(1),
+        Ok(false),
+        "the first run's Stop does not release its successor"
     );
 }
 

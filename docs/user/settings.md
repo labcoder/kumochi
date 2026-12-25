@@ -33,6 +33,7 @@ writes, and applies from your next message. Clearing the box removes it. **Langu
 English. **Bar position** moves the bar to one of nine presets, as the tray's positions do. If
 you drag the bar to a custom point along an edge, Settings shows **Custom position** and names
 the nearest preset. The bar stays at the custom point until you pick a preset or move it again.
+If a move you pick fails, the row says **Couldn't move the dock.**
 **Quit Kumochi** quits as the tray's **Quit** does, asking first if a task is still running and
 the warning is on. If you can reach **General** while the question is pending, **Cancel Quit**
 lets you stay. The tray menu can't open Settings during the question, and **Cancel Quit** can't
@@ -45,9 +46,10 @@ it back on there. **Kumo’s frame rate** offers **Balanced**
 save goes back to the saved choice and says **Not saved. Try again.** there; point at it to see why. Nothing on the page moves meanwhile. The description returns once a save of
 that setting succeeds, or once you edit a refused name. Confirmed changes take effect without restarting.
 
-In the GPUI shell's Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous
-one, wrapping at either end. Focus returns to the Settings frame; use Tab or Shift+Tab to
-reach its controls and Space to choose a focused radio.
+In Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one, wrapping at
+either end, on Windows and the Mac. In the GPUI shell, focus returns to the Settings frame; use
+Tab or Shift+Tab to reach its controls and Space to choose a focused radio. In NativeShell, focus
+moves to the new section's name in the sidebar, and nothing changes while a question is open.
 
 **Voice** shows speech input's reported installation/load status and its idle preference:
 **Keep loaded**, **After 15 minutes**, or **After an hour**. A choice says **Saving…** while it
@@ -105,6 +107,8 @@ a measurement of freed memory. See [voice](voice.md).
 suits your display; a higher cap is smoother and uses more power. Kumochi draws at a rate your
 display's refresh divides evenly, so motion stays steady, and Settings shows that rate. On a
 75–119 Hz display that's about half the refresh; choose 120 or 144 there for smoother motion.
+In NativeShell it limits only how fast drawings on your screen animate; Kumo has his own
+**Kumo’s frame rate**, on the same page.
 
 **Model** lists the models your connected accounts offer: ChatGPT's, Claude Code's and the
 models Kumochi knows from a checked Anthropic API key. Picking one makes it the default. A saved
@@ -120,6 +124,7 @@ on its model, and a hold to talk in progress is cancelled.
 In NativeShell, the default model has its own tab, **Models**. **Chat** is the model Kumo uses,
 and every new task starts with it. Its button shows the model and how hard it thinks; press it
 to pick another with the same picker as the chip in Kumo's chat ([chat](chat.md#nativeshell)).
+The same tab sets up a [model on your own computer](local-chat.md).
 
 **Dock position** offers the same nine anchors as the tray. Choosing one here moves the dock
 without closing Settings; the panel follows its new anchor. The choice is saved for the next
@@ -140,7 +145,8 @@ The taskbar button opens Chat or restores its open window; **Close window** uses
 quit path, including its working-task confirmation.
 
 **Version and build** identifies the running app. Its copy button copies that complete value.
-In NativeShell, **About** shows Kumo and the version, with links to Help and the source code. In an
+In NativeShell, **About** shows Kumo, the version and the **Version and build** line with its
+**Copy** button, with links to Help and the source code. In an
 installed Windows build or a Mac app bundle, **Licenses and notices** opens a list: Kumochi's
 license, the third-party notices, and the license of each voice and speech model. Each opens in
 your usual text viewer. The list is closed again the next time you open Settings.

@@ -35,7 +35,7 @@ use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
-use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_icon};
+use crate::ui::button::{Kind, compact, compact_height, compact_icon};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
 use crate::words::catalog;
@@ -881,6 +881,10 @@ impl Mount {
         ));
         let dismiss: Rc<dyn Fn()> = Rc::new(dismiss);
         provide_context(focus::Escape(Rc::clone(&dismiss)));
+        let fields = press.clone();
+        provide_context(settings_view::FieldEscape(Rc::new(move |field| {
+            fields(ViewPress::Settings(SettingsPress::Escape(field)));
+        })));
         let stays = Owner::current();
         let carry = overview.clone();
         let open_connections = move || {
@@ -994,11 +998,11 @@ impl Mount {
                                         view()
                                             .flex_shrink_0()
                                             .min_h(move || {
-                                                px(if end.icons() || room.tight() {
-                                                    0.0
+                                                if end.icons() || room.tight() {
+                                                    px(0.0)
                                                 } else {
-                                                    COMPACT_ICON
-                                                })
+                                                    compact_height()
+                                                }
                                             })
                                             .child(row)
                                     }))

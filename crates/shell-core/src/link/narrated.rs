@@ -6,6 +6,7 @@ use std::sync::{
 use std::thread::{self, Thread};
 use std::time::Instant;
 
+use arc_swap::ArcSwapOption;
 use kumochi_protocol::message::{ControlToBrain, SpeechDecision};
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, RunId, SceneId, SpeechDispatch};
 use kumochi_scene::limits::MAX_STEPS;
@@ -49,12 +50,13 @@ pub struct Wake {
 
 impl Wake {
     pub(super) fn take(self, io: &Arc<SessionIo>) -> bool {
-        self.run.pending.store(false, Ordering::Release);
+        // A swap, so a `Stop` that found this wake already queued is seen by the pass it starts.
+        self.run.pending.swap(false, Ordering::AcqRel);
         self.io.as_ptr() == Arc::as_ptr(io)
-            && io.narrated.as_ref().is_some_and(|bridge| {
-                bridge.current.load(Ordering::Acquire) == self.run.run.0
-                    && !bridge.stopped(self.run.run)
-            })
+            && io
+                .narrated
+                .as_ref()
+                .is_some_and(|bridge| bridge.current.load(Ordering::Acquire) == self.run.run.0)
     }
 }
 
@@ -67,6 +69,8 @@ pub(crate) struct Narrated {
     consumed_retirements: [AtomicU64; 2],
     busy: AtomicBool,
     retrying: AtomicBool,
+    /// The current run's wake, outside `state` so a `Stop` under the output lock can send it.
+    wake: ArcSwapOption<RunWake>,
     state: Mutex<State>,
     send: async_channel::Sender<Ordered>,
     reports: async_channel::Receiver<Ordered>,
@@ -79,7 +83,6 @@ struct State {
     absences: Absences,
     /// Scenes the data reader saw begin, or open in a recovered snapshot, and not yet retire.
     live: Vec<SceneId>,
-    wake: Option<Arc<RunWake>>,
     handed_off: bool,
     view: Option<ViewLevel>,
     unacked: Option<(u64, SpeechDispatch)>,
@@ -251,6 +254,7 @@ impl Narrated {
             consumed_retirements: Default::default(),
             busy: AtomicBool::new(false),
             retrying: AtomicBool::new(false),
+            wake: ArcSwapOption::empty(),
             state: Mutex::default(),
             send,
             reports,
@@ -279,10 +283,17 @@ impl Narrated {
                 .is_ok()
     }
 
-    fn notify(&self, state: &State) {
-        if let Some(pair) = self.pair.get()
-            && let Some(run) = &state.wake
+    /// Tells the presenter there is news of the current run, unless its speech stopped.
+    fn notify(&self) {
+        if let Some(run) = self.wake.load_full()
             && !self.stopped(run.run)
+        {
+            self.offer_wake(&run);
+        }
+    }
+
+    fn offer_wake(&self, run: &Arc<RunWake>) {
+        if let Some(pair) = self.pair.get()
             && pair
                 .closing
                 .upgrade()
@@ -310,7 +321,7 @@ impl Narrated {
                 state.handed_off = true;
                 self.unpark_reader();
             }
-            self.notify(&state);
+            self.notify();
         }
     }
 
@@ -322,9 +333,7 @@ impl Narrated {
 
     /// The run's speaker input exists now, so a deferred narration can be offered again.
     pub(super) fn input_installed(&self) {
-        if let Ok(state) = self.state.lock() {
-            self.notify(&state);
-        }
+        self.notify();
     }
 
     fn closing(&self) -> bool {
@@ -435,22 +444,36 @@ impl Narrated {
         self.retrying.swap(false, Ordering::AcqRel)
     }
 
+    /// Stops `run`'s speech and wakes the presenter once, since its waiting steps take their own
+    /// time.
     pub(super) fn stop(&self, run: RunId) {
-        self.stopped.fetch_max(run.0, Ordering::Release);
+        let before = self.stopped.fetch_max(run.0, Ordering::Release);
+        if let Some(wake) = self.wake.load_full()
+            && wake.run <= run
+            && before < wake.run.0
+        {
+            self.offer_wake(&wake);
+        }
+    }
+
+    /// Whether the promised run, if any, has handed off: the presenter finished it, or its exact
+    /// `RunEnd` and a local `Stop` both arrived, in either order.
+    fn handed(&self, state: &State) -> bool {
+        state.handed_off
+            || state.entries.first().is_none_or(|entry| {
+                let run = entry.assignment.run;
+                self.wire_ended.load(Ordering::Acquire) == run.0 && self.stopped(run)
+            })
     }
 
     /// The last promised step, if any, has been handed off. Contention reads as busy.
     pub(super) fn idle(&self) -> bool {
-        self.state
-            .try_lock()
-            .is_ok_and(|state| state.entries.is_empty() || state.handed_off)
+        self.state.try_lock().is_ok_and(|state| self.handed(&state))
     }
 
     /// `idle` that waits out contention, where a refusal would end the pair.
     pub(super) fn wait_idle(&self) -> bool {
-        self.state
-            .lock()
-            .is_ok_and(|state| state.entries.is_empty() || state.handed_off)
+        self.state.lock().is_ok_and(|state| self.handed(&state))
     }
 
     /// Each promised step with whether it was narrated and fenced.
@@ -480,7 +503,7 @@ impl Narrated {
             .any(|e| e.assignment == assignment && (e.applied.is_some() || e.sent))
     }
 
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(debug_assertions)]
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(
         not(test),
@@ -491,10 +514,6 @@ impl Narrated {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the crate's own tests call it")
-    )]
     pub(super) fn hold_state(&self) -> impl Sized + '_ {
         self.state.lock().expect("an unpoisoned bridge")
     }
@@ -542,11 +561,11 @@ impl Narrated {
                     None => {}
                 }
                 if state.entries.is_empty() {
-                    state.wake = Some(Arc::new(RunWake {
+                    self.current.store(assignment.run.0, Ordering::Release);
+                    self.wake.store(Some(Arc::new(RunWake {
                         run: assignment.run,
                         pending: AtomicBool::new(false),
-                    }));
-                    self.current.store(assignment.run.0, Ordering::Release);
+                    })));
                 }
                 let retired = !state.live.contains(&key.scene);
                 state.entries.push(Entry {
@@ -665,7 +684,7 @@ impl Narrated {
                 return false;
             }
             entry.announced = true;
-            self.notify(&state);
+            self.notify();
             true
         })
     }
@@ -679,7 +698,7 @@ impl Narrated {
             {
                 return false;
             }
-            self.notify(&state);
+            self.notify();
             true
         })
     }
@@ -710,12 +729,25 @@ impl Narrated {
             .ok_or(())
     }
 
+    /// A step whose run's speech stopped: it has no sentence left to wait for, so it takes the
+    /// drawing's own timing unless the reader saw its scene go.
+    fn unnarrated(&self, key: DrawKey) -> Result<Option<Assignment>, ()> {
+        let live = self.try_state()?.live.contains(&key.scene);
+        live.then_some(None).ok_or(())
+    }
+
     pub(crate) fn attach(self: &Arc<Self>, presenter: &mut Presenter) {
         let bridge = Arc::clone(self);
         let retire = Arc::clone(self);
         presenter.start_conduction(
             self.origin,
-            move |key| bridge.assignment(key),
+            move |key| {
+                if bridge.stopped(key.run) {
+                    bridge.unnarrated(key)
+                } else {
+                    bridge.assignment(key)
+                }
+            },
             move |lane| retire.retirement_consumed(lane),
         );
     }
@@ -767,6 +799,14 @@ impl Narrated {
         }
         self.drain_reports(session, presenter);
         let mut view = presenter.conductor_view(now);
+        // The next run's promise may already have replaced a stopped run's entries, so only the
+        // presenter still knows of its binding.
+        if let Some(level) = view
+            && self.stopped(level.binding.assignment.run)
+        {
+            presenter.conductor_fence(level.binding);
+            view = presenter.conductor_view(now);
+        }
         let picture = {
             let Ok(mut state) = self.try_state() else {
                 return Ok(());
@@ -779,9 +819,7 @@ impl Narrated {
                 return Ok(());
             };
             if self.stopped(run) {
-                if let Some(level) = state.view.take() {
-                    presenter.conductor_fence(level.binding);
-                }
+                state.view = None;
                 return Ok(());
             }
             for entry in &mut state.entries {
@@ -982,7 +1020,7 @@ impl<F: FnMut() + Send + 'static, E: FnMut(bool) + Send + 'static> DrawingIo for
             && let Some(entry) = state.entry(key.assignment)
         {
             entry.picture = level;
-            self.bridge.notify(&state);
+            self.bridge.notify();
         }
     }
 
@@ -999,7 +1037,7 @@ impl<F: FnMut() + Send + 'static, E: FnMut(bool) + Send + 'static> DrawingIo for
         {
             state.worker_ended = true;
             state.settle(self.bridge.consumed(), |run| self.bridge.stopped(run));
-            self.bridge.notify(&state);
+            self.bridge.notify();
         }
         (self.exit)(refused);
     }
@@ -1019,11 +1057,62 @@ impl<F: FnMut() + Send + 'static, E: FnMut(bool) + Send + 'static> DrawingIo for
         if self.bridge.send.try_send(event).is_err() {
             return false;
         }
-        self.bridge.notify(&state);
+        self.bridge.notify();
         true
     }
 }
 
-#[cfg(all(test, windows, debug_assertions))]
+#[cfg(any(test, feature = "test-support"))]
+impl Session {
+    /// [`Self::detached_queued`] with its own narration on `link`, whose wakes go to `events`.
+    pub fn detached_conducted(
+        link: &LinkHandle,
+        generation: u64,
+        incarnation: kumochi_protocol::message::Incarnation,
+        events: &async_channel::Sender<LinkEvent>,
+    ) -> Self {
+        let mut session = Self::detached_queued(generation, incarnation);
+        let bridge = Arc::new(Narrated::new());
+        let io = Arc::get_mut(&mut session.io).expect("a new session's io is its own");
+        io.narrated = Some(Arc::clone(&bridge));
+        io.link = Arc::downgrade(&link.shared);
+        io.control = link
+            .control_recording
+            .as_ref()
+            .map(async_channel::Sender::downgrade);
+        let reader = Arc::new(OnceLock::new());
+        assert!(
+            bridge.register_pair(&session.io, &link.shared, &session.closing, &reader, events),
+            "the bridge is new and a test's events are unbounded"
+        );
+        session
+    }
+
+    /// Keeps the narration busy, as its reader or worker does for a moment.
+    pub fn hold_narration(&self) -> impl Sized + '_ {
+        let bridge = self.io.narrated.as_ref().expect("a conducted session");
+        bridge.hold_state()
+    }
+
+    /// Announces `run`'s sentence for a step of `scene`, which never began: the next update
+    /// discards it, so the decision shows that the wake was taken.
+    pub fn announce_unknown_step(&self, run: RunId, scene: SceneId) {
+        use kumochi_protocol::message::{OutputGeneration, SegmentId, StepRef};
+        let bridge = self.io.narrated.as_ref().expect("a conducted session");
+        let assignment = Assignment {
+            session: self.generation,
+            output: OutputGeneration(1),
+            run,
+            segment: SegmentId(0),
+            step: StepRef { scene, index: 0 },
+        };
+        assert!(
+            bridge.promised(assignment) && bridge.announce(assignment),
+            "a new run's first sentence is taken"
+        );
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
 #[path = "narrated_tests.rs"]
 mod tests;

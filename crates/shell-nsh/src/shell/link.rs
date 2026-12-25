@@ -186,7 +186,8 @@ impl Shell {
                 Connected::Something
             },
         );
-        if let Some(mut applied) = self.chat_heard(&event)
+        let mut ran = self.chat_heard(&event);
+        if let Some(applied) = &mut ran
             && let LinkEvent::RunState {
                 generation,
                 run,
@@ -213,21 +214,25 @@ impl Shell {
                 control_closed: false,
                 data_ended: false,
             };
-            self.hold_run(generation, tail, phase, origin, &mut applied);
+            self.hold_run(generation, tail, phase, origin, applied);
             self.drive(|driver| {
                 driver.marks_run(run, origin, applied.visible);
-                driver.registered(generation, run, &applied);
+                driver.registered(generation, run, applied);
             });
         }
-        self.compose_heard(&event);
+        self.compose_heard(&event, ran.as_ref());
         self.spoken_told(Instant::now());
         self.ask_fixture();
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
         self.tasks_heard(&event);
         self.edits_heard(&event);
-        // Streamed text and drawing never move a task, so they don't project the overview again.
-        if !matches!(event, LinkEvent::Data { .. } | LinkEvent::SceneData { .. }) {
+        // Streamed text, drawing and its narration never move a task, so they don't project the
+        // overview again.
+        if !matches!(
+            event,
+            LinkEvent::Data { .. } | LinkEvent::SceneData { .. } | LinkEvent::NarrationReady(_)
+        ) {
             self.chat.tasks_changed();
         }
         let stopped_link = matches!(
@@ -521,6 +526,10 @@ impl Shell {
                 self.sample_heard(request, state);
                 None
             }
+            LinkEvent::NarrationReady(wake) => {
+                self.drive(|driver| driver.narration_ready(wake));
+                None
+            }
             // The capture pass above settled these.
             LinkEvent::CaptureDone { .. }
             | LinkEvent::CaptureFailed { .. }
@@ -550,7 +559,6 @@ impl Shell {
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
-            | LinkEvent::NarrationReady(_)
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::VoicePreview { .. }
             | LinkEvent::VoicePreviewReady { .. }

@@ -262,6 +262,7 @@ fn released(voice: &mut VoiceBox, now: Instant) {
         released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };
@@ -287,6 +288,7 @@ fn finish_cancelled(voice: &mut VoiceBox, now: Instant) {
         released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };

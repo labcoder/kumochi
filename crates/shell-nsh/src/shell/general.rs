@@ -88,6 +88,14 @@ impl Shell {
             }
             GeneralPress::Help(HelpInput::Save) => self.save_help(),
             GeneralPress::Position(position) => return self.picked(Pick::Position(position), now),
+            GeneralPress::FrameRate(rate) => {
+                let pair = self
+                    .session
+                    .as_ref()
+                    .filter(|session| session.open() && session.generation() == generation)
+                    .map(|session| (&self.link, session));
+                self.prefs.apply_save(Save::FrameRate(rate), pair);
+            }
             GeneralPress::Taskbar(choice)
                 if self.taskbar.available && !matches!(host, SettingsHost::Welcome(_)) =>
             {

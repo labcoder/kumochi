@@ -40,7 +40,8 @@ only if the box still has it.
 
 Kumochi takes Esc from other apps while held speech is active or while a drawing is on screen,
 including steps shown in the open typing box. It also takes Esc while a spoken reply is playing, and
-that press stops only the speech, leaving annotations in place. Cancelling held speech consumes that press without also dismissing the
+that press stops only the speech, leaving annotations in place. A drawing that was following the
+speech finishes at its own pace. Cancelling held speech consumes that press without also dismissing the
 typing box. With a few [shortcuts of your own](shortcut.md#your-own-shortcut), the app in front gets
 that press too.
 If Windows won't give Kumochi the Esc key when it needs it, the dock's panel opens and stays open

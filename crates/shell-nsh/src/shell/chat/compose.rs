@@ -6,7 +6,8 @@ use std::fmt;
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    AppName, ControlToBrain, ErrorKey, GestureId, RunId, RunOrigin, UserError, WorkingTask,
+    AppName, ControlToBrain, DataToShell, ErrorKey, GestureId, Phase, RunId, RunOrigin, UserError,
+    WorkingTask,
 };
 use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
@@ -14,7 +15,7 @@ use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::TaskReplacement;
+use kumochi_shell_core::runs::{Applied, TaskReplacement};
 use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
@@ -328,12 +329,16 @@ pub(super) struct Compose {
     pub(super) screen: Option<ScreenCheck>,
     /// The conversation whose message the check was last ticked for.
     pub(super) screen_at: Option<SlotKey>,
-    /// Conversations whose message lost its check, each until its own box ticks, unticks or sends:
-    /// the check can go while no box shows, and the person hears it once back there.
+    /// Conversations whose draft lost its check, each until its own box ticks or unticks, or the
+    /// draft is sent: a press that sends nothing leaves it. The check can go while no box shows, and
+    /// the person hears it once back there.
     pub(super) screen_gone: Vec<SlotKey>,
     /// A test's own switch, in place of the build's.
     #[cfg(test)]
     pub(super) typed_screen: Option<bool>,
+    /// What the newest pictured press pointed at, until its send goes on: it can wait for its pair
+    /// or for speech to end, and the pointer may be on another display by then.
+    pub(super) aim: Option<super::screen_send::Aim>,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
     /// The newest pictured send written, until it is refused.
@@ -403,6 +408,13 @@ impl super::Model {
 impl Shell {
     pub(in crate::platform::shell) fn open_session(&self) -> Option<Session> {
         self.session.clone().filter(Session::open)
+    }
+
+    /// Whether `generation` is the pair the shell holds, open or not. A closed one stays held until
+    /// its loss is heard, so what its brain said first still settles the turns sent on it. Sends and
+    /// output ask [`Self::open_session`].
+    pub(super) fn holds_pair(&self, generation: u64) -> bool {
+        (self.session.as_ref()).is_some_and(|session| session.generation() == generation)
     }
 
     pub(crate) fn compose(&mut self, visit: &Visit, input: Input, now: Instant) {
@@ -619,9 +631,34 @@ impl Shell {
         true
     }
 
-    /// The pair's turn answers that only the box's sends start.
-    pub(crate) fn compose_heard(&mut self, event: &LinkEvent) {
+    /// The pair's answers to the box's turns. `ran` is what `Runs` applied of a run state, which they do
+    /// only on an open pair: read once for both, so a pair closing meanwhile can't split them.
+    pub(crate) fn compose_heard(&mut self, event: &LinkEvent, ran: Option<&Applied>) {
+        let shown = self.chat.custody(|custody| {
+            custody.shown_stored(
+                |pair, run, hold| event.shows_stored(pair, run, hold),
+                |pair, thread| event.lists(pair, thread),
+            )
+        });
+        for (pair, run, gesture) in shown {
+            self.chat.runs_mut().turn_kept(run);
+            if let Some(gesture) = gesture {
+                self.hold.state.stored(pair, gesture);
+            }
+        }
         match *event {
+            // Home already, or stored: the loss mustn't say they are lost.
+            LinkEvent::Data {
+                generation,
+                message: DataToShell::HoldWords { gesture, .. },
+                ..
+            } if self.holds_pair(generation)
+                && (self.chat)
+                    .custody(|custody| custody.hears(gesture, generation))
+                    .is_none() =>
+            {
+                self.hold.state.discard_recovery(gesture);
+            }
             LinkEvent::TextReady { generation } => {
                 let ready = Heard::Ready { pair: generation };
                 (self.chat.0.borrow_mut()).box_heard(Some(ready), None);
@@ -634,13 +671,27 @@ impl Shell {
                 phase,
                 ref error,
                 origin,
-            } if self
-                .open_session()
-                .is_some_and(|s| s.generation() == generation) =>
-            {
+            } if self.holds_pair(generation) => {
                 let mut m = self.chat.0.borrow_mut();
-                let heard = (m.runs).heard(generation, run, thread, phase, error.as_ref(), origin);
+                let mut spoken = None;
+                if ran.is_none() {
+                    let custody = &mut m.compose.boxes.custody;
+                    if let Some(RunOrigin::Hold { gesture }) = origin {
+                        custody.hold_named(gesture, generation, run, thread);
+                    }
+                    spoken =
+                        (custody.spoken_as(generation, run)).filter(|_| phase != Phase::Thinking);
+                }
+                let heard = (m.runs)
+                    .heard(generation, run, thread, phase, error.as_ref(), origin)
+                    .map(|heard| if ran.is_some() { heard } else { heard.late() });
                 m.box_heard(heard, error.as_ref().map(UserError::key));
+                // Stored, or its words are here: the loss mustn't say they are lost.
+                if let Some(gesture) = spoken
+                    && m.compose.boxes.custody.hears(gesture, generation) != Some(false)
+                {
+                    self.hold.state.discard_recovery(gesture);
+                }
                 if let Some(RunOrigin::Typed { turn }) = origin {
                     m.carry_on_named(generation, turn);
                 }
@@ -650,10 +701,7 @@ impl Shell {
                 turn,
                 thread,
                 ref reason,
-            } if self
-                .open_session()
-                .is_some_and(|s| s.generation() == generation) =>
-            {
+            } if self.holds_pair(generation) => {
                 let mut m = self.chat.0.borrow_mut();
                 let stopped = m.runs.cancelled(turn);
                 // Every turn sent here is claimed, so custody brings its words home; `Runs` only

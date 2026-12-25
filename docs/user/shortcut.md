@@ -31,7 +31,8 @@ Kumochi** from the menu bar item.
   [input target](tasks.md), like an ordinary chat message. A hold can include a screenshot
   when supported and enabled in [Privacy](settings.md).
   [Speech input](voice.md) must already be installed; the shortcut never downloads a model.
-  You also need an [account](accounts.md) that is ready to answer; without one, Kumochi says
+  You also need an [account](accounts.md) or a [model on your own computer](local-chat.md) that is
+  ready to answer; without one, Kumochi says
   **No account is ready to answer. Open Settings → Connections to check or connect one.**
   If Kumochi only notices the hold as you release it, nothing was recorded and it says
   **Speech input failed. Try again.** Once the reply starts, Esc no longer cancels speech input.

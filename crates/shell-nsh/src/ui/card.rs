@@ -1,5 +1,6 @@
 //! The shared ground, its edge light and the peek's full-size, passive text.
 
+use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
@@ -14,7 +15,8 @@ use nsh_core::element::{
     run_on_main_thread, text, view, when,
 };
 use nsh_core::{
-    AccessibilityRole, GlassEffect, MacOsBackdrop, MacOsBackdropBlending, WindowsBackdrop,
+    AccessibilityRole, Bounds, GlassEffect, MacOsBackdrop, MacOsBackdropBlending, PointerEvents,
+    Points, WindowsBackdrop,
 };
 
 use crate::platform::shell::{DockGeometry, Hint, PeekCopy};
@@ -23,6 +25,9 @@ use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Size, Tone, length};
 use crate::ui::written;
 use crate::words::catalog;
+
+/// The least room beside the peek's words.
+const SIDE: f32 = 12.0;
 
 /// `layer` placed on the reveal's bounds, with the system's glass behind it while `glass` says so:
 /// one bound style part, so a moving reveal resolves one refinement a frame, glass or not.
@@ -128,9 +133,8 @@ pub(crate) fn contact(geometry: Signal<Option<DockGeometry>>, reveal: Reveal) ->
 }
 
 /// The hint's words and keycaps as items of one row, so a narrow peek or larger text wraps
-/// between words. The glance row follows it in flow, so a wrapped hint pushes it down and the
-/// card's clip lets it give way instead of overlapping.
-fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
+/// between words.
+fn hint_row(hint: &Hint) -> View {
     let words = |part: &str| {
         part.split_whitespace()
             .map(|word| text(word.to_owned()).into_element())
@@ -143,7 +147,7 @@ fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
         }
         keys.push(keycap(key.clone()).into_element());
     }
-    let row = view()
+    view()
         .flex_row()
         .flex_wrap()
         .justify_center()
@@ -156,7 +160,63 @@ fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
         .text_color(|| theme().foreground)
         .children(words(&hint.before))
         .children(keys)
-        .children(words(&hint.after));
+        .children(words(&hint.after))
+}
+
+/// Lays the shortcut hint out unseen at the peek's width, before the peek opens, and `report`s how
+/// much more than its one usual line it takes. The last hint stays while other words show, so the
+/// card keeps its height from one state to the next.
+pub(crate) fn measured_hint(
+    geometry: Signal<Option<DockGeometry>>,
+    shown: impl Fn() -> Option<Hint> + 'static,
+    report: impl Fn(u16) + Clone + 'static,
+) -> View {
+    let last = RefCell::new(None);
+    let hint = computed(move || {
+        if let Some(shown) = shown() {
+            last.replace(Some(shown));
+        }
+        last.borrow().clone()
+    });
+    let across = computed(move || geometry.get().map(|g| g.local_shape(g.shapes.card())[2]));
+    view()
+        .absolute()
+        .invisible()
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .style_with(move |s| match across.get() {
+            Some(across) => s.w(px(across - 2.0 * SIDE)),
+            None => s.hidden(),
+        })
+        .child(dynamic(move || {
+            let report = report.clone();
+            hint.with(|hint| {
+                hint.as_ref().map(|hint| {
+                    hint_row(hint).on_layout(move |frame: &Bounds<Points>| {
+                        // Hidden with the dock, it has no height, and the last one stands.
+                        if frame.size.height > px(0.0) {
+                            report(over_a_line(frame.size.height));
+                        }
+                    })
+                })
+            })
+        }))
+}
+
+/// How much taller than the first line's usual height `tall` is, in whole points.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "clamped to a u16"
+)]
+fn over_a_line(tall: Points) -> u16 {
+    let over = tall.0 - length(Size::LeadingBody, 20.0);
+    over.ceil().clamp(0.0, f32::from(u16::MAX)) as u16
+}
+
+/// The hint, and the glance row after it in flow, so a wrapped hint pushes it down.
+fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
     let word = text(move || copy.with(|c| c.second.clone()))
         .text_size(|| px(length(Size::TextCaption, 12.0)))
         .line_height(|| px(length(Size::LeadingCaption, 16.0)))
@@ -175,9 +235,9 @@ fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
     view()
         .absolute()
         .top(px(27.0))
-        .left(px(12.0))
-        .right(px(12.0))
-        .child(row)
+        .left(px(SIDE))
+        .right(px(SIDE))
+        .child(hint_row(hint))
         .child(glance)
 }
 
@@ -484,9 +544,10 @@ pub(crate) fn lines(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
+    use kumochi_shell_core::presence::geometry::Position;
+    use kumochi_shell_core::presence::geometry::peek::{DockArea, Visibility};
     use kumochi_shell_core::presence::kumo::Mood;
-    use nsh_core::element::{Component, NoEvent, Root, Scope, signal};
+    use nsh_core::element::{Component, JsEvent, NoEvent, Root, Scope, signal};
     use nsh_core::{ApproxTextEngine, AttributedText, Core, MountItem, Points, Size, TextEngine};
 
     use super::*;
@@ -539,6 +600,185 @@ pub(crate) mod tests {
         });
         core.mount_root(&Root::new::<Peek>(|| ()));
         core
+    }
+
+    thread_local! {
+        static HINT: std::cell::Cell<Option<Hint>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The dock's peek at rest, placed again as its hint asks.
+    struct Resting;
+
+    impl Component for Resting {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            // The dock is placed after its view mounts.
+            let geometry = signal(None);
+            nsh_core::element::spawn(async move { geometry.set(Some(placed())) });
+            let copy = signal(PeekCopy {
+                hint: HINT.take(),
+                second: "Voice on".into(),
+                dot: true,
+                model: "Example model".into(),
+                ..PeekCopy::default()
+            });
+            let card = computed(move || {
+                geometry.get().map(|g| {
+                    let [left, top, width, ..] = g.local_shape(g.shapes.card());
+                    [left, top, width]
+                })
+            });
+            view()
+                .size_full()
+                .child(measured_hint(
+                    geometry,
+                    move || copy.with(|c| c.hint.clone()),
+                    move |taller| {
+                        let area = DockArea {
+                            taller,
+                            ..placed().area
+                        };
+                        let open = Some(Visibility::Open);
+                        geometry.set(DockGeometry::new(Position::TopCenter, area, 1.0, open));
+                    },
+                ))
+                .child(lines(
+                    card,
+                    computed(move || copy.get()),
+                    Reveal::new(geometry, None),
+                    |_| {},
+                ))
+        }
+    }
+
+    /// All that is mounted once the hint's height is told and the card placed again.
+    fn settled(core: &mut Core<ApproxTextEngine>) -> Vec<MountItem> {
+        let mut items = core.commit().expect("the peek mounted").items;
+        loop {
+            let mut events = Vec::new();
+            core.take_events(&mut events);
+            for event in events {
+                if let JsEvent::Event(id, kind, payload) = event {
+                    core.component_event(id, kind, &payload);
+                }
+            }
+            core.run_component_tasks();
+            let Some(more) = core.commit() else { break };
+            items.extend(more.items);
+        }
+        items
+    }
+
+    thread_local! {
+        static TOLD: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A dock that hides as soon as its hint's height is told.
+    struct Hiding;
+
+    impl Component for Hiding {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let geometry = signal(None);
+            nsh_core::element::spawn(async move { geometry.set(Some(placed())) });
+            measured_hint(
+                geometry,
+                || Some(wrapping()),
+                move |taller| {
+                    TOLD.with_borrow_mut(|told| told.push(taller));
+                    geometry.set(None);
+                },
+            )
+        }
+    }
+
+    fn wrapping() -> Hint {
+        Hint {
+            before: "Hold".into(),
+            keys: ["Control", "Command"].map(Into::into).into(),
+            join: "+".into(),
+            after: "to speak, double tap to write".into(),
+        }
+    }
+
+    /// Mutation: tell a hidden hint's height.
+    #[test]
+    fn a_hidden_dock_keeps_the_height_its_hint_needs() {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Hiding>(|| ()));
+        settled(&mut core);
+        assert_eq!(TOLD.take(), [24]);
+    }
+
+    /// The peek's height, and how far under its last words the card ends.
+    fn resting(keys: [&str; 2], after: &str, scale: f32) -> [f32; 2] {
+        HINT.set(Some(Hint {
+            before: "Hold".into(),
+            keys: keys.map(Into::into).into(),
+            join: "+".into(),
+            after: after.into(),
+        }));
+        let window = Size::new(Points(584.0), Points(656.0));
+        let mut core = Core::new(ApproxTextEngine, window);
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.set_font_scale(scale);
+        core.set_environment(nsh_core::element::Environment {
+            window,
+            font_scale: scale,
+            ..Default::default()
+        });
+        core.mount_root(&Root::new::<Resting>(|| ()));
+        let items = settled(&mut core);
+        let model = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == "Example model" => Some(*id),
+                _ => None,
+            })
+            .expect("the model's name");
+        let card = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some(DEFAULT_ASSISTANT_NAME) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the card");
+        let [card, model] = [card, model].map(|id| {
+            let at = core.measure(id).expect("laid out");
+            [at.page.y.0, at.frame.size.height.0]
+        });
+        [card[1], card[0] + card[1] - model[0] - model[1]]
+    }
+
+    /// The card is as tall as a wrapped hint needs, so the voice word and the model's name under it
+    /// are whole, and as tall as ever where the hint fits one line.
+    /// Mutations: place the card without the hint's lines; make every card taller.
+    #[test]
+    fn a_wrapped_hint_never_cuts_the_words_under_it() {
+        let [usual, foot] = resting(["Ctrl", "Alt"], "to speak", 1.0);
+        assert_eq!(usual, 92.0);
+        for scale in [1.0, 1.25, 1.5, 2.0, 2.25] {
+            let [tall, under] = resting(
+                ["Control", "Command"],
+                "to speak, double tap to write",
+                scale,
+            );
+            assert!(tall > usual, "the hint wraps at {scale}×");
+            assert!(under >= 4.0, "{under} under the words at {scale}×");
+            if scale <= 1.0 {
+                assert_eq!(under, foot, "as much room as under one line");
+            }
+        }
     }
 
     /// Every sentence a refused hold can end on.
@@ -611,12 +851,13 @@ pub(crate) mod tests {
     }
 
     /// Every sentence the peek shows on two lines: why a hold's screen was left out, or a drawing's.
-    const NOTICES: [Text; 10] = [
+    const NOTICES: [Text; 11] = [
         Text::ScreenNotIncludedModel,
         Text::ScreenNotIncludedNotReady,
         Text::ScreenNotIncludedNothingThere,
         Text::ScreenNotIncludedCantShare,
         Text::ScreenNotIncludedPictureTooLarge,
+        Text::ScreenNotIncludedMirrored,
         Text::ScreenNotIncludedTurnedOff,
         Text::ShowScreenChanged,
         Text::DrawingReplacementFailed,

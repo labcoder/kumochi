@@ -649,7 +649,12 @@ thread_local! {
     static GENERAL_PRESSES: std::cell::RefCell<Vec<SettingsPress>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn mounted_general(
+/// What General's fields and tabs, as [`mounted_general`] mounted them, sent since the last look.
+pub(super) fn general_presses() -> Vec<SettingsPress> {
+    GENERAL_PRESSES.take()
+}
+
+pub(super) fn mounted_general(
     shell: &mut Shell,
 ) -> (
     nsh_core::Core<nsh_core::ApproxTextEngine>,
