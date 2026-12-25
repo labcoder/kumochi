@@ -3911,8 +3911,9 @@ being chosen; nor is it while Chat is open as a window, which no capture covers 
 A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
 same model included. One line says so, whatever the cause; its text stays mounted, so a screen reader
 hears it change, once a conversation (`said_once`). Windows says nothing for a box that mounts with the
-line already up. It stays with its conversation until that
-box ticks, unticks or sends, so a check dropped while Settings shows is still told on return. A committed clear of Kumo's chat drops it the same way while
+line already up. It stays with its conversation's draft until that
+box ticks or unticks, or the draft's frame goes (`Model::sent`), so a check dropped while Settings shows is
+still told on return, and a press that asks about a working task, or is refused, leaves it. A committed clear of Kumo's chat drops it the same way while
 that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
 its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
 nothing. A press carries the check its box showed (`Seen`), so one
