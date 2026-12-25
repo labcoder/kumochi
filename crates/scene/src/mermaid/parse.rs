@@ -382,11 +382,14 @@ impl<'a> Parser<'a, '_> {
             self.read.spaces();
             header
         } else {
-            // The `;` that closes an entity code doesn't end the statement.
+            // Only the `;` that closes an entity code a label can show doesn't end the statement.
             let rest = self.read.rest();
             let mut after = rest;
             while let Some(next) = after.chars().next().filter(|c| !"[;\n".contains(*c)) {
-                after = split_entity(after).map_or(&after[next.len_utf8()..], |(_, after)| after);
+                after = match split_entity(after) {
+                    Some((Some(_), after)) => after,
+                    _ => &after[next.len_utf8()..],
+                };
             }
             let length = rest.len() - after.len();
             let header = &rest[..length];

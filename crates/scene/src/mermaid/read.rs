@@ -498,8 +498,8 @@ fn decode(content: &str) -> Result<String, ErrorCode> {
     let mut text = String::with_capacity(content.len());
     let mut rest = content;
     while let Some(next) = rest.chars().next() {
-        if let Some((code, after)) = split_entity(rest) {
-            text.push(character(code).ok_or(ErrorCode::Unsupported)?);
+        if let Some((character, after)) = split_entity(rest) {
+            text.push(character.ok_or(ErrorCode::Unsupported)?);
             rest = after;
         } else {
             text.push(next);
@@ -509,18 +509,21 @@ fn decode(content: &str) -> Result<String, ErrorCode> {
     Ok(text)
 }
 
-/// An entity code at the start of `rest`, such as `&amp;`, `&#35;` or Mermaid's own `#quot;`,
-/// and what follows it.
-pub(super) fn split_entity(rest: &str) -> Option<(&str, &str)> {
+/// The character of an entity code at the start of `rest`, such as `&amp;`, `&#35;` or Mermaid's
+/// own `#quot;`, and what follows it. `None` for the character of a code labels refuse.
+pub(super) fn split_entity(rest: &str) -> Option<(Option<char>, &str)> {
     let code = rest
         .strip_prefix("&#")
         .or_else(|| rest.strip_prefix(['&', '#']))?;
     let after = code.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
-    (after.len() < code.len() && after.starts_with(';'))
-        .then(|| rest.split_at(rest.len() - after.len() + 1))
+    let after = after
+        .strip_prefix(';')
+        .filter(|_| after.len() < code.len())?;
+    Some((character(&rest[..rest.len() - after.len()]), after))
 }
 
-/// The character an entity code names; `None` for one that is unknown or breaks or controls text.
+/// The character an entity code names; `None` for one that is unknown, breaks or controls text, or
+/// that XML can't hold.
 fn character(code: &str) -> Option<char> {
     let named = match code.trim_start_matches(['&', '#']) {
         "amp;" => '&',
@@ -535,8 +538,9 @@ fn character(code: &str) -> Option<char> {
                 Some(hex) => u32::from_str_radix(hex, 16),
                 None => number.parse(),
             };
-            return char::from_u32(value.ok()?)
-                .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'));
+            return char::from_u32(value.ok()?).filter(|c| {
+                !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}')
+            });
         }
     };
     (!code.starts_with("&#")).then_some(named)
@@ -660,6 +664,7 @@ mod tests {
             "#10;",
             "&#x7f;",
             "&#x2028;",
+            "#65535;",
             "&#xD800;",
             "&#x110000;",
             "&#99999999999;",

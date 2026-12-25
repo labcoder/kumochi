@@ -901,11 +901,18 @@ fn everyday_forms_draw_the_same_picture_as_the_plain_chart() {
 }
 
 #[test]
-fn an_entity_in_a_bare_group_title_does_not_end_it() {
-    let items = drawn("flowchart TB\nsubgraph Q &amp; A; B\nend\n");
-    labelled(&items, "Q & A");
-    labelled(&items, "B");
-    assert_eq!(items, drawn("flowchart TB\nsubgraph \"Q & A\"\nB\nend\n"));
+fn only_an_entity_keeps_a_bare_group_title_open_at_its_semicolon() {
+    for (header, title) in [
+        ("Q &amp; A;", "Q & A"),
+        ("Team R&D;", "Team R&D"),
+        ("Step #1;", "Step #1"),
+    ] {
+        let items = drawn(&format!("flowchart TB\nsubgraph {header} B[Box]\nend\n"));
+        labelled(&items, title);
+        labelled(&items, "Box");
+        let quoted = format!("flowchart TB\nsubgraph \"{title}\"\nB[Box]\nend\n");
+        assert_eq!(items, drawn(&quoted), "{header}");
+    }
 }
 
 #[test]
