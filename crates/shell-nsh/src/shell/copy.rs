@@ -519,6 +519,7 @@ impl<'a> Key<'a> {
                             | Text::ScreenNotIncludedNothingThere
                             | Text::ScreenNotIncludedCantShare
                             | Text::ScreenNotIncludedPictureTooLarge
+                            | Text::ScreenNotIncludedMirrored
                             | Text::ScreenNotIncludedTurnedOff
                             | Text::ShowScreenChanged
                     )

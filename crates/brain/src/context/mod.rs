@@ -522,6 +522,9 @@ impl ModelRequest {
             Screen::PictureNotIncluded(ScreenClass::Changed) => {
                 localized_line("screen-display-changed", None)
             }
+            Screen::PictureNotIncluded(ScreenClass::Mirrored) => {
+                localized_line("screen-display-mirrored", None)
+            }
             // A screen hold never closes with the last three, which describe one window.
             Screen::PictureNotIncluded(
                 ScreenClass::NotReady

@@ -100,7 +100,7 @@ pub(crate) enum Refusal {
     Reused,
     /// A newer generation was already spent in this worker.
     Stale,
-    /// The display no longer has the requested physical bounds.
+    /// The display no longer has the requested physical bounds, or isn't the one the shell named.
     DisplayChanged,
     /// The requested bounds are empty, overflow or exceed the size cap.
     Invalid,
@@ -131,9 +131,11 @@ pub(crate) enum Refusal {
     /// The system hasn't granted Kumochi screen capture, or the user declined it. Unlike
     /// `Unsupported`, a grant can come later. Appended.
     NotPermitted,
-    /// No display a capture may sample holds the point: it's on none that maps to physical
-    /// pixels exactly, or on a mirrored one. Appended.
+    /// The point is on no display that maps to physical pixels exactly, and the shell named none.
+    /// Appended.
     Layout,
+    /// The display the shell named is in a mirroring set, which isn't captured. Appended.
+    Mirrored,
 }
 
 /// A complete, valid frame's description; the pixels stay in the worker.

@@ -641,6 +641,7 @@ impl Brain {
         server: Option<(LoopbackEndpoint, LocalModelId)>,
         context: u32,
     ) -> Result<(), Full> {
+        self.local.cancel_check();
         self.local.retire();
         self.local.slug = server
             .as_ref()

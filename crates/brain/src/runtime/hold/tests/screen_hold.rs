@@ -134,6 +134,7 @@ fn visible_release(points: i32) -> ControlToBrain {
         t_qpc: 100,
         excluded_qpc: 200,
         pointer: ReleasePointer(PhysicalPoint([5, 5])),
+        display: None,
         ink: Box::new(VisibleTrail {
             display: DisplayRef(PhysicalRect {
                 origin: [0, 0],
@@ -313,7 +314,7 @@ async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release()
 #[tokio::test]
 async fn visible_release_preserves_the_hold_gate_and_worker_opacity() {
     use kumochi_protocol::geometry::{
-        DisplayRef, PhysicalRect, VisiblePath, VisiblePoint, VisibleTrail,
+        DisplayId, DisplayRef, PhysicalRect, VisiblePath, VisiblePoint, VisibleTrail,
     };
 
     let scratch = Scratch::new("screen-hold-visible-release");
@@ -347,6 +348,7 @@ async fn visible_release_preserves_the_hold_gate_and_worker_opacity() {
         t_qpc: 100,
         excluded_qpc: 200,
         pointer: ReleasePointer(point),
+        display: DisplayId::new(5),
         ink: Box::new(trail.clone()),
         notice: Some(kumochi_protocol::message::NoticeRevision::FIRST),
     };
@@ -361,13 +363,17 @@ async fn visible_release_preserves_the_hold_gate_and_worker_opacity() {
     let Request::DisplayVisible {
         ink: actual,
         point: at,
+        display,
         excluded,
         ..
     } = request
     else {
         panic!("not the visible display: {request:?}");
     };
-    assert_eq!((actual, at, excluded), (trail, point, 200));
+    assert_eq!(
+        (actual, at, display, excluded),
+        (trail, point, DisplayId::new(5), 200)
+    );
     assert!(brain.hold_control(&message, &mut link).unwrap());
     assert!(
         controls(&mut output).is_empty(),

@@ -11,6 +11,7 @@ fn display(id: u64, point: PhysicalPoint, ink: Vec<PhysicalPoint>) -> Request {
         key: key(id),
         ticket: TicketWire::new(CaptureId(id), id, [91; 16], 30_000, FAR),
         point,
+        display: None,
         excluded: 5,
         ink: PointerPath(ink),
     }
@@ -30,6 +31,7 @@ fn visible_display(id: u64, end: i32) -> Request {
         key: key(id),
         ticket: TicketWire::new(CaptureId(id), id, [91; 16], 30_000, FAR),
         point: PhysicalPoint([-3, 1]),
+        display: None,
         excluded: 5,
         ink: VisibleTrail {
             display: DisplayRef(DISPLAY),
@@ -78,6 +80,27 @@ fn the_worker_refuses_out_of_display_ink_and_seals_valid_ink_at_its_original_opa
         "half-opacity pink over gray, allowing for JPEG: {pixel:?}"
     );
     rig.scrubbed();
+    rig.finish();
+}
+
+/// The worker hands the capturer the display each kind of release named.
+/// Mutation: pass none from the actor or the capture thread.
+#[test]
+fn a_release_s_display_reaches_the_capturer() {
+    let rig = Rig::start(None, None, None);
+    let mut opaque = display(1, PhysicalPoint([1, 1]), Vec::new());
+    let mut visible = visible_display(2, -1);
+    for request in [&mut opaque, &mut visible] {
+        let (Request::Display { display, .. } | Request::DisplayVisible { display, .. }) = request
+        else {
+            unreachable!("a display capture");
+        };
+        *display = GONE;
+    }
+    for (id, request) in [(1, opaque), (2, visible)] {
+        rig.send(id, &request);
+        assert_eq!(rig.reply(), (id, Reply::Refused(Refusal::DisplayChanged)));
+    }
     rig.finish();
 }
 

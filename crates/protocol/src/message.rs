@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Secret;
 use crate::geometry::{
-    PhysicalPoint, PhysicalRect, PointerPath, ReleasePointer, VisibleTrail, WindowRef,
+    DisplayId, PhysicalPoint, PhysicalRect, PointerPath, ReleasePointer, VisibleTrail, WindowRef,
 };
 pub use kumochi_scene::display::TextMetricsV1;
 
@@ -263,6 +263,8 @@ pub struct TypedRelease {
     pub excluded_qpc: u64,
     /// The pointer at send, which picks the display.
     pub pointer: ReleasePointer,
+    /// The display under that pointer as the shell read it; none where the system names none.
+    pub display: Option<DisplayId>,
     /// The offer revision the screen check was ticked under.
     pub notice: NoticeRevision,
 }
@@ -743,6 +745,8 @@ pub enum ControlToBrain {
         excluded_qpc: u64,
         /// The pointer at release, which picks the display.
         pointer: ReleasePointer,
+        /// The display under that pointer as the shell read it; none where the system names none.
+        display: Option<DisplayId>,
         /// The visible trail and its display. An empty path means no ink.
         ink: Box<VisibleTrail>,
         /// The offer the hold was armed under.
@@ -1244,6 +1248,8 @@ pub enum ScreenClass {
     Changed,
     /// The hold's thread is pinned to a model that can't be sent images. Appended.
     ModelCantSee,
+    /// The display under the pointer is mirrored, and one can't be captured yet. Appended.
+    Mirrored,
 }
 
 /// The image gate's state, for the standing notice and for which hold message the shell sends.

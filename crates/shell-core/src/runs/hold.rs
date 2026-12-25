@@ -1,4 +1,6 @@
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer, VisibleTrail};
+use kumochi_protocol::geometry::{
+    DisplayId, PhysicalPoint, PointerPath, ReleasePointer, VisibleTrail,
+};
 use kumochi_protocol::message::{
     ConnectionKind, ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelChoice, ModelName,
     ModelSlug, NoticeRevision, Phase, RunId, RunOrigin, SavedChoice, ScreenClass, ScreenHolds,
@@ -33,7 +35,8 @@ pub struct HoldRelease {
 
 pub enum HoldInk {
     Opaque(PointerPath),
-    Visible(VisibleTrail),
+    /// The visible trail, and the display the release names.
+    Visible(VisibleTrail, Option<DisplayId>),
 }
 
 /// What a screen hold's own line says.
@@ -491,12 +494,13 @@ impl Runs {
                 path,
                 notice,
             },
-            HoldInk::Visible(ink) => ControlToBrain::ScreenReleaseVisible {
+            HoldInk::Visible(ink, display) => ControlToBrain::ScreenReleaseVisible {
                 gesture,
                 lease,
                 t_qpc,
                 excluded_qpc,
                 pointer: ReleasePointer(pointer),
+                display,
                 ink: Box::new(ink),
                 notice,
             },
