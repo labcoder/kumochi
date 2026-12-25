@@ -124,6 +124,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Microphone(_) => "microphone settings",
         Next::Document(_) => "open a document",
         Next::Login(_) => "sign-in entry",
+        Next::Monitors(_) => "list the monitors",
         Next::ProfileFolder => "open the profile folder",
         Next::Listen(_) => "listen",
         Next::Join(_) => "join",
