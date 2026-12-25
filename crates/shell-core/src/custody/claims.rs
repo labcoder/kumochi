@@ -72,6 +72,12 @@ impl Custody {
                 }
                 return told;
             }
+            Heard::Unkept { pair, run } => {
+                if let Some(at) = self.claim(pair, run) {
+                    self.claims[at].unkept = true;
+                }
+                return told;
+            }
             Heard::Answering { pair, run, thread }
             | Heard::Ended {
                 pair,
@@ -335,7 +341,11 @@ impl Custody {
         let Some((slot, mint)) = self.minting(claim.slot) else {
             return;
         };
+        let joins = slot.joins();
         let write = slot.home(claim.spent, why, claim.sent, || mint.write());
+        if why == Why::NotSent && !joins {
+            slot.turned_down(None);
+        }
         told.push(Told::Home {
             slot: claim.slot,
             why,
@@ -372,8 +382,8 @@ impl Custody {
 
     /// The pair closed: unconfirmed promotions go back to their New drafts first, so a thread
     /// number the next brain reuses never shows them, then its waiting permits are released as
-    /// refused and every claim on it comes home as delivery unknown. Nothing is sent. A hold on it
-    /// ends locally.
+    /// refused and every claim on it comes home as delivery unknown, or as not sent once the brain said
+    /// it didn't keep a typed one. Nothing is sent. A hold on it ends locally.
     pub fn lost(&mut self, pair: u64) -> (Vec<Told>, Retirement) {
         let mut told = Vec::new();
         while let Some(at) = self.provisional.iter().position(|p| p.pair == pair) {
@@ -404,7 +414,13 @@ impl Custody {
         self.claims = kept;
         self.settle(&mut told);
         for claim in lost {
-            self.home(claim, Why::DeliveryUnknown, &mut told);
+            // The loss itself tells the peek that a hold's words weren't sent.
+            let why = if claim.unkept && claim.spoken.is_none() {
+                Why::NotSent
+            } else {
+                Why::DeliveryUnknown
+            };
+            self.home(claim, why, &mut told);
         }
         (told, self.lose(pair))
     }

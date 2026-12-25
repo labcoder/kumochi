@@ -1472,13 +1472,15 @@ impl Shell {
                 kept,
             } => {
                 if self.holds_pair(generation) {
-                    if kept {
+                    let pair = generation;
+                    let heard = if kept {
                         m.runs.turn_kept(run);
-                        let pair = generation;
-                        m.box_heard(Some(Heard::Kept { pair, run }), None);
+                        Heard::Kept { pair, run }
                     } else {
                         m.runs.turn_unkept(run);
-                    }
+                        Heard::Unkept { pair, run }
+                    };
+                    m.box_heard(Some(heard), None);
                 }
                 return None;
             }

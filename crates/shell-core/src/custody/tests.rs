@@ -611,6 +611,133 @@ fn an_unkept_new_turn_returns_to_the_provisional_slot_that_sent_it() {
     assert_eq!(parked(&c, second), "two");
 }
 
+/// The brain's word that it didn't keep a turn stands if it is lost before the failure: a typed turn's
+/// words go back to their New draft as not sent, unless an unanswered erase may have taken them. Another
+/// pair's word says nothing of it, and a hold's loss tells the peek itself. Mutations: forget the word;
+/// take another pair's; say it of a hold.
+#[test]
+fn an_unkept_turn_lost_before_its_failure_comes_home_as_not_sent() {
+    let run = RunId(5);
+    let (not_sent, unknown) = (Back::Turn(None), Back::Unknown);
+    for (pair, erase, says) in [
+        (PAIR, false, Some((Why::NotSent, not_sent))),
+        (PAIR + 1, false, Some((Why::DeliveryUnknown, unknown))),
+        (PAIR, true, None),
+    ] {
+        let case = format!("pair {pair}, erase {erase}");
+        let mut c = Custody::default();
+        let new = new_sent(&mut c);
+        assert_eq!(c.heard(named(1, 5, T)), [moved(new, SlotKey::Task(T))]);
+        assert_eq!(c.heard(Heard::Unkept { pair, run }), NOTHING, "{case}");
+        if erase {
+            c.forget_sent(None);
+        }
+        let mut back = vec![moved(SlotKey::Task(T), new)];
+        back.extend(says.map(|(why, _)| Told::Home {
+            slot: new,
+            why,
+            write: None,
+            from: Field::Box,
+            kind: Kind::Plain,
+        }));
+        assert_eq!(c.lost(PAIR).0, back, "{case}");
+        assert_eq!(c.given_back(new), says.map(|(_, back)| back), "{case}");
+        assert_eq!(parked(&c, new), if erase { "" } else { "one" }, "{case}");
+        assert_eq!(c.lost(PAIR).0, NOTHING, "{case}: once");
+    }
+    let mut c = heard_on(SlotKey::Kumo);
+    let _ = c.adopted(G, PAIR, tail(5));
+    assert_eq!(c.heard(Heard::Unkept { pair: PAIR, run }), NOTHING);
+    let told = c.lost(PAIR).0;
+    let home = (SlotKey::Kumo, Why::DeliveryUnknown, "spoken".to_owned());
+    assert_eq!(spoken(&c, &told), Some(home), "a hold's");
+    assert_eq!(c.given_back(SlotKey::Kumo), Some(Back::Hold));
+}
+
+/// Words lost after the brain said it didn't keep them say so only where nothing is said yet: joining
+/// others behind Restore, or beside a fill on its way, they leave the brain's reason. Words that may be
+/// delivered win over both, in either order, and go on saying so once restored, until the history is
+/// cleared. Mutations: say "not sent" wherever they land; keep the first words' line; let a reason
+/// replace the unknown; drop it at the Restore.
+#[test]
+fn unkept_words_that_join_others_leave_what_those_already_say() {
+    const KUMO: SlotKey = SlotKey::Kumo;
+    let reason = Some(kumochi_protocol::message::ErrorKey::ModelUnavailable);
+    let unkept = |run| Heard::Unkept {
+        pair: PAIR,
+        run: RunId(run),
+    };
+    let sure = (Some(Why::NotSent), reason, Back::Turn(reason));
+    let unsure = (Some(Why::DeliveryUnknown), None, Back::Unknown);
+    for (first, second, says) in [
+        ("refused", "unkept", sure),
+        ("unknown", "unkept", unsure),
+        ("unkept", "unknown", unsure),
+        ("refused", "unknown", unsure),
+    ] {
+        let case = format!("{first}, then {second}");
+        let mut c = Custody::default();
+        let field = typed(boxed(&mut c, 1, KUMO), 1);
+        let field = typed(send(&mut c, field, 1), 1);
+        assert_eq!(c.heard(named(1, 5, MAIN)), NOTHING);
+        let field = send(&mut c, field, 2);
+        assert_eq!(c.heard(named(2, 6, MAIN)), NOTHING);
+        if first == "refused" {
+            let told = c.heard_under(ended(5, MAIN, End::Unkept), reason, |_| false);
+            assert_eq!(home_write(told), None, "{case}: it waits behind Restore");
+            c.turned_down(KUMO, reason);
+        }
+        for (run, what) in [(5, first), (6, second)] {
+            if what == "unkept" {
+                assert_eq!(c.heard(unkept(run)), NOTHING, "{case}");
+            }
+        }
+        assert_eq!(home_write(c.lost(PAIR).0), None, "{case}");
+        let (why, held_for, back) = says;
+        assert_eq!((c.held(KUMO), c.held_for(KUMO)), (why, held_for), "{case}");
+        if says == unsure {
+            c.turned_down(KUMO, reason);
+            assert_eq!(c.held_for(KUMO), None, "{case}: a later reason");
+        }
+        let restore = c.restore(field, "").expect("restores");
+        assert_eq!(restore.words, "one\n\ntwo", "{case}");
+        let _ = apply(&mut c, &restore);
+        assert_eq!(c.given_back(KUMO), Some(back), "{case}: restored");
+        let _ = c.veto(Veto::ClearMain);
+        let after = (says == sure).then_some(back);
+        assert_eq!(c.given_back(KUMO), after, "{case}: cleared");
+    }
+
+    for (word, says) in [("unkept", sure), ("unknown", unsure)] {
+        let mut c = Custody::default();
+        let field = typed(boxed(&mut c, 1, KUMO), 1);
+        let field = typed(send(&mut c, field, 1), 1);
+        assert_eq!(c.heard(named(1, 5, MAIN)), NOTHING);
+        if word == "unkept" {
+            assert_eq!(c.heard(unkept(5)), NOTHING);
+        }
+        let fill = (c.spoken_home(KUMO, "spoken".into(), &CLOUD)).expect("offered");
+        c.turned_down(KUMO, reason);
+        assert_eq!(home_write(c.lost(PAIR).0), None, "{word}: behind the fill");
+        assert_eq!(c.answered(fill.id, Answer::Declined(field)), None);
+        let (why, held_for, back) = says;
+        let joined = "the fill, once it joins";
+        assert_eq!(
+            (c.held(KUMO), c.held_for(KUMO)),
+            (why, held_for),
+            "{word}: {joined}"
+        );
+        let restore = c.restore(field, "").expect("restores");
+        assert_eq!(c.spoken_home(KUMO, "later".into(), &CLOUD), None);
+        let field = apply(&mut c, &restore);
+        assert_eq!(c.given_back(KUMO), Some(back), "{word}: restored");
+        let rest = c.restore(field, "").expect("what joined meanwhile");
+        let _ = apply(&mut c, &rest);
+        let still = (says == unsure).then_some(back);
+        assert_eq!(c.given_back(KUMO), still, "{word}: and the rest");
+    }
+}
+
 /// A turn the model server on this computer never had, and the brain never kept, goes back to New as
 /// not sent, its words still that model's. Mutation: treat it as any unkept end.
 #[test]
