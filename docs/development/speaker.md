@@ -41,7 +41,8 @@ The queued worker has a separate retirement report for the brain's synthesis win
 The NativeShell Voice preview reserves one Plain queue on an idle pair, independent of the
 Talk-back preference. On a Conducted pair that means between narration runs: the last run's
 exact `RunEnd`, its queued quiet receipt where it owes one, its promise handed off, and no
-pending delivery. The preview then speaks plainly and exclusively, and narration resumes after
+pending delivery. A local `Stop` and that `RunEnd` together also hand the promise off, in
+either order. The preview then speaks plainly and exclusively, and narration resumes after
 it. It owns a transient speech ID and cannot displace another run. The ordinary
 queued PCM, retirement, revoke and quiet receipts carry the sample. Terminal control cannot
 release the speaker until its exact data end and a queued quiet receipt. A local deadline ends
@@ -214,6 +215,11 @@ fallback even when a device opens as virtual pacing exhausts it. Retirement stil
 keeps the existing rebuild grace. Ready PCM arms the hold during a pending device
 open, so expiry can release it to virtual pacing without another packet; on a reply's first
 open, that pacing still waits for the open or its retry time.
+With no device at all, the first or a replacement, an allowed line is dropped at once and its
+step ends unheard, even before its sound is made, so the next narrated step doesn't wait out
+the sentence in silence. Sound that arrives for it later is taken, credited and never played. While
+a device is opening, a retry included, or being replaced, the line is kept. Ordinary speech keeps
+its virtual pacing.
 Missing owner, backend startup failure and worker exit
 are reported to the pair's bridge, which supplies keyed Unavailable when there's no
 onset to preserve. An ordered Applied for the exact binding lets the bridge send

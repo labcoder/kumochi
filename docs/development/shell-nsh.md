@@ -5449,11 +5449,13 @@ frame that drew it. Shader views on their own visual (OSC-1683) build on this.
 
 A fill shader in a see-through window of the app's own, such as Kumo's cloud in the dock, can
 present its frames to a DirectComposition visual of its own (`shader/host.rs`). It does so once
-it has stayed put for 500 ms (`SETTLED`) and shown two new frames there: hosting makes a swap chain
-and a move ends it, so a fill that only pauses is drawn all the way. The window composes the visual where the
-view is, as it would a web view, and a frame where only the shader changed draws nothing of the
-window: no Direct2D pass, `EndDraw` or `Present1`. The window's pass decides, from what it
-already knows: the fill draws nothing else (no content, children, border or overflow), its
+it has kept drawing new frames in one place for 500 ms (`SETTLED`). A gap of 100 ms or more
+between two frames starts the count again (`PAUSED`). Hosting makes a swap chain and a move
+ends it, so a fill that only pauses on its way is drawn all the way, and so is one that rests and
+changes for a moment now and then, as Kumo does on the open peek when he blinks or a pull begins.
+The window composes the visual where the view is, as it would a web view, and a frame where only
+the shader changed draws nothing of the window: no Direct2D pass, `EndDraw` or `Present1`. The
+window's pass decides, from what it already knows: the fill draws nothing else (no content, children, border or overflow), its
 frames have the placement's pixels, the clips around it are rectangles and it isn't turned,
 no view reads what is behind it, and its frames are shared with the window's device. The main
 window never hosts. A frame that finds it moved, resized or no longer eligible sends its frames
