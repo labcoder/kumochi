@@ -193,7 +193,10 @@ pub(crate) fn measured_hint(
             hint.with(|hint| {
                 hint.as_ref().map(|hint| {
                     hint_row(hint).on_layout(move |frame: &Bounds<Points>| {
-                        report(over_a_line(frame.size.height));
+                        // Hidden with the dock, it has no height, and the last one stands.
+                        if frame.size.height > px(0.0) {
+                            report(over_a_line(frame.size.height));
+                        }
                     })
                 })
             })
@@ -573,13 +576,17 @@ pub(crate) mod tests {
     }
 
     fn placed() -> DockGeometry {
-        DockGeometry::new(
-            Position::TopCenter,
-            [0, 0, 1600, 900],
-            1.0,
-            Some(Visibility::Open),
-        )
-        .expect("the desktop fits the peek")
+        sized_for(1.0)
+    }
+
+    /// The open peek on a dock sized for `text`.
+    fn sized_for(text: f32) -> DockGeometry {
+        let area = DockArea {
+            text: TextSize::new(text),
+            ..[0, 0, 1600, 900].into()
+        };
+        DockGeometry::new(Position::TopCenter, area, 1.0, Some(Visibility::Open))
+            .expect("the desktop fits the peek")
     }
 
     struct Peek;
@@ -631,7 +638,8 @@ pub(crate) mod tests {
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             // The dock is placed after its view mounts.
             let geometry = signal(None);
-            nsh_core::element::spawn(async move { geometry.set(Some(placed())) });
+            let placed = sized_for(untracked(font_scale));
+            nsh_core::element::spawn(async move { geometry.set(Some(placed)) });
             let copy = signal(PeekCopy {
                 hint: HINT.take(),
                 second: "Voice on".into(),
@@ -653,7 +661,7 @@ pub(crate) mod tests {
                     move |taller| {
                         let area = DockArea {
                             taller,
-                            ..placed().area
+                            ..placed.area
                         };
                         let open = Some(Visibility::Open);
                         geometry.set(DockGeometry::new(Position::TopCenter, area, 1.0, open));
@@ -666,6 +674,68 @@ pub(crate) mod tests {
                     |_| {},
                 ))
         }
+    }
+
+    /// All that is mounted once the hint's height is told and the card placed again.
+    fn settled(core: &mut Core<ApproxTextEngine>) -> Vec<MountItem> {
+        let mut items = core.commit().expect("the peek mounted").items;
+        loop {
+            let mut events = Vec::new();
+            core.take_events(&mut events);
+            for event in events {
+                if let JsEvent::Event(id, kind, payload) = event {
+                    core.component_event(id, kind, &payload);
+                }
+            }
+            core.run_component_tasks();
+            let Some(more) = core.commit() else { break };
+            items.extend(more.items);
+        }
+        items
+    }
+
+    thread_local! {
+        static TOLD: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A dock that hides as soon as its hint's height is told.
+    struct Hiding;
+
+    impl Component for Hiding {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let geometry = signal(None);
+            nsh_core::element::spawn(async move { geometry.set(Some(placed())) });
+            measured_hint(
+                geometry,
+                || Some(wrapping()),
+                move |taller| {
+                    TOLD.with_borrow_mut(|told| told.push(taller));
+                    geometry.set(None);
+                },
+            )
+        }
+    }
+
+    fn wrapping() -> Hint {
+        Hint {
+            before: "Hold".into(),
+            keys: ["Control", "Command"].map(Into::into).into(),
+            join: "+".into(),
+            after: "to speak, double tap to write".into(),
+        }
+    }
+
+    /// Mutation: tell a hidden hint's height.
+    #[test]
+    fn a_hidden_dock_keeps_the_height_its_hint_needs() {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Hiding>(|| ()));
+        settled(&mut core);
+        assert_eq!(TOLD.take(), [24]);
     }
 
     /// The peek's height, and how far under its last words the card ends.
@@ -686,20 +756,7 @@ pub(crate) mod tests {
             ..Default::default()
         });
         core.mount_root(&Root::new::<Resting>(|| ()));
-        let mut items = core.commit().expect("the peek mounted").items;
-        // The hint's height is told, and the card placed again.
-        loop {
-            let mut events = Vec::new();
-            core.take_events(&mut events);
-            for event in events {
-                if let JsEvent::Event(id, kind, payload) = event {
-                    core.component_event(id, kind, &payload);
-                }
-            }
-            core.run_component_tasks();
-            let Some(more) = core.commit() else { break };
-            items.extend(more.items);
-        }
+        let items = settled(&mut core);
         let model = items
             .iter()
             .find_map(|item| match item {
@@ -817,12 +874,13 @@ pub(crate) mod tests {
     }
 
     /// Every sentence the peek shows on two lines: why a hold's screen was left out, or a drawing's.
-    const NOTICES: [Text; 10] = [
+    const NOTICES: [Text; 11] = [
         Text::ScreenNotIncludedModel,
         Text::ScreenNotIncludedNotReady,
         Text::ScreenNotIncludedNothingThere,
         Text::ScreenNotIncludedCantShare,
         Text::ScreenNotIncludedPictureTooLarge,
+        Text::ScreenNotIncludedMirrored,
         Text::ScreenNotIncludedTurnedOff,
         Text::ShowScreenChanged,
         Text::DrawingReplacementFailed,

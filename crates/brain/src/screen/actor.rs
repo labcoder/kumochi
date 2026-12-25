@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::Instant;
 
 use kumochi_protocol::frame;
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, VisibleTrail};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PointerPath, VisibleTrail};
 use serde::{Deserialize, Serialize};
 
 use super::capture::{Capturer, Deadline, Failure, Screen};
@@ -118,12 +118,14 @@ pub(crate) enum Request {
         key: Key,
         target: ElementTarget,
     },
-    /// One frame of the display nearest `point`, the pointer where the hold was let go, drawn
-    /// after `excluded`, the shell's exclusion stamp, with `ink` to paint when it's sealed.
+    /// One frame of the display nearest `point`, the pointer where the hold was let go, which the
+    /// shell named `display`, drawn after `excluded`, the shell's exclusion stamp, with `ink` to
+    /// paint when it's sealed.
     Display {
         key: Key,
         ticket: TicketWire,
         point: PhysicalPoint,
+        display: Option<DisplayId>,
         excluded: u64,
         ink: PointerPath,
     },
@@ -135,6 +137,7 @@ pub(crate) enum Request {
         key: Key,
         ticket: TicketWire,
         point: PhysicalPoint,
+        display: Option<DisplayId>,
         excluded: u64,
         ink: VisibleTrail,
     },
@@ -327,21 +330,30 @@ fn run(
                         None
                     }
                     request @ (Request::Display { .. } | Request::DisplayVisible { .. }) => {
-                        let (key, ticket, point, excluded, ink) = match request {
+                        let (key, ticket, point, display, excluded, ink) = match request {
                             Request::Display {
                                 key,
                                 ticket,
                                 point,
+                                display,
                                 excluded,
                                 ink,
-                            } => (key, ticket, point, excluded, ink.into()),
+                            } => (key, ticket, point, display, excluded, ink.into()),
                             Request::DisplayVisible {
                                 key,
                                 ticket,
                                 point,
+                                display,
                                 excluded,
                                 ink,
-                            } => (key, ticket, point, excluded, ReleaseInk::Visible(ink)),
+                            } => (
+                                key,
+                                ticket,
+                                point,
+                                display,
+                                excluded,
+                                ReleaseInk::Visible(ink),
+                            ),
                             _ => unreachable!(),
                         };
                         if current.is_some_and(|held: Key| held.owner != key.owner) {
@@ -371,6 +383,7 @@ fn run(
                                     key,
                                     frame: std::mem::take(&mut screen.frame),
                                     point,
+                                    display,
                                     shell: ticket.shell_pid(),
                                     excluded,
                                     deadline,

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::geometry::VisibleTrail;
+use kumochi_protocol::geometry::{DisplayId, VisibleTrail};
 use kumochi_protocol::message::{
     CaptureFor, ControlToBrain, DataToShell, GestureId, HoldStatus, LeaseGeneration, Phase, RunId,
     RunOrigin,
@@ -232,11 +232,11 @@ impl Live for NshLive<'_> {
     }
 }
 
-/// A hold's release waiting for presence to be covered: its ticket, its presented trail, and the
-/// keys it was released under.
+/// A hold's release waiting for presence to be covered: its ticket, its presented trail with the
+/// display it names, and the keys it was released under.
 pub(super) struct HoldCover {
     cover: Cover,
-    ink: Option<VisibleTrail>,
+    ink: Option<(VisibleTrail, Option<DisplayId>)>,
     keys: Option<u64>,
 }
 
@@ -248,6 +248,8 @@ pub(super) struct HoldWatch {
 
 struct WaitingPicture {
     cover: Cover,
+    /// The display the keys saw the pointer on as they came up.
+    display: Option<DisplayId>,
     held: TalkHeld,
     keys: Option<u64>,
     target: ReleaseTarget,
@@ -451,6 +453,7 @@ impl Shell {
                 released_at,
                 qpc,
                 pointer,
+                display,
                 held,
                 continuous,
             } => {
@@ -491,7 +494,7 @@ impl Shell {
                         )
                     });
                 if let Some(cover) = cover {
-                    self.hold_cover(cover, held, keys, released_at, now);
+                    self.hold_cover(cover, display, held, keys, released_at, now);
                 }
                 steps
             }
@@ -1124,6 +1127,7 @@ impl Shell {
     fn hold_cover(
         &mut self,
         cover: Cover,
+        display: Option<DisplayId>,
         held: TalkHeld,
         keys: Option<u64>,
         released_at: Instant,
@@ -1140,6 +1144,7 @@ impl Shell {
             Freeze::Waiting(target, deadline) => {
                 self.hold.picture = Some(WaitingPicture {
                     cover,
+                    display,
                     held,
                     keys,
                     target,
@@ -1148,11 +1153,18 @@ impl Shell {
             }
             Freeze::Empty(target) => {
                 self.stop_line();
-                self.cover_picture(cover, held, keys, Some((target, target.empty())), now);
+                self.cover_picture(
+                    cover,
+                    display,
+                    held,
+                    keys,
+                    Some((target, target.empty())),
+                    now,
+                );
             }
             Freeze::Refused => {
                 self.stop_line();
-                self.cover_picture(cover, held, keys, None, now);
+                self.cover_picture(cover, display, held, keys, None, now);
             }
         }
     }
@@ -1199,12 +1211,20 @@ impl Shell {
         if let Scenes::Drawn(drawings) = &mut self.scenes {
             drawings.finish_secondary(gesture);
         }
-        self.cover_picture(waiting.cover, waiting.held, waiting.keys, ink, now);
+        self.cover_picture(
+            waiting.cover,
+            waiting.display,
+            waiting.held,
+            waiting.keys,
+            ink,
+            now,
+        );
     }
 
     fn cover_picture(
         &mut self,
         cover: Cover,
+        display: Option<DisplayId>,
         held: TalkHeld,
         keys: Option<u64>,
         picture: Option<(ReleaseTarget, VisibleTrail)>,
@@ -1212,7 +1232,7 @@ impl Shell {
     ) {
         let input = CaptureFor::Gesture(cover.gesture);
         let target = picture.as_ref().map(|(target, _)| *target);
-        let ink = picture.map(|(_, ink)| ink);
+        let ink = picture.map(|(_, ink)| (ink, display));
         let ticket = HoldCover { cover, ink, keys };
         let asked = target.is_some()
             && self

@@ -608,7 +608,7 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 mod tests {
     use super::{
         Action, Click, DisplayTop, DockArea, DockEdge, Escape, Hit, Permille, Position, Press,
-        RoundedRect, RowSpans, Shapes, TextSize, Visibility, body_bounds, body_span,
+        RoundedRect, RowSpans, Shapes, TextSize, Visibility, Widths, body_bounds, body_span,
     };
     use crate::presence::kumo::Body;
     use kumochi_protocol::message::DockPosition;
@@ -984,6 +984,50 @@ mod tests {
                 [card, [520, 264]],
                 "{percent}%"
             );
+        }
+    }
+
+    /// At 225% text the wider widths meet the work area's limits: the peek stops at its margins and
+    /// the panel at half. Mutations: drop either limit; limit the width before the text grows it.
+    #[test]
+    fn wider_widths_stop_at_the_work_area_at_the_largest_text() {
+        let medium = Widths {
+            peek: 480,
+            panel: 720,
+        };
+        let large = Widths {
+            peek: 600,
+            panel: 900,
+        };
+        for (screen, widths, card, panel) in [
+            ([1280, 800], medium, 1080, [640, 704]),
+            ([1280, 800], large, 1256, [640, 704]),
+            ([1440, 900], medium, 1080, [720, 804]),
+            ([1440, 900], large, 1350, [720, 804]),
+        ] {
+            let work = [0, 0, screen[0], screen[1] - 48];
+            let area = DockArea {
+                text: TextSize::new(2.25),
+                widths,
+                ..work.into()
+            };
+            for at in [
+                Position::TopLeft,
+                Position::TopCenter,
+                Position::BottomRight,
+                Position::MiddleLeft,
+                Position::MiddleRight,
+            ] {
+                let shapes = at.peek_shapes(area, 1.0).expect("fits");
+                for [x, y, w, h] in [shapes.card().rect, shapes.panel().rect] {
+                    assert!(x >= 12 && x + w <= work[2] - 12, "{screen:?} {at:?}");
+                    assert!(y >= 12 && y + h <= work[3] - 12, "{screen:?} {at:?}");
+                }
+                let side = matches!(at, Position::MiddleLeft | Position::MiddleRight);
+                let across = if side { card.min(work[2] - 42) } else { card };
+                assert_eq!(shapes.card().rect[2..], [across, 168], "{screen:?} {at:?}");
+                assert_eq!(shapes.panel().rect[2..], panel, "{screen:?} {at:?}");
+            }
         }
     }
 

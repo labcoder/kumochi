@@ -27,6 +27,18 @@ pub struct Desktop {
     primary: usize,
 }
 
+/// What `sample` reads, with the arrangement it was read in: `arrangement` is read before it and
+/// after it, and the two must agree, or a pointer read before the displays changed would be placed
+/// on the ones after. None when they differ or a read fails.
+pub fn steady<A: PartialEq, S>(
+    mut arrangement: impl FnMut() -> Option<A>,
+    sample: impl FnOnce() -> Option<S>,
+) -> Option<(A, S)> {
+    let before = arrangement()?;
+    let read = sample()?;
+    (arrangement()? == before).then_some((before, read))
+}
+
 impl Desktop {
     /// # Errors
     /// [`UnsupportedLayout`] when the primary, the first display Quartz lists at its origin,

@@ -222,7 +222,7 @@ impl crate::platform::Dock for super::Mac {
     }
 
     fn place_again() {
-        super::dock::displays_changed();
+        super::dock::fit();
     }
 
     fn settle(id: u64) {

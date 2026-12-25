@@ -689,7 +689,8 @@ opened it (`Shell::settings_picker`), and is dropped once that settings host is 
 admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
 its setting (OSC-1539). About (`settings_view::about`) shows a large Kumo who smiles, blinks and
-hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, and links: Help and Source
+hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, the build id (`BUILD_ID`) with the chat's
+Copy button, and links: Help and Source
 code open their web addresses from the constants file. Under them, Licenses and notices
 (`ui::disclosure`, the activity row's line too) opens a list of the packaged files in
 `constants::DOCUMENTS`: Kumochi's license, the generated `third-party.txt`, and the license of each
@@ -708,8 +709,17 @@ shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and t
 order (stop, clear, then dismiss); the help box, which saves on leaving it, holds its own draft
 in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
 `MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
-alone; Bar position, which takes the tray's position path and so moves the dock; and Quit, the
-tray's quit with its working-task question. The shared Settings picker projection separates exact named positions from custom
+alone; Bar position, which takes the tray's position path and so moves the dock, and says so when
+the dock didn't get there (`presence::dock::Dock::failed`: the person's newest pick failed or went
+unanswered); Kumo's
+frame rate and, apart from it, Max frame rate, which paces only the drawings and shows the rate
+that comes to on the window's display; and Quit, the
+tray's quit with its working-task question.
+Ctrl+Tab and Ctrl+Shift+Tab step through the sections from either Settings host, a text field
+included: General's field with the focus is asked to save first, as switching takes it away before
+its blur could. A draft in any other field isn't sent again. Each of Settings' own questions binds them too
+(`ui::question::hold_section_keys`), and the handler waits while the quit question, a window of
+its own, is pending, so the page behind a question stays. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
@@ -934,9 +944,11 @@ the name Chat's button gives it (`Settings::default_model_name`), each its own r
 name truncates. A hint too wide for the card wraps, as "Hold Control + Command to speak, double tap to
 write" does on a Mac, and the card is taller by the lines it adds, so the glance row under it is whole.
 `ui::card::measured_hint` lays the hint out unseen before the peek opens and tells the UI thread, which
-keeps the extra height (`taller_changed`) and places the dock again through `Dock::place_again`, by the
-rules of a display change. The card keeps that height while other words show, so it doesn't jump from one
-state to the next. Until a catalog lists the model the row leaves it out, since a local model's slug
+keeps the extra height (`taller_changed`) and fits the placed dock to it through `Dock::place_again`. No
+display change is told, so a screen capture in flight and the marks on screen stay. The dock keeps the
+height it has while the bar or Kumo is held, a drop waits for its replay, or the open peek is under the
+pointer (`PeekPointer::area`), and takes the newest one as that ends. The card keeps that height while
+other words show, so it doesn't jump from one state to the next. Until a catalog lists the model the row leaves it out, since a local model's slug
 is a tag of ours and not a name. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
@@ -1095,7 +1107,8 @@ When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), t
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
 shell's output registration, speech packets, retirement and cancellation, without synchronizing
-speech to drawing steps. The drawing owner's
+speech to drawing steps. The [drawing owner](#the-drawing-owners-port) can already follow a
+`Conducted` pair, but nothing asks for one yet. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
@@ -1385,7 +1398,14 @@ flowchart LR
   chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
   voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and a release counter (`Watch::RELEASE_COUNTER`). So the Mac stays voice only.
-- **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Where it doesn't
+- **Narration.** On a `Conducted` pair, a speech step waits for Kumo's sentence. Each connection
+  attaches its own narration to the presenter, so no step waits for the last pair's voice.
+  `NarrationReady` runs the owner's pass on the pair that sent it. A narration too busy to answer
+  is waited for on the blocking pool (`Act::RetryNarration`), then `NarrationRetried` runs the
+  pass again, on that same pair only. A refused update seals the pair and ends it once. This
+  shell asks for `Plain`, so none of this runs yet.
+- **Not wired yet.** The plain escape, activity and run changes do nothing: this shell has no run
+  state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
   nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
   run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a

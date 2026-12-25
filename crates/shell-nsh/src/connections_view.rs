@@ -18,7 +18,7 @@ use crate::ui::theme::Size;
 use super::Settings;
 use crate::ui::button::{Kind, action, action_button, compact, compact_link, growing};
 use crate::ui::dropdown::fitting_dropdown;
-use crate::ui::question::question;
+use crate::ui::question::{hold_section_keys, question};
 use crate::ui::setting::{action_strip, title};
 use crate::ui::text::{body, muted};
 use crate::ui::theme::length;
@@ -424,6 +424,7 @@ fn confirm(
     disconnect: impl Fn() + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
+    hold_section_keys();
     question(
         strings.get(Text::ConnectionDisconnectTitle),
         view()

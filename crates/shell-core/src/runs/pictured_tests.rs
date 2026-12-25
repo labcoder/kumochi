@@ -3,7 +3,7 @@
 use std::num::NonZeroU64;
 
 use kumochi_protocol::frame::{self, Pipe};
-use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
     AudioSession, ControlToBrain, DataToBrain, Incarnation, LeaseGeneration, NoticeRevision, Phase,
     RunId, RunOrigin, ScreenChoice, ThreadId, TypedRelease,
@@ -27,6 +27,7 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
                 t_qpc: u64::MAX,
                 excluded_qpc: u64::MAX,
                 pointer: ReleasePointer(PhysicalPoint([i32::MIN, i32::MIN])),
+                display: DisplayId::new(u64::MAX),
                 notice: NoticeRevision(NonZeroU64::MAX),
             }),
             ScreenRecipient {
@@ -355,6 +356,7 @@ fn release() -> TypedRelease {
         t_qpc: 10,
         excluded_qpc: 10,
         pointer: ReleasePointer(PhysicalPoint([0, 0])),
+        display: None,
         notice: NoticeRevision::FIRST,
     }
 }

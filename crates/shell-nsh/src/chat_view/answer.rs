@@ -21,8 +21,8 @@ use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     Accessible, AdaptiveColor, ClipboardWrite, FluentBuilder, InContext, IntoElement, Memo,
     Painter, ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic, each,
-    open_url, provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text,
-    untracked, view,
+    font_scale, open_url, provide_context, px, relative, set_clipboard_text, set_timeout, signal,
+    spawn, text, untracked, view,
 };
 use nsh_core::geometry::{Length, bounds, point, size};
 
@@ -54,7 +54,7 @@ const PROSE: [TextViewPart; 2] = [TextViewPart::Paragraph, TextViewPart::Heading
 
 /// What an answer says about the last press in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Note {
+pub(crate) enum Note {
     Copied,
     CopyFailed,
     LinkRefused,
@@ -64,14 +64,14 @@ pub(super) enum Note {
 /// A note, how many have shown, so an older note's timer can't clear a newer one, and how long
 /// each lasts.
 #[derive(Clone, Copy)]
-pub(super) struct Notes(Signal<(u64, Option<Note>)>, Duration);
+pub(crate) struct Notes(Signal<(u64, Option<Note>)>, Duration);
 
 impl Notes {
-    pub(super) fn new(lasts: Duration) -> Self {
+    pub(crate) fn new(lasts: Duration) -> Self {
         Self(signal((0, None)), lasts)
     }
 
-    pub(super) fn note(self) -> Option<Note> {
+    pub(crate) fn note(self) -> Option<Note> {
         self.0.with(|(_, note)| *note)
     }
 
@@ -485,6 +485,15 @@ fn styles() {
             .part(TextViewPart::Link, |style| {
                 style.text_color(link_ink).text_decoration_color(link_ink)
             })
+            // The library's places for a list's number, its indent of 21 points and its box of 45,
+            // grow with the text. A task's box shares the marker's style and keeps its own width.
+            .part(TextViewPart::OrderedList, |style| {
+                style.ps(|| px(21.0 * (font_scale() - 1.0).max(0.0)))
+            })
+            .part(TextViewPart::ListMarker, |style| {
+                style.w(|| px(45.0 * font_scale().max(1.0)))
+            })
+            .part(TextViewPart::TaskMarker, |style| style.w(px(15.0)))
             // Hairlines between rows only, at the body's pitch, the first column on the text's edge.
             .part(TextViewPart::Table, |style| {
                 style.line_height(px(length(Size::LeadingBody, 20.0)))
@@ -829,7 +838,7 @@ fn open(url: &str, notes: Notes) {
     }));
 }
 
-pub(super) fn copy(words: String, notes: Notes) {
+pub(crate) fn copy(words: String, notes: Notes) {
     let written = set_clipboard_text(words);
     drop(spawn(async move {
         notes.show(match written.await {

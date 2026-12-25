@@ -94,6 +94,8 @@ pub(super) fn place(
     }
     super::tray::placed(geometry.position.standard_index());
     anchor(window.windowNumber());
+    // What it is sized for may have changed inside the resize.
+    fit();
     Outcome::Done
 }
 
@@ -185,6 +187,8 @@ pub(super) fn present(want: Presentation) {
     }
     moved();
     redraw();
+    // A changed picture drops the press that held the dock still.
+    fit();
 }
 
 /// Admits the typing panel's opening `ticket` into the dock placed at `position`, and gives the
@@ -234,19 +238,22 @@ pub(super) fn while_placing<R>(run: impl FnOnce() -> R) -> R {
     ran
 }
 
-/// Where the dock needs to move if the bar's preview changed.
+/// Where the dock needs to move if the bar's preview changed, or what it is sized for did and the
+/// pointer lets it.
 fn next_move() -> Option<DockGeometry> {
     let g = PLACED.get()?;
+    let area = pointer::area(PICTURE.get().current().place(g));
     let preview = pointer::preview();
-    if preview == g.preview {
+    if preview == g.preview && area == g.area {
         return None;
     }
-    DockGeometry::shown(g.position, preview, g.area, g.scale, None)
+    DockGeometry::shown(g.position, preview, area, g.scale, None)
 }
 
 /// Moves the placed dock in its window to where the bar's preview shows it, or back to its
-/// place, once no Place is running. Moving the window lays the root out, as a Place does, so a
-/// Hide or newer Place inside it supersedes the move, and a preview changed inside it moves again.
+/// place, and fits it to its sizes, once no Place is running. Moving the window lays the root out,
+/// as a Place does, so a Hide or newer Place inside it supersedes the move, and a preview changed
+/// inside it moves again.
 /// A preview that doesn't read back ends the drag and frames the saved place. If that doesn't
 /// read back either the dock hides, and the pump, told it left, asks its place again.
 pub(super) fn moved() {
@@ -274,6 +281,16 @@ pub(super) fn moved() {
             hidden();
             return;
         }
+    }
+}
+
+/// Fits the placed dock to its sizes if they changed while the pointer held it and it has let go.
+pub(super) fn fit() {
+    if PLACED
+        .get()
+        .is_some_and(|g| pointer::area(PICTURE.get().current().place(g)) != g.area)
+    {
+        moved();
     }
 }
 
@@ -517,6 +534,7 @@ mod tests {
     use kumochi_shell_core::presence::wanted::PeekEvent;
 
     use super::*;
+    use crate::platform::shell::peek::sizes_changed;
 
     const OPEN: Presentation = Presentation {
         panel: None,
@@ -1030,6 +1048,124 @@ mod tests {
         pointer::drag(BAR, SIDE);
         assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
         assert!(!DISPLAYS_CHANGED.get());
+    }
+
+    /// `placed` with its card `taller` than usual.
+    fn grown(placed: DockGeometry, taller: u16) -> DockGeometry {
+        let area = DockArea {
+            taller,
+            ..placed.area
+        };
+        let g = DockGeometry::new(placed.position, area, placed.scale, None).expect("fits");
+        assert_ne!(g.shapes, placed.shapes);
+        g
+    }
+
+    /// The peek's words need a card `taller` than usual.
+    fn needs(taller: u16) {
+        assert!(sizes_changed(|sizes| sizes.taller = taller));
+        <crate::platform::Os as crate::platform::Dock>::place_again();
+    }
+
+    /// Mutations: fit it mid-drag; place it as a display change does; keep the first height; don't
+    /// fit it as the drag ends.
+    #[test]
+    fn a_dragged_dock_takes_the_newest_height_only_once_it_is_let_go() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        pointer::drag(BAR, SIDE);
+        drop(heard_placements(&heard));
+        needs(24);
+        needs(48);
+        assert_eq!(pointer::preview(), Some(LEFT_HALF), "the drag goes on");
+        assert_eq!(heard_placements(&heard), []);
+        pointer::let_go(SIDE);
+        let Ok(NativeEvent::BarReleased { stamp, .. }) = heard.try_recv() else {
+            panic!("the drop is told");
+        };
+        assert_eq!(heard_placements(&heard), [], "a drop waits for its replay");
+        settle(stamp);
+        let fitted = grown(placed, 48);
+        assert_eq!(heard_placements(&heard), [Some(opened(fitted, 2))]);
+
+        pointer::drag(BAR, SIDE);
+        assert_eq!(heard_placements(&heard), [Some(previewing(fitted))]);
+        needs(24);
+        assert_eq!(heard_placements(&heard), []);
+        pointer::press_other();
+        let fitted = opened(grown(placed, 24), 3);
+        assert_eq!(heard_placements(&heard), [Some(fitted)], "a lost drag too");
+        sizes_changed(|sizes| sizes.taller = 0);
+    }
+
+    /// Mutations: fit it under the pointer; wait for the peek to close; don't fit it as the pointer
+    /// leaves.
+    #[test]
+    fn an_open_peek_under_the_pointer_takes_its_height_once_that_leaves() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        let [x, y, ..] = placed.shapes.card().rect;
+        pointer::move_to([x + 20, y + 40]);
+        while heard.try_recv().is_ok() {}
+        needs(24);
+        assert_eq!(heard_placements(&heard), []);
+        pointer::move_to([5, 700]);
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(NativeEvent::Pointer(PeekEvent::HoverLeft))
+        ));
+        let fitted = opened(grown(placed, 24), 1);
+        assert_eq!(heard_placements(&heard), [Some(fitted)]);
+
+        pointer::move_to([x + 20, y + 40]);
+        while heard.try_recv().is_ok() {}
+        needs(0);
+        assert_eq!(heard_placements(&heard), []);
+        present(Presentation::default());
+        assert!(
+            matches!(heard.try_recv(), Ok(NativeEvent::DockPlaced(Some(g))) if g == placed),
+            "or as it closes"
+        );
+
+        present(OPEN);
+        let card = [x + 20, y + 40];
+        pointer::drag(card, card);
+        while heard.try_recv().is_ok() {}
+        needs(24);
+        assert_eq!(heard_placements(&heard), [], "nor while it is pressed");
+        present(Presentation::default());
+        let last = std::iter::from_fn(|| heard.try_recv().ok())
+            .filter_map(|event| match event {
+                NativeEvent::DockPlaced(g) => g,
+                _ => None,
+            })
+            .last();
+        assert_eq!(last, Some(grown(placed, 24)));
+        sizes_changed(|sizes| sizes.taller = 0);
+    }
+
+    /// Mutations: keep the area it was placed with; let the panel go; place it as a display change
+    /// does.
+    #[test]
+    fn a_new_text_size_grows_an_open_panel_and_keeps_it_open() {
+        use kumochi_shell_core::presence::geometry::peek::TextSize;
+
+        let (placed, heard) = a_placed_dock();
+        let panel = Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        };
+        present(panel);
+        admit_panel(5, placed.position).expect("admitted");
+        drop(heard_placements(&heard));
+        for (text, wide) in [(1.5, 780), (2.25, 1170), (1.0, 520)] {
+            assert!(sizes_changed(|sizes| sizes.text = TextSize::new(text)));
+            <crate::platform::Os as crate::platform::Dock>::place_again();
+            let [Some(grown)] = heard_placements(&heard)[..] else {
+                panic!("placed once at {text}");
+            };
+            assert_eq!((grown.panel, grown.shapes.panel().rect[2]), (Some(5), wide));
+        }
     }
 
     #[test]
