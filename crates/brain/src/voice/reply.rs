@@ -330,6 +330,11 @@ impl Reply {
         self.progressed(out);
     }
 
+    /// The answer is fully written: only its speech is left.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
+    }
+
     /// Audio TTS made for `segment`, at the output rate. Audio for any other segment is stale.
     pub(crate) fn pcm(&mut self, segment: SegmentId, samples: Vec<i16>, out: &mut Vec<Speech>) {
         let Some(at) = self.speaking.filter(|&at| at == index(segment)) else {

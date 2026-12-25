@@ -1347,6 +1347,40 @@ fn data(runs: &mut Runs, message: DataToShell) -> u32 {
     runs.apply_data(message, BYTES)
 }
 
+/// A run whose answer is told written before its first state is named keeps it. Its first stop
+/// leaves it unfenced, the next fences it, and a lost link forgets it. Mutations: drop the word of
+/// a run not named yet; quiet a written run at every stop.
+#[test]
+fn a_written_answer_loses_only_its_voice_until_the_second_stop() {
+    let run = RunId(2);
+    let stop = || {
+        Some(ControlToBrain::Stop {
+            run,
+            revealed: Vec::new(),
+        })
+    };
+    let stopped = |run, voice| super::Stopped {
+        run,
+        voice,
+        pictured: None,
+    };
+    let mut runs = answering(1);
+    data(&mut runs, DataToShell::ReplyWritten { run });
+    assert_eq!(runs.quiet_run(RunId(1)), None, "another run's word");
+    state(&mut runs, 2, Phase::Answering, None);
+    assert_eq!(runs.stop(), stopped(None, stop()));
+    assert!(!runs.output_fenced(run));
+    assert_eq!(runs.stop(), stopped(stop(), None));
+    assert!(runs.output_fenced(run));
+
+    let mut lost = answering(2);
+    data(&mut lost, DataToShell::ReplyWritten { run });
+    lost.disconnected();
+    lost.connected(2);
+    assert_eq!(lost.quiet_run(run), None);
+    assert_eq!(lost.stop(), stopped(None, None));
+}
+
 /// M143-2: a failure queued before Esc but applied after it shows no notice, whether Esc
 /// stopped a named run or cancelled a turn not yet named; an unfenced failure still shows.
 #[test]

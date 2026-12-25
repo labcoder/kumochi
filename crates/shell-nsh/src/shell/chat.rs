@@ -1156,6 +1156,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
             | DataToShell::ReplyUnsegmented { .. }
+            | DataToShell::ReplyWritten { .. }
             | DataToShell::ThreadList { .. }
             | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
@@ -1582,7 +1583,8 @@ impl Shell {
             | DataToShell::ReplyMood { .. }
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
-            | DataToShell::ReplyUnsegmented { .. } => {
+            | DataToShell::ReplyUnsegmented { .. }
+            | DataToShell::ReplyWritten { .. } => {
                 let before = m.answer();
                 let prefix = |s: &Shown| (s.text.len().min(s.pacing.revealed()), s.cut);
                 let old_prefix = m.runs.shown().map(prefix);

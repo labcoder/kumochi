@@ -84,6 +84,20 @@ fn a_silent_reply_range_round_trips_without_a_recorded_payload() {
     assert_eq!(tap.describe(), "ReplyUnsegmented (5 bytes)");
 }
 
+#[test]
+fn a_written_reply_round_trips_on_its_appended_tag_without_a_recorded_payload() {
+    let message = DataToShell::ReplyWritten { run: RunId(7) };
+    let bytes = frame::encode(&message, Pipe::Data).unwrap();
+    assert_eq!(&bytes[HEADER_LEN..], &[32, 7]);
+    assert_eq!(
+        frame::read(&mut bytes.as_slice(), Pipe::Data).unwrap(),
+        Some(message.clone())
+    );
+    let tap = Record::of(Pipe::Data, Direction::ToShell, &message, 2).unwrap();
+    assert_eq!(tap.payload, None);
+    assert_eq!(tap.describe(), "ReplyWritten (2 bytes)");
+}
+
 /// The tags travel between builds, so moving a variant must fail here.
 #[test]
 fn voice_tags_are_pinned() {

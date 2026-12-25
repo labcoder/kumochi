@@ -83,6 +83,10 @@ fn arm(epoch: u32) -> Effect {
     }
 }
 
+fn written() -> Effect {
+    Effect::Data(DataToShell::ReplyWritten { run: R })
+}
+
 fn quiet_wait() -> Effect {
     Effect::ArmQuiet {
         run: R,
@@ -353,7 +357,7 @@ fn closed_queued_reply_ignores_old_drain_until_its_speech_decision() {
     let mut core = queued();
     say(&mut core, "Plain. ");
     queue_drawing(&mut core, 1);
-    assert_eq!(finish(&mut core), [arm(1)]);
+    assert_eq!(finish(&mut core), [arm(1), written()]);
     let after_plain = core.handle(tts(Synthesized::Done)).unwrap();
     assert!(after_plain.contains(&pcm(0, 0, Some(0))));
     assert!(
@@ -427,7 +431,7 @@ fn revoke_acknowledges_a_latched_decision() {
 fn a_decision_for_a_released_run_of_this_connection_is_acknowledged() {
     let mut core = queued();
     queue_drawing(&mut core, 0);
-    assert_eq!(finish(&mut core), []);
+    assert_eq!(finish(&mut core), [written()]);
     core.handle(Input::Stop {
         run: R,
         revealed: Vec::new(),
@@ -505,7 +509,7 @@ fn discarded_closed_head_enters_the_next_wait_then_completes() {
     let mut core = queued();
     queue_drawing(&mut core, 0);
     queue_drawing(&mut core, 1);
-    assert_eq!(finish(&mut core), []);
+    assert_eq!(finish(&mut core), [written()]);
     let discard = |segment| Input::SpeechDecision(dispatch(segment), SpeechDecision::Discard);
     assert_eq!(
         core.handle(discard(0)).unwrap(),
@@ -547,10 +551,10 @@ fn discarded_closed_head_enters_the_next_wait_then_completes() {
 #[test]
 fn stop_replacement_and_session_loss_invalidate_closed_eligibility() {
     for end in 0..3 {
-        let (replaced, lost) = (end == 1, end == 2);
+        let lost = end == 2;
         let mut core = queued();
         queue_drawing(&mut core, 0);
-        assert_eq!(finish(&mut core), []);
+        assert_eq!(finish(&mut core), [written()]);
         let ending = match end {
             0 => core.handle(Input::Stop {
                 run: R,
@@ -580,11 +584,10 @@ fn stop_replacement_and_session_loss_invalidate_closed_eligibility() {
         }
         if !lost {
             let quiet = core.handle(stopped(None)).unwrap();
-            assert_eq!(
+            assert!(
                 quiet
                     .iter()
-                    .any(|effect| matches!(effect, Effect::Store(StoreOp::EndRun { .. }))),
-                replaced
+                    .any(|effect| matches!(effect, Effect::Store(StoreOp::EndRun { .. })))
             );
         }
         let stored = core.handle(Input::RunStored { run: R }).unwrap();
@@ -599,10 +602,10 @@ const CUT: Option<Cursor> = Some(Cursor {
     sample: 40,
 });
 
-/// A draining run the shell stopped, whose `EndRun` and its `failed(store)` retry are both
-/// asked for.
+/// A run the shell stopped while it was writing, whose `EndRun` and its `failed(store)` retry are
+/// both asked for.
 fn stopped_then_failed() -> Coordinator {
-    let mut core = draining();
+    let mut core = writing();
     core.handle(Input::Stop {
         run: R,
         revealed: Vec::new(),
@@ -616,7 +619,18 @@ fn stopped_then_failed() -> Coordinator {
 fn draining() -> Coordinator {
     let mut core = spoken();
     say(&mut core, "Hello there. ");
-    finish(&mut core);
+    assert_eq!(finish(&mut core), [arm(1), written()]);
+    synthesized(core)
+}
+
+/// [`draining`]'s speech with the producer still open.
+fn writing() -> Coordinator {
+    let mut core = spoken();
+    say(&mut core, "Hello there. ");
+    synthesized(core)
+}
+
+fn synthesized(mut core: Coordinator) -> Coordinator {
     core.handle(tts(Synthesized::Audio(vec![3; 100])))
         .expect("current");
     core.handle(tts(Synthesized::Done)).expect("current");
@@ -790,7 +804,11 @@ fn a_spoken_answer_ends_done_only_after_its_last_segment_played() {
             },
         ]
     );
-    assert_eq!(finish(&mut core), vec![arm(1)], "draining, not done");
+    assert_eq!(
+        finish(&mut core),
+        vec![arm(1), written()],
+        "draining, not done"
+    );
     assert_eq!(
         core.handle(tts(Synthesized::Audio(vec![3; 100]))),
         Ok(vec![pcm(0, 100, None), arm(2)])
@@ -921,9 +939,9 @@ fn a_drain_stall_revokes_the_speech_and_tells_the_end_once_stored_and_quiet() {
 }
 
 #[test]
-fn a_shell_stop_while_draining_is_told_once_quiet_and_stored_in_either_order() {
+fn a_shell_stop_while_writing_is_told_once_quiet_and_stored_in_either_order() {
     for quiet_first in [true, false] {
-        let mut core = draining();
+        let mut core = writing();
         assert_eq!(
             core.handle(Input::Stop {
                 run: R,
@@ -954,9 +972,77 @@ fn a_shell_stop_while_draining_is_told_once_quiet_and_stored_in_either_order() {
     }
 }
 
+/// Mutation: tell it at any ending of the engine.
 #[test]
-fn a_scene_stop_while_draining_is_a_shell_stop_too() {
-    let mut core = draining();
+fn an_answer_that_fails_is_never_told_written() {
+    let mut core = writing();
+    let mut effects = core
+        .handle(engine(
+            super::engine_key(&core, R),
+            TurnEvent::Finished(Finish::Failed(crate::engines::EngineFailure::Provider)),
+        ))
+        .expect("current");
+    effects.extend(core.handle(stopped(CUT)).expect("quiet"));
+    effects.extend(core.handle(Input::RunStored { run: R }).expect("stored"));
+    assert!(effects.contains(&run_end(R)), "{effects:?}");
+    assert!(!effects.contains(&written()), "{effects:?}");
+}
+
+/// Mutation: tell it whatever a pending delete holds back.
+#[test]
+fn a_reply_isnt_told_written_while_a_delete_holds_back_its_step() {
+    let mut core = writing();
+    core.drawing_held.push((
+        T,
+        DataToShell::SceneStepCommit {
+            run: R,
+            scene: super::S,
+            index: 0,
+            step: match kumochi_scene::parse_record(br#"{"step":{"id":"held","put":[]}}"#) {
+                Ok(kumochi_scene::Record::Step(step)) => step,
+                other => panic!("a step: {other:?}"),
+            },
+            speech: None,
+        },
+        None,
+    ));
+    assert_eq!(finish(&mut core), [arm(1)]);
+}
+
+/// Mutation: end a fully written run as any other at the shell's stop.
+#[test]
+fn a_shell_stop_while_draining_ends_only_the_speech_and_the_run_ends_done() {
+    let stop = || Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    };
+    let scenes = || Input::StopScenes {
+        run: R,
+        cuts: kumochi_protocol::message::SceneCuts::new(Vec::new()).expect("no cuts"),
+    };
+    for (first, second) in [(stop(), scenes()), (scenes(), stop())] {
+        let mut core = draining();
+        assert_eq!(
+            core.handle(first),
+            Ok(vec![Effect::RevokeSpeech { run: R }, quiet_wait()]),
+            "the shell is already stopping, so it isn't told to"
+        );
+        assert_eq!(core.handle(second), Ok(Vec::new()), "stopped once");
+        assert_eq!(core.current_run(), Some(R), "it waits for the shell");
+        assert_eq!(
+            core.handle(stopped(CUT)),
+            Ok(vec![end_run(Some("Hello there. "), None, RunEnd::Done)])
+        );
+        assert_eq!(
+            core.handle(Input::RunStored { run: R }),
+            Ok(vec![heard(40, 0), state(R, T, Phase::Done), run_end(R)])
+        );
+    }
+}
+
+#[test]
+fn a_scene_stop_while_writing_is_a_shell_stop_too() {
+    let mut core = writing();
     let cuts = kumochi_protocol::message::SceneCuts::new(Vec::new()).expect("no cuts");
     assert_eq!(
         core.handle(Input::StopScenes { run: R, cuts }),
@@ -1041,7 +1127,7 @@ fn a_device_change_stops_the_speech_and_the_run_ends_done_once_the_shell_is_quie
         vec![text("Two. ")],
         "a revoked reply speaks and credits nothing more"
     );
-    assert_eq!(finish(&mut core), Vec::new(), "it waits for the shell");
+    assert_eq!(finish(&mut core), [written()], "it waits for the shell");
     assert_eq!(
         core.handle(stopped(None)),
         Ok(vec![end_run(Some("One. Two. "), None, RunEnd::Done)])
@@ -1075,7 +1161,7 @@ fn withdrawing_the_output_stops_its_speech_and_leaves_later_runs_without_a_devic
         Ok(Vec::new()),
         "a repeat is a no-op"
     );
-    assert_eq!(finish(&mut core), Vec::new(), "it waits for the shell");
+    assert_eq!(finish(&mut core), [written()], "it waits for the shell");
     assert_eq!(
         core.handle(stopped(None)),
         Ok(vec![end_run(Some("One. "), None, RunEnd::Done)])
@@ -1102,7 +1188,7 @@ fn removing_a_runs_voice_stops_its_speech_and_keeps_its_text() {
         "a repeat is a no-op"
     );
     assert_eq!(say(&mut core, "Two. "), vec![text("Two. ")]);
-    assert_eq!(finish(&mut core), Vec::new(), "it waits for the shell");
+    assert_eq!(finish(&mut core), [written()], "it waits for the shell");
     assert_eq!(
         core.handle(stopped(None)),
         Ok(vec![end_run(Some("One. Two. "), None, RunEnd::Done)])
@@ -1203,7 +1289,7 @@ fn a_new_turn_while_draining_revokes_the_old_speech_and_starts_at_once() {
 
 #[test]
 fn a_shell_lost_while_waiting_for_quiet_lets_the_run_go_untold() {
-    let mut core = draining();
+    let mut core = writing();
     core.handle(Input::Stop {
         run: R,
         revealed: Vec::new(),
@@ -1226,7 +1312,7 @@ fn a_shell_lost_while_waiting_for_quiet_lets_the_run_go_untold() {
 
 #[test]
 fn a_store_failure_while_quieting_is_told_once_as_failed() {
-    let mut core = draining();
+    let mut core = writing();
     core.handle(Input::Stop {
         run: R,
         revealed: Vec::new(),
@@ -1283,7 +1369,7 @@ fn a_deleted_runs_late_reports_store_no_heard_point() {
         (true, false, false),
         (false, false, true),
     ] {
-        let mut core = draining();
+        let mut core = writing();
         core.handle(Input::Stop {
             run: R,
             revealed: Vec::new(),

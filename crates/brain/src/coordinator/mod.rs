@@ -26,6 +26,8 @@ mod inline;
 mod job;
 mod lease;
 mod model_choice;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+mod narrated_run;
 mod owner;
 mod preview;
 mod provider_draw;
@@ -80,6 +82,8 @@ pub use job::{JobBuilt, JobKey, JobKind, JobOutput, ReadJob};
 pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
 pub use model_choice::ModelRead;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use narrated_run::NarratedRun;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
 pub use store_op::{Audience, LocalArrival, ReplyText, Served, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
@@ -1631,23 +1635,11 @@ impl Coordinator {
                 self.late_stop(run, revealed, &mut effects)?;
             }
             Input::Stop { run, mut revealed } => {
-                let mut current = self.take(run)?;
-                speech::revoke(
-                    &mut current,
-                    crate::voice::reply::Revoker::Shell,
-                    &mut effects,
-                );
-                revealed.retain(|&index| index < current.acked);
+                let acked = self.current(run)?.acked;
+                revealed.retain(|&index| index < acked);
                 revealed.sort_unstable();
                 revealed.dedup();
-                let stopped = RunEnd::Interrupted(Interruption::Stop);
-                self.end(
-                    current,
-                    stopped,
-                    Some(revealed),
-                    Notify::Shell,
-                    &mut effects,
-                );
+                self.stop_current(run, Some(revealed), &mut effects)?;
             }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,

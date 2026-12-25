@@ -1251,6 +1251,44 @@ fn plain_escape_stops_a_speaking_drawing_run_while_its_data_credit_is_held() {
     );
 }
 
+/// Esc while Kumo reads out a fully written answer tells the brain and the speaker, and the
+/// drawing still takes its waiting step; the next Esc stops the drawing. Mutation: fence a written
+/// run as any other.
+#[test]
+fn esc_over_a_written_answer_stops_its_voice_and_the_next_stops_its_drawing() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = escapable(&jobs);
+    speaking_run(&mut shell);
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::ReplyWritten { run: RUN },
+        bytes: 2,
+    });
+    drop(controls(&heard));
+    let stops = |shell: &Shell| {
+        let output = shell.link.output();
+        output.speech_for_tests(|speech| std::mem::take(&mut speech.stops))
+    };
+    key_escape(&mut shell, OUTSIDE);
+    let stop = ControlToBrain::Stop {
+        run: RUN,
+        revealed: Vec::new(),
+    };
+    assert_eq!(controls(&heard), [stop]);
+    assert_eq!(stops(&shell), [(RUN, false)]);
+    assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
+    prepare(&mut shell, &jobs);
+    let shown = shell
+        .drive(|driver| kumochi_shell_core::presenter::fixture::activated(driver.presenter(), A));
+    assert_eq!(shown, Some(1), "the waiting step still shows");
+    drop(controls(&heard));
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(controls(&heard), [stopped(A, 1)]);
+    assert_eq!(shell.chat.runs().stoppable(), None);
+}
+
 #[test]
 fn with_the_panel_open_esc_stops_then_clears_a_drawing_before_it_dismisses() {
     let jobs = Jobs::default();

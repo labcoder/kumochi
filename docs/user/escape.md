@@ -20,6 +20,8 @@ Otherwise, Esc does one thing at a time, in this order:
    Otherwise, if Kumochi is working or speaking, it stops at once. Everything of the answer it had
    received shows and stays, including text Kumo hadn't said yet. That
    includes a message you just sent that it hasn't started answering: its answer never shows.
+   If the answer is already fully written and Kumo is only reading it aloud, just the voice stops:
+   a drawing that was following it finishes at its own pace, and another Esc stops the drawing too.
 2. Otherwise, if a drawing is on screen, it clears. The answer's text stays. That includes
    drawings still coming back after a reconnect: they don't come back.
 3. Otherwise, it cancels an active inline rename, Settings field edit or
@@ -37,8 +39,8 @@ only if the box still has it.
 
 Kumochi takes Esc from other apps while held speech is active or while a drawing is on screen,
 including steps shown in the open typing box. It also takes Esc while a spoken reply is playing, and
-that press stops only the speech, leaving annotations in place. A drawing that was following the
-speech finishes at its own pace. Cancelling held speech consumes that press without also dismissing the
+that press stops the speech, with the rest of the answer if it's still being written, leaving
+annotations in place. Cancelling held speech consumes that press without also dismissing the
 typing box. With a few [shortcuts of your own](shortcut.md#your-own-shortcut), the app in front gets
 that press too.
 If Windows won't give Kumochi the Esc key when it needs it, the dock's panel opens and stays open

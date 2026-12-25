@@ -175,6 +175,13 @@ impl Coordinator {
         self.drawing_held.clear();
     }
 
+    /// Whether a pending delete holds back a step `run` drew.
+    pub(super) fn holds_step(&self, run: RunId) -> bool {
+        self.drawing_held.iter().any(|(_, frame, _)| {
+            matches!(frame, DataToShell::SceneStepCommit { run: source, .. } if *source == run)
+        })
+    }
+
     pub(super) fn data_end(&mut self, run: RunId, thread: ThreadId, effects: &mut Vec<Effect>) {
         if let Some((_, _, end)) = self.drawing_held.iter_mut().rfind(|(owner, frame, _)| {
             *owner == thread
@@ -193,15 +200,7 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
         if self.current_run() == Some(run) {
-            let mut current = self.take(run)?;
-            speech::revoke(&mut current, crate::voice::reply::Revoker::Shell, effects);
-            self.end(
-                current,
-                crate::store::RunEnd::Interrupted(crate::store::Interruption::Stop),
-                None,
-                super::Notify::Shell,
-                effects,
-            );
+            self.stop_current(run, None, effects)?;
         }
         self.drawing_input(Input::StopScenes { run, cuts }, effects)
     }

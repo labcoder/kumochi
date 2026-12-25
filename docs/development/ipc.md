@@ -1058,6 +1058,17 @@ UTF-8 boundaries within the retained prefix and opens pacing on a malformed hint
 64 lines. The appended variant carries no text; the tap stores no payload. Older data readers
 cannot decode the new variant, so the unchanged bootstrap still requires a matched pair.
 
+### A fully written answer
+
+`ReplyWritten { run }` says that only a run's speech is left: no `AssistantText` and no drawing step
+follows it. The brain sends it at most once, as the run starts to
+[drain](runs.md#draining-a-spoken-run), on the data pipe behind everything the run wrote. The shell
+keeps it with the live run (`Runs`), which decides at once what Esc or a hold stops: `quiet_run`
+returns the run's `Stop` without fencing it, so the drawing goes on, where a run still being written
+is fenced. The Stop button for the box's own turn always fences. The live run goes with its
+connection, and the brain ends the run then, so a reconnect has nothing to learn again. The variant
+is appended, carries no text and stores no payload in the tap.
+
 `ReplySpeech { spoken: false, .. }` ends hints when synthesis stops, the segment cap is reached,
 speech is revoked, or a range cannot be placed in the delivered text. A terminal can purge pending
 run data, including the off hint; a pacing consumer must handle Stop or revoke without waiting

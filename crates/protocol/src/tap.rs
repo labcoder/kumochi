@@ -334,6 +334,7 @@ impl Tapped for DataToShell {
             Self::ReplySpeech { .. } => "ReplySpeech",
             Self::ReplySegment { .. } => "ReplySegment",
             Self::ReplyUnsegmented { .. } => "ReplyUnsegmented",
+            Self::ReplyWritten { .. } => "ReplyWritten",
             Self::ReplyMood { .. } => "ReplyMood",
             Self::TaskPage { .. } => "TaskPage",
             Self::ScenePreview { .. } => "ScenePreview",

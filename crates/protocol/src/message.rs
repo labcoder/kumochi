@@ -399,7 +399,8 @@ pub enum ControlToBrain {
     Quitting,
     /// The first Esc, after the shell has already stopped locally. `revealed` lists the steps
     /// whose entrance had finished, so the thread records what stayed; the brain keeps only
-    /// indices of steps the run produced, and the control cap bounds the list.
+    /// indices of steps the run produced, and the control cap bounds the list. For a run whose
+    /// answer is fully written it ends only the speech, and the run still ends `Done`.
     Stop {
         /// The run the shell stopped.
         run: RunId,
@@ -1790,6 +1791,12 @@ pub enum DataToShell {
         text_start: u32,
         /// Exclusive end in run-global delivered UTF-8 bytes.
         text_end: u32,
+    },
+    /// The run's answer is fully written: no text or drawing step follows, only the rest of its
+    /// speech and its [`Self::RunEnd`]. A run whose speech is already final sends none.
+    ReplyWritten {
+        /// The run.
+        run: RunId,
     },
 }
 

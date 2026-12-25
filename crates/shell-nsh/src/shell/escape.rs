@@ -431,10 +431,15 @@ impl Shell {
     }
 
     /// Fences `run` alone while it is the moving run, and tells its stop: a run already ended or
-    /// replaced stops nothing. False when the brain's queue refused the stop, which ended the pair.
+    /// replaced stops nothing, and a fully written one loses only its voice. False when the brain's
+    /// queue refused the stop, which ended the pair.
     fn fence_spoken(&mut self, run: RunId, session: Session, now: Instant) -> bool {
         if self.moving(now) != Some(run) {
             return true;
+        }
+        let quieted = self.chat.runs_mut().quiet_run(run);
+        if let Some(message) = quieted {
+            return self.tell_stop(session, message);
         }
         let Some(message) = self.chat.runs_mut().fence_run(run) else {
             return true;

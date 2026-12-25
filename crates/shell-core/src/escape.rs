@@ -127,7 +127,8 @@ pub enum SpeechRoute {
 pub enum SpeechStop {
     /// Only the speaker stops; no brain run is stopped.
     Speaker,
-    /// The run is fenced and the brain told, then its speaker stops.
+    /// The brain is told, then its speaker stops. The run is fenced first unless its answer is
+    /// fully written ([`Runs::quiet_run`]).
     Run,
 }
 
@@ -253,6 +254,8 @@ pub fn run_stop(presenter: &Presenter, message: ControlToBrain, now: Instant) ->
 pub enum MovingStop {
     /// The moving run is fenced; resolve its stop against the drawings at delivery.
     Run(ControlToBrain),
+    /// The moving run is fully written: tell its stop, and leave its drawing.
+    Voice(ControlToBrain),
     /// Only a drawing moves: place the drawings, then [`stop_drawing`].
     Drawing,
     Idle,
@@ -265,10 +268,11 @@ pub fn stop_moving(
     now: Instant,
 ) -> (MovingStop, Option<ControlToBrain>) {
     let stopped = runs.stop();
-    let stop = match stopped.run {
-        Some(message) => MovingStop::Run(message),
-        None if presenter.live_work(now) => MovingStop::Drawing,
-        None => MovingStop::Idle,
+    let stop = match (stopped.run, stopped.voice) {
+        (Some(message), _) => MovingStop::Run(message),
+        (None, Some(message)) => MovingStop::Voice(message),
+        (None, None) if presenter.live_work(now) => MovingStop::Drawing,
+        (None, None) => MovingStop::Idle,
     };
     (stop, stopped.pictured)
 }

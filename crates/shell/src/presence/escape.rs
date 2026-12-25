@@ -384,6 +384,9 @@ impl Presence {
         if self.moving_run(now) != Some(run) {
             return true;
         }
+        if let Some(message) = self.runs.quiet_run(run) {
+            return self.send_stop(session, message, cx);
+        }
         let message = self.runs.fence_run(run);
         let stop = escape::stop_owned(&mut self.presenter, run, now);
         self.scene_effects(stop.effects, cx);
@@ -413,6 +416,7 @@ impl Presence {
         // cut-over (OSC-874).
         match escape::stop_moving(&mut self.runs, &self.presenter, std::time::Instant::now()).0 {
             MovingStop::Run(message) => self.stop_run(message, cx),
+            MovingStop::Voice(message) => self.tell(message, cx),
             MovingStop::Drawing => {
                 self.place_drawings(cx.weak_entity(), cx);
                 match escape::stop_drawing(&mut self.presenter, std::time::Instant::now()) {
@@ -497,7 +501,10 @@ impl Presence {
                         self.stop_speech(speech, cx);
                         None
                     }
-                    Some(AfterPull::Run) => self.runs.stop().run,
+                    Some(AfterPull::Run) => {
+                        let stopped = self.runs.stop();
+                        stopped.run.or(stopped.voice)
+                    }
                     None => None,
                 }
             }
