@@ -174,10 +174,20 @@ fn speech_fixture_refuses_the_real_leaf_under_a_foreign_parent() {
 
     use kumochi_protocol::constants::ProductIdentity;
 
+    // macOS checks a new executable the first time it runs, and that can outlast the leaf's
+    // admission deadline. A shipped leaf runs its brain's own image, which has passed.
+    let brain = Path::new(env!("CARGO_BIN_EXE_kumochid"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this Mac test starts one child and waits for it"
+    )]
+    let first = Command::new(brain).env_clear().output().expect("run it");
+    assert_eq!(first.status.code(), Some(69));
+
     let scratch = scratch::dir("speech-fixture-refusal");
     std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let checked = kumochi_brain::platform::speech_fixture::check_foreign_parent(
-        Path::new(env!("CARGO_BIN_EXE_kumochid")),
+        brain,
         &scratch.canonicalize().unwrap(),
     );
     if ProductIdentity::ACTIVE == ProductIdentity::DEV {
