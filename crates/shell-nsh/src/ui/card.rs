@@ -5,14 +5,14 @@ use std::sync::{Arc, Weak};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_shell_core::presence::geometry::peek::{
-    ACTION_HEIGHT, ACTION_TOP, ACTION_WIDTH, Action,
+    ACTION_TOP, Action, CARD_ROOM, CARD_TOP, TextSize, action_box,
 };
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
     Accessible, AnyElement, BoxShadow, FontWeight, Interactive, IntoElement, Memo, ParentElement,
     SharedString, Signal, Styled, View, cleanup, color, computed, dynamic, effect, font_scale, px,
-    run_on_main_thread, text, view, when,
+    run_on_main_thread, text, untracked, view, when,
 };
 use nsh_core::{
     AccessibilityRole, Bounds, GlassEffect, MacOsBackdrop, MacOsBackdropBlending, PointerEvents,
@@ -203,7 +203,7 @@ pub(crate) fn measured_hint(
         }))
 }
 
-/// How much taller than the first line's usual height `tall` is, in whole points.
+/// How much taller `tall` is than one line on a card grown with the text, in whole points.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -211,19 +211,20 @@ pub(crate) fn measured_hint(
     reason = "clamped to a u16"
 )]
 fn over_a_line(tall: Points) -> u16 {
-    let over = tall.0 - length(Size::LeadingBody, 20.0);
+    let grown = TextSize::new(untracked(font_scale)).factor();
+    let over = tall.0 - length(Size::LeadingBody, 20.0) * grown;
     over.ceil().clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
 /// The hint, and the glance row after it in flow, so a wrapped hint pushes it down.
-fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
+fn hint_line(hint: &Hint, copy: Memo<PeekCopy>, grown: Memo<f32>) -> View {
     let word = text(move || copy.with(|c| c.second.clone()))
         .text_size(|| px(length(Size::TextCaption, 12.0)))
         .line_height(|| px(length(Size::LeadingCaption, 16.0)))
         .text_color(|| theme().muted_foreground);
     let glance = view()
-        .mt(|| px(ACTION_TOP - 27.0 - length(Size::LeadingBody, 20.0)))
-        .h(px(ACTION_HEIGHT))
+        .mt(move || px(under_first() * grown.get()))
+        .h(move || px(action_box(grown.get())[2]))
         .flex_row()
         .items_center()
         .justify_center()
@@ -234,30 +235,43 @@ fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
         ));
     view()
         .absolute()
-        .top(px(27.0))
+        .top(px(CARD_TOP))
         .left(px(SIDE))
         .right(px(SIDE))
         .child(hint_row(hint))
         .child(glance)
 }
 
-fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
+/// The gap between the card's two lines at 100% text.
+fn under_first() -> f32 {
+    ACTION_TOP - CARD_TOP - length(Size::LeadingBody, 20.0)
+}
+
+fn first_line(copy: Memo<PeekCopy>, grown: Memo<f32>) -> AnyElement {
     let hint = computed(move || copy.with(|c| c.hint.clone()));
     let reply = computed(move || copy.with(|c| c.reply.is_some()));
     let alone = computed(move || copy.with(PeekCopy::failed_alone));
     let notice = computed(move || copy.with(|c| c.notice));
     dynamic(move || {
         if reply.get() {
-            return written::lines(copy).into_element();
+            return written::lines(copy, grown).into_element();
         }
         if notice.get() {
-            return noticed(copy).into_element();
+            return noticed(copy, grown).into_element();
         }
-        hint.with(|hint| hint.as_ref().map(|hint| hint_line(hint, copy)))
+        hint.with(|hint| hint.as_ref().map(|hint| hint_line(hint, copy, grown)))
             .map_or_else(
                 || {
                     let line = state_line(copy);
-                    if alone.get() { whole(line) } else { line }.into_element()
+                    if alone.get() {
+                        whole(line, grown)
+                    } else if font_scale() > 1.0 {
+                        // Down to its size at 100%, where a narrow desktop stops the card growing.
+                        line.shrink_to_fit(to_usual)
+                    } else {
+                        line
+                    }
+                    .into_element()
                 },
                 IntoElement::into_element,
             )
@@ -266,26 +280,25 @@ fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
 
 /// A failure with nothing under it, on as many lines as fit the card. At larger text it shrinks to
 /// fit them, to a caption's usual size at the least.
-fn whole(line: nsh_core::element::Text) -> nsh_core::element::Text {
+fn whole(line: nsh_core::element::Text, grown: Memo<f32>) -> nsh_core::element::Text {
     line.number_of_lines(0)
         .shrink_to_fit(|| {
             let body = length(Size::TextBody, 14.0) * font_scale();
             (length(Size::TextCaption, 12.0) / body).min(1.0)
         })
-        .h(px(written::ROOM))
+        .h(move || px(CARD_ROOM * grown.get()))
 }
 
 /// The state and the notice under it, which share the card's room. At larger text each shrinks only
 /// as far as both need to fit whole, to its size at 100% at the least.
-fn noticed(copy: Memo<PeekCopy>) -> View {
+fn noticed(copy: Memo<PeekCopy>, grown: Memo<f32>) -> View {
     let body = || length(Size::LeadingBody, 20.0);
     let captions = || 2.0 * length(Size::LeadingCaption, 16.0);
-    let room = move || written::ROOM - (ACTION_TOP - 27.0 - body());
-    let usual = || (1.0 / font_scale()).min(1.0);
+    let room = move || CARD_ROOM * grown.get() - under_first();
     let words = text(move || copy.with(|c| c.second.clone()))
         .role(AccessibilityRole::Text)
         .number_of_lines(0)
-        .shrink_to_fit(usual)
+        .shrink_to_fit(to_usual)
         .min_h(px(0.0))
         .flex_shrink(1.0)
         .text_center()
@@ -297,7 +310,7 @@ fn noticed(copy: Memo<PeekCopy>) -> View {
         .top(px(0.0))
         .left(px(0.0))
         .right(px(0.0))
-        .shrink_to_fit(usual)
+        .shrink_to_fit(to_usual)
         .flex_shrink(1.0)
         // Its part of the room when the notice needs two lines.
         .min_h(move || {
@@ -306,12 +319,12 @@ fn noticed(copy: Memo<PeekCopy>) -> View {
         });
     view()
         .absolute()
-        .top(px(27.0))
+        .top(px(CARD_TOP))
         .left(px(12.0))
         .right(px(12.0))
-        .h(px(written::ROOM))
+        .h(move || px(CARD_ROOM * grown.get()))
         .flex_col()
-        .gap(move || px(written::ROOM - room()))
+        .gap(|| px(under_first()))
         .child(state)
         .child(
             view()
@@ -324,6 +337,11 @@ fn noticed(copy: Memo<PeekCopy>) -> View {
         )
 }
 
+/// How far words may shrink before their size at 100% text.
+fn to_usual() -> f32 {
+    (1.0 / font_scale()).min(1.0)
+}
+
 /// The state, on one line.
 fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
     let detail = text(move || copy.with(|c| c.first_parts().1.to_owned()))
@@ -331,7 +349,7 @@ fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
         .text_color(|| theme().muted_foreground);
     text(move || copy.with(|c| c.first_parts().0.to_owned()))
         .absolute()
-        .top(px(27.0))
+        .top(px(CARD_TOP))
         .left(px(12.0))
         .right(px(12.0))
         .text_center()
@@ -394,6 +412,7 @@ fn glance_row(
     card: Memo<Option<[f32; 3]>>,
     action: Memo<Option<Action>>,
     [retry_hint, escape_hint]: [SharedString; 2],
+    grown: Memo<f32>,
 ) -> View {
     let second = text(move || copy.with(|c| c.second.clone()))
         .role(AccessibilityRole::Text)
@@ -417,15 +436,16 @@ fn glance_row(
         });
     view()
         .absolute()
-        .top(px(ACTION_TOP))
-        .h(px(ACTION_HEIGHT))
+        .top(move || px(action_box(grown.get())[1]))
+        .h(move || px(action_box(grown.get())[2]))
         .flex_row()
         .items_center()
         .justify_center()
         .style_with(move |s| {
             if copy.with(|c| c.action.is_some()) {
                 let width = card.get().map_or(0.0, |[_, _, width]| width);
-                s.left(px((width - ACTION_WIDTH) * 0.5)).w(px(ACTION_WIDTH))
+                let [button, ..] = action_box(grown.get());
+                s.left(px((width - button) * 0.5)).w(px(button))
             } else {
                 s.left(px(12.0)).right(px(12.0))
             }
@@ -460,6 +480,7 @@ pub(crate) fn lines(
     };
     let hints = [Text::PeekKeyboardRetry, Text::PeekKeyboardEscape]
         .map(|hint| SharedString::from(strings.get(hint)));
+    let grown = computed(move || reveal.text());
     // Mounted when the peek is asked for, not as the words fade in: a mount inside the motion
     // drops its frames. A panel asked for from the bar shows no peek words and mounts none.
     let first = when(
@@ -476,7 +497,7 @@ pub(crate) fn lines(
                 };
                 reveal.words() > 0.0
                     && (left..left + across).contains(&(x + width * 0.5))
-                    && (top..top + down).contains(&(y + 37.0))
+                    && (top..top + down).contains(&(y + CARD_TOP + 10.0 * grown.get()))
             });
             view()
                 .absolute()
@@ -485,16 +506,14 @@ pub(crate) fn lines(
                 .size_full()
                 .opacity(move || f32::from(shown.get()))
                 .accessibility_elements_hidden(move || !shown.get())
-                .child(first_line(copy))
+                .child(first_line(copy, grown))
         },
     );
     let action = computed(move || {
         let action = copy.with(|c| (!c.second.is_empty()).then_some(c.action).flatten())?;
         let [_, _, width, height, _] = reveal.bounds.get()?;
-        (reveal.open()
-            && reveal.words() >= 1.0
-            && width >= ACTION_WIDTH
-            && height >= ACTION_TOP + ACTION_HEIGHT)
+        let [button, top, tall] = action_box(grown.get());
+        (reveal.open() && reveal.words() >= 1.0 && width >= button && height >= top + tall)
             .then_some(action)
     });
     let row = when(
@@ -510,7 +529,7 @@ pub(crate) fn lines(
                     drop(run_on_main_thread(move || publish(offer)));
                 }
             });
-            glance_row(copy, card, action, hints.clone())
+            glance_row(copy, card, action, hints.clone(), grown)
         },
     );
     let canvas = view()
@@ -525,10 +544,11 @@ pub(crate) fn lines(
             let Some([left, top, ..]) = reveal.bounds.get() else {
                 return s.hidden();
             };
+            let [_, button, tall] = action_box(grown.get());
             s.left(px(x - left))
                 .top(px(y - top))
                 .w(px(width))
-                .h(px(ACTION_TOP + ACTION_HEIGHT))
+                .h(px(button + tall))
         })
         .child(first)
         .child(row);
@@ -558,13 +578,17 @@ pub(crate) mod tests {
     }
 
     fn placed() -> DockGeometry {
-        DockGeometry::new(
-            Position::TopCenter,
-            [0, 0, 1600, 900],
-            1.0,
-            Some(Visibility::Open),
-        )
-        .expect("the desktop fits the peek")
+        sized_for(1.0)
+    }
+
+    /// The open peek on a dock sized for `text`.
+    fn sized_for(text: f32) -> DockGeometry {
+        let area = DockArea {
+            text: TextSize::new(text),
+            ..[0, 0, 1600, 900].into()
+        };
+        DockGeometry::new(Position::TopCenter, area, 1.0, Some(Visibility::Open))
+            .expect("the desktop fits the peek")
     }
 
     struct Peek;
@@ -616,7 +640,8 @@ pub(crate) mod tests {
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             // The dock is placed after its view mounts.
             let geometry = signal(None);
-            nsh_core::element::spawn(async move { geometry.set(Some(placed())) });
+            let placed = sized_for(untracked(font_scale));
+            nsh_core::element::spawn(async move { geometry.set(Some(placed)) });
             let copy = signal(PeekCopy {
                 hint: HINT.take(),
                 second: "Voice on".into(),
@@ -638,7 +663,7 @@ pub(crate) mod tests {
                     move |taller| {
                         let area = DockArea {
                             taller,
-                            ..placed().area
+                            ..placed.area
                         };
                         let open = Some(Visibility::Open);
                         geometry.set(DockGeometry::new(Position::TopCenter, area, 1.0, open));

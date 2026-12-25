@@ -15,7 +15,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{self, Click, DockArea, Press};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
-use super::peek::for_words;
+use super::peek::sized;
 use super::pull::Origin;
 use super::seat::Perched;
 use super::{DockGeometry, NativeEvent, Pick};
@@ -222,7 +222,7 @@ impl PeekPointer {
         self.drag.borrow().preview()
     }
 
-    /// The area the dock shown as `g` takes now: what its words need, or the one it has while a
+    /// The area the dock shown as `g` takes now: what it is sized for, or the one it has while a
     /// press, a drop's replay or an open peek under the pointer holds it still. Each dock asks
     /// again as the pointer lets go, so it takes the newest need.
     pub(crate) fn area(&self, g: DockGeometry) -> DockArea {
@@ -234,7 +234,7 @@ impl PeekPointer {
         {
             g.area
         } else {
-            for_words(g.area)
+            sized(g.area)
         }
     }
 
@@ -602,7 +602,7 @@ mod tests {
     /// once it is let go.
     #[test]
     fn a_new_height_waits_for_every_hold_the_pointer_has_on_the_dock() {
-        use super::super::peek::taller_changed;
+        use super::super::peek::sizes_changed;
 
         let g = DockGeometry {
             peek_opening: std::num::NonZeroU64::new(1),
@@ -612,7 +612,7 @@ mod tests {
             visibility: Some(Visibility::Rest),
             ..g
         };
-        taller_changed(24);
+        sizes_changed(|sizes| sizes.taller = 24);
         let pointer = PeekPointer::default();
         let taller = |g| pointer.area(g).taller;
         assert_eq!(taller(g), 24);
@@ -633,7 +633,7 @@ mod tests {
         assert_eq!(taller(rest), 0, "the bar dragged");
         pointer.dragged(up(SIDE), None, Some(g));
         assert_eq!(taller(rest), 0, "dropped, its replay to come");
-        taller_changed(48);
+        sizes_changed(|sizes| sizes.taller = 48);
         assert!(pointer.settle(3));
         assert_eq!(taller(rest), 48, "the newest height");
 
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(taller(g), 0, "Kumo pressed");
         drop(pointer.pulled(Event::SourceClosed));
         assert_eq!(taller(g), 48);
-        taller_changed(0);
+        sizes_changed(|sizes| sizes.taller = 0);
     }
 
     #[test]

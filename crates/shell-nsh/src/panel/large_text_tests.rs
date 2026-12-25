@@ -978,6 +978,79 @@ fn a_button_holds_its_words_at_every_text_size() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+/// In a window with the height for it, a compact button has room above and below its words from 150%
+/// text; a shorter window gives that room to the words between its buttons. Mutations: no room; the
+/// same room in every window.
+#[test]
+fn a_compact_button_has_room_around_its_words_where_the_window_does() {
+    use crate::ui::button::{Kind, compact};
+    let tall = |height: f32, scale: f32| {
+        let page = scene(size(px(520.0), px(height)), scale, false, || {
+            view()
+                .items_start()
+                .child(compact("Expand", Kind::Secondary, || false))
+                .into_element()
+        });
+        page.controls()[0].1.size.height.0
+    };
+    for (scale, short, roomy, from) in [
+        (1.0, 28.0, 28.0, 280.0),
+        (1.25, 28.0, 28.0, 350.0),
+        (1.5, 28.0, 32.0, 420.0),
+        (1.75, 33.0, 37.0, 490.0),
+        (2.0, 38.0, 42.0, 560.0),
+        (2.25, 42.0, 46.0, 630.0),
+    ] {
+        assert_eq!(
+            [tall(from - 1.0, scale), tall(from, scale)],
+            [short, roomy],
+            "{scale}×"
+        );
+    }
+}
+
+/// Every number of a list is whole on its one line inside the panel, up to three digits. Mutations:
+/// leave the number's place at its usual width; leave the list's indent.
+#[test]
+fn a_list_s_numbers_are_whole_at_every_text_size() {
+    let mut cut = Vec::new();
+    for scale in [1.0, 1.5, 2.25] {
+        for first in [1, 9, 99] {
+            let words = format!("{first}. Rain lands\n{}. Rivers gather it", first + 1);
+            let page = scene(size(px(520.0), px(600.0)), scale, false, move || {
+                let chat = history(&[(PageEventKind::AssistantText, &words)]);
+                on(
+                    Tab::Chat,
+                    ViewState::with_chat(Conversation::new(chat), None),
+                )
+            });
+            for number in [first, first + 1].map(|number| format!("{number}.")) {
+                let (id, at, _) = (page.texts().into_iter())
+                    .find(|(.., text)| *text == number)
+                    .expect("its number");
+                let font = page.items.iter().rev().find_map(|item| match item {
+                    MountItem::Text { id: of, text, .. } if *of == id => {
+                        Some(text.spans[0].style.font_size.0 / scale)
+                    }
+                    _ => None,
+                });
+                let (font, said) = (font.expect("its size"), number.clone());
+                let alone = scene(size(px(520.0), px(600.0)), scale, false, move || {
+                    let line = nsh_core::element::text(said).text_size(px(font));
+                    view().items_start().child(line).into_element()
+                });
+                let natural = alone.texts()[0].1.size;
+                // Six points of padding stand between the number and the words.
+                let left = at.right() - px(6.0) - natural.width;
+                if at.size.width < natural.width + px(6.0) || left < px(0.0) {
+                    cut.push(format!("{number} at {scale}×: {natural:?} in {at:?}"));
+                }
+            }
+        }
+    }
+    assert!(cut.is_empty(), "{}", cut.join("\n"));
+}
+
 /// Mutations: leave the host's own controls to Tab; leave them to a screen reader.
 #[test]
 fn nothing_behind_an_expanded_video_is_reached_by_tab_or_a_screen_reader() {

@@ -3,16 +3,17 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::AppearanceSettings;
+use kumochi_shell_core::presence::geometry::peek::{DockArea, TextSize};
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::element::{
     AdaptiveColor, BoxShadow, Memo, NativeView, ParentElement, Signal, Styled, View, color, effect,
-    px, run_on_main_thread, signal, spawn, timer_until, untracked, view,
+    font_scale, px, run_on_main_thread, signal, spawn, timer_until, untracked, view,
 };
 use nsh_core::time::now;
 
-use crate::platform::shell::peek::taller_changed;
+use crate::platform::shell::peek::sizes_changed;
 use crate::platform::shell::pull::KumoPull;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Dock, Os};
@@ -58,6 +59,16 @@ pub(super) fn mood(
     state
 }
 
+/// Changes what the dock is sized for, and places it again when that is new. The UI thread keeps it,
+/// where every Place reads it.
+fn place_for(change: impl FnOnce(&mut DockArea) + Send + 'static) {
+    drop(run_on_main_thread(move || {
+        if sizes_changed(change) {
+            Os::place_again();
+        }
+    }));
+}
+
 fn light(mood: Mood) -> Option<(Tone, f32)> {
     match mood {
         Mood::Ready | Mood::Offline | Mood::Quiet => None,
@@ -86,6 +97,10 @@ pub(super) fn content(
     chords: Signal<u64>,
     pulls: KumoPull,
 ) -> View {
+    effect(move || {
+        let text = TextSize::new(font_scale());
+        place_for(move |sizes| sizes.text = text);
+    });
     let hint = move || {
         if preset.is_some() {
             PeekCopy::preset(Mood::Ready).hint
@@ -159,11 +174,7 @@ pub(super) fn content(
             pill,
             card::contact(geometry, reveal),
             card::measured_hint(geometry, hint, |taller| {
-                drop(run_on_main_thread(move || {
-                    if taller_changed(taller) {
-                        Os::place_again();
-                    }
-                }));
+                place_for(move |sizes| sizes.taller = taller);
             }),
         ])
         .children(kumo::view::on_peek(

@@ -950,31 +950,28 @@ is the glance row: the voice word, with a `primary` dot while voice is on, then 
 the name Chat's button gives it (`Settings::default_model_name`), each its own reader stop; a long model
 name truncates. A hint too wide for the card wraps, as "Hold Control + Command to speak, double tap to
 write" does on a Mac, and the card is taller by the lines it adds, so the glance row under it is whole.
-`ui::card::measured_hint` lays the hint out unseen before the peek opens and tells the UI thread, which
-keeps the extra height (`taller_changed`) and fits the placed dock to it through `Dock::place_again`. No
-display change is told, so a screen capture in flight and the marks on screen stay. The dock keeps the
-height it has while the bar or Kumo is held, a drop waits for its replay, or the open peek is under the
-pointer (`PeekPointer::area`), and takes the newest one as that ends. The card keeps that height while
-other words show, so it doesn't jump from one state to the next. Until a catalog lists the model the row leaves it out, since a local model's slug
-is a tag of ours and not a name. While the talk keys are down and a task runs, whether it shows Thinking or
+`ui::card::measured_hint` lays the hint out unseen before the peek opens and tells the dock the extra
+height ([the dock](#the-dock)). The card keeps that height while other words show, so it doesn't jump
+from one state to the next. Until a catalog lists the model the row leaves it out, since a local
+model's slug is a tag of ours and not a name. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
 A notice on the second line (why a live hold's screen was left out, or what became of a drawing)
-shares the card's 61 points with the state over it. At the default text size it has two lines. Larger
-text shrinks the two only when they don't both fit, neither below its default size, and cuts neither.
+shares the card's 61 points, times the text size, with the state over it. It has two lines. On a work
+area too narrow for the grown card the two shrink when they don't both fit, neither below its default
+size, and neither is cut.
 Known limit: the state leaves room for two lines even when the notice shrinks onto one, so it can be
 smaller than it had to be. One reason stays off the peek, though Chat says it: "something is drawn
 over the window…" (`ScreenNotIncludedUnreadable`) doesn't fit even at the default size, and nothing
 sends it now.
 
-A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
-lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
-at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
-**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. On a work
-area too small for the full 340 by 92-point card, it can still be cut. A screen reader gets the whole
-of it either way.
+A failure with nothing under it, as every refused hold has, wraps over the same room, three lines. On a
+work area too narrow for the grown card it shrinks until the whole sentence fits, down to 12 points at
+the least. Known limit: over a button, **Retry** or Esc's **Stop** or **Clear**, the sentence keeps one
+line and is cut at its end. On a work area too small for the full card at the default text size, it
+can still be cut. A screen reader gets the whole of it either way.
 
 The root owns three values:
 
@@ -1531,8 +1528,7 @@ nothing.
 The dock keeps its overlay attributes: no frame, never focusable or activated, `AboveDock`
 (topmost), click-through, transparent, without a shadow or a taskbar entry, and neither resizable,
 movable, minimizable nor maximizable. `closable` keeps its default: the quit's close route doesn't
-read it. The settled 64 × 6 pill and the 340 × 92 card, taller for a wrapped hint
-(`DockArea::taller`), share one overlay. Both are drawn from the same physical
+read it. The settled 64 × 6 pill and the card, 340 × 92 at the default text size, share one overlay. Both are drawn from the same physical
 `Position::peek_shapes` that classifies input. The dock envelope
 contains the corridor and card, with 32 logical pixels of room, and 78 above the card for Kumo
 and its light, clipped to the work area. Only the window grows for Kumo: the card, the band and
@@ -1541,6 +1537,16 @@ The proxy uses this smaller bitmap. The click-through overlay covers the union w
 from the first placement. Hovering, opening Chat and withdrawing never move or resize either
 window; a previously presented peek stays at the same screen coordinates while the next frame
 is drawn. The view converts rectangles and radii to points relative to the overlay, not the proxy.
+
+The UI thread keeps what the dock is sized for beside the desktop's area (`shell::peek::SIZES`): the text
+size, the lines a wrapped hint adds and the two widths at default text (`Widths`, 340 and 520).
+`dock::place_for` changes one of them, which is all a caller with another width has to do, and
+`peek_shapes` is the one place that turns them into sizes: the width, times the text size, inside the
+work area's limits ([presence.md](presence.md)). So the peek and the panel follow the text size while
+Kumochi runs. A change goes to the placed dock through `Dock::place_again`. It tells no display change,
+so a screen capture in flight and the marks on screen stay. The dock keeps its size while the bar or
+Kumo is held, a drop waits for its replay, or the open peek is pressed or under the pointer
+(`PeekPointer::area`), and takes the newest one as that ends.
 
 The resting pill takes the theme's background immediately, including its first visible
 frame. Only its separate state light and ring ease with a mood change. Ready has no light.
@@ -1918,7 +1924,9 @@ composition and an open overlay take their own Escape first. Only `Dismiss` reac
 to close the panel and apply the opening's foreground-restore policy.
 Only the selected body is laid out, so Tab, hit testing and a screen reader find one body;
 the hidden field keeps its text. The Tasks tab carries a count of the tasks that need you
-([Tasks](#tasks)). The Settings tab marks connection attention, including when
+([Tasks](#tasks)). Above the default text size the tab always keeps the widest count's room, so a
+count that comes or goes moves nothing; with no count that room is split around the word, which stays
+in the tab's middle. The Settings tab marks connection attention, including when
 another tab or Settings section is selected; its accessible name carries the same information.
 
 The panel and pop-out render the same section views.
@@ -2046,8 +2054,10 @@ and both of Privacy's questions at 125, 175 and 225%, and fails on text or a con
 shortened, overlaps, or is cut by anything around it.
 
 Every button in words grows with its text, in one place (`height` in `ui/button.rs`): it is never
-shorter than its label's line, so a compact button is 28 points tall up to 150% text and 42 at
-225%. What keeps room for one, such as Latest's slot, Copy's row and the place for Dismiss one…,
+shorter than its label's line, and in a window at least 14 body lines tall it has 4 points of room
+around that line. So a compact button is 28 points tall up to 125% text, then 32 at 150% and 46 at
+225%. In a shorter window (under 420 points at 150%, 630 at 225%) it is 28 and 42, and the words
+between the buttons get the room. What keeps room for one, such as Latest's slot, Copy's row and the place for Dismiss one…,
 reads `compact_height` and grows with it. An icon button stays 28 points square.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
@@ -2315,14 +2325,17 @@ A native reader movement names the committed visit, viewport and row mapping. Ch
 wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
 off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
-the last measured message or end across host changes until it can be measured. A place in a
-row that isn't a message is kept in `known_end`, also while the list has no height. A day's or
+the last measured message or end across host changes until it can be measured. A new text size changes
+every row's height, so the message being read is placed again by its fraction, and stays in view. The
+panel's new width can come in a later layout, and that message then follows it by the same fraction.
+A place in a row that isn't a message is kept in `known_end`, also while the list has no height. A day's or
 loading line is kept by the first other row under it. Any other row, such as an opened activity row,
 is kept by itself, since its height changes when it opens or rewraps. When an older page adds work
 to the top of that activity row, either place moves to the row under it. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
-when it rewraps. Latest has a slot of its own below the list that keeps its height while Latest
+when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
+relative depth when it unwraps and would end above that. Latest has a slot of its own below the list that keeps its height while Latest
 comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).

@@ -1144,6 +1144,54 @@ fn docked_rows(width: f32, scale: f32, counts: &[u32]) -> Vec<(usize, f32, (f32,
         .collect()
 }
 
+/// Above default text a count that comes or goes moves no tab, and without one the word sits in the
+/// middle of its tab, as at default text. Mutations: keep the count's empty place after the word;
+/// give it none.
+#[test]
+fn a_tab_s_word_sits_in_its_middle_and_a_count_moves_no_tab() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    for scale in [1.0, 1.25, 1.5, 2.25] {
+        let (send, counts) = async_channel::unbounded();
+        COUNTS.set(Some(counts));
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Extent::new(Points(1000.0), Points(600.0)),
+        );
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        at_text_size(&mut core, 1000.0, scale);
+        core.mount_root(&nsh_core::element::Root::new::<Counted<false>>(|| ()));
+        let mut items = core.commit().expect("the header").items;
+        let mut seen = Vec::new();
+        for count in [0, 1, 100, 0] {
+            send.try_send(count).expect("the header listens");
+            core.run_component_tasks();
+            items.extend(core.commit().into_iter().flat_map(|mounted| mounted.items));
+            let tabs = ["Chat", "Tasks", "Settings"].map(|word| {
+                let word = items.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == word => Some(*id),
+                    _ => None,
+                });
+                let word = word.expect("the tab's word");
+                let face = parent(&items, word).expect("its face");
+                let [(left, right), (from, to)] = [word, face].map(|id| placed(&items, id));
+                if count == 0 {
+                    let off = (left - from) - (to - right);
+                    assert!(off.abs() <= 1.0, "{scale}×: {off} off the middle");
+                }
+                (from, to)
+            });
+            seen.push(tabs);
+        }
+        if scale > 1.0 {
+            let moved = seen.iter().flatten().zip(seen.iter().skip(1).flatten());
+            for ((from, to), (next_from, next_to)) in moved {
+                let by = (from - next_from).abs().max((to - next_to).abs());
+                assert!(by <= 0.5, "{scale}×: a tab moved by {by}");
+            }
+        }
+    }
+}
+
 /// A portrait dock at default text: a first waiting task never adds a row. Mutation: wrap at
 /// every text size.
 #[test]
