@@ -217,8 +217,9 @@ open, so expiry can release it to virtual pacing without another packet; on a re
 open, that pacing still waits for the open or its retry time.
 With no device at all, the first or a replacement, an allowed line is dropped at once and its
 step ends unheard, even before its sound is made, so the next narrated step doesn't wait out
-the sentence in silence. A device that is still opening or being replaced keeps the line. Ordinary
-speech keeps its virtual pacing.
+the sentence in silence. Sound that arrives for it later is taken, credited and never played. While
+a device is opening, a retry included, or being replaced, the line is kept. Ordinary speech keeps
+its virtual pacing.
 Missing owner, backend startup failure and worker exit
 are reported to the pair's bridge, which supplies keyed Unavailable when there's no
 onset to preserve. An ordered Applied for the exact binding lets the bridge send

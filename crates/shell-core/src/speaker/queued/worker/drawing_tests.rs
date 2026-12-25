@@ -376,6 +376,93 @@ fn with_no_device_each_step_ends_at_once_before_any_of_its_sound_is_made() {
     assert_eq!(returned.len(), 1, "the late sound's credit goes back once");
 }
 
+/// Submits `packets` one a step from `now`, as the reader feeds the one-slot mailbox, and returns
+/// the credit that came back.
+fn late_sound(
+    worker: &mut Worker,
+    input: &Input,
+    port: &Port,
+    packets: Vec<Packet>,
+    now: Duration,
+) -> Vec<u64> {
+    let mut returned = Vec::new();
+    for packet in packets {
+        input.submit(packet).expect("the last packet was taken");
+        worker
+            .step(port, &mut [0; 480], &mut |c| returned.push(c.origin), now)
+            .unwrap();
+    }
+    returned
+}
+
+#[test]
+fn a_dropped_line_takes_its_late_sound_while_its_step_is_still_the_last() {
+    let (mut worker, input, port, requests, replies) = fake();
+    let io = FakeIo::attach(&mut worker, &port);
+    io.0.lock().unwrap().requires_narration = true;
+    input.command(Command::Expect).unwrap();
+    step(&mut worker, &port, ms(0));
+    let Request::Open(generation, _) = requests.try_recv().unwrap() else {
+        panic!("expected an open");
+    };
+    assert!(replies.send(Reply::Opened(generation, None)).is_ok());
+    step(&mut worker, &port, ms(1));
+    let only = io.view(1, 0, View::Eligible);
+    narrate_allowed(&mut worker, &input, &port, only, ms(2));
+    assert_eq!(io.events(), [Ordered::Applied(only), unheard(only)]);
+
+    let packets = vec![
+        packet(11, 0, 2_400, None),
+        packet(12, 1, 2_400, None),
+        packet(13, 2, 480, Some(5_280)),
+    ];
+    assert_eq!(
+        late_sound(&mut worker, &input, &port, packets, ms(3)),
+        [11, 12, 13],
+        "each packet is taken and its credit goes back once"
+    );
+    assert!(worker.pending_packet.is_none());
+    assert_eq!(worker.engine.progress.consumed, 5_280);
+    assert_eq!(worker.engine.progress.heard, 0);
+    assert_eq!(io.events(), [Ordered::Applied(only), unheard(only)]);
+}
+
+#[test]
+fn a_line_allowed_while_a_retry_opens_plays_on_the_device_it_finds() {
+    static OCCUPIED: AtomicBool = AtomicBool::new(false);
+    let (mut worker, input, port, requests, replies) = fake();
+    let io = FakeIo::attach(&mut worker, &port);
+    io.0.lock().unwrap().requires_narration = true;
+    input.command(Command::Expect).unwrap();
+    step(&mut worker, &port, ms(0));
+    let Request::Open(generation, _) = requests.try_recv().unwrap() else {
+        panic!("expected an open");
+    };
+    assert!(replies.send(Reply::Opened(generation, None)).is_ok());
+    step(&mut worker, &port, ms(1));
+    input.command(Command::Expect).unwrap();
+    step(&mut worker, &port, ms(1_000));
+    let Request::Open(retry, control) = requests.try_recv().unwrap() else {
+        panic!("expected the retry");
+    };
+
+    let line = io.view(1, 0, View::Eligible);
+    narrate_allowed(&mut worker, &input, &port, line, ms(1_001));
+    assert_eq!(
+        io.events(),
+        [Ordered::Applied(line)],
+        "the retry may find a device for the line"
+    );
+    let (transport, mut playback) = FakePlayback::open(control, &OCCUPIED);
+    assert!(replies.send(Reply::Opened(retry, Some(transport))).is_ok());
+    step(&mut worker, &port, ms(1_002));
+    input.submit(packet(7, 0, 480, Some(480))).unwrap();
+    step(&mut worker, &port, ms(1_003));
+    playback.fill(&mut [0.0; 960], ms(1_010));
+    step(&mut worker, &port, ms(1_060));
+    assert_eq!(worker.engine.progress.heard, 480);
+}
+
 #[test]
 fn a_device_lost_mid_line_ends_its_step_once_none_replaces_it() {
     static OCCUPIED: AtomicBool = AtomicBool::new(false);
@@ -421,6 +508,15 @@ fn a_device_lost_mid_line_ends_its_step_once_none_replaces_it() {
     assert!(replies.send(Reply::Opened(reopened, None)).is_ok());
     step(&mut worker, &port, ms(now + 1));
     assert_eq!(io.events(), [Ordered::Applied(first), unheard(first)]);
+
+    let heard = worker.engine.progress.heard;
+    let packets = vec![packet(8, 1, 2_400, None), packet(9, 2, 480, Some(5_280))];
+    assert_eq!(
+        late_sound(&mut worker, &input, &port, packets, ms(now + 2)),
+        [8, 9]
+    );
+    assert_eq!(worker.engine.progress.consumed, 5_280);
+    assert_eq!(worker.engine.progress.heard, heard, "none of it was heard");
 }
 
 #[test]
