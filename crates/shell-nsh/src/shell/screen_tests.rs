@@ -2888,6 +2888,13 @@ struct Listing {
     join: Join,
 }
 
+/// How a release's words went: alone, or with a picture of the display named.
+#[derive(Debug, PartialEq, Eq)]
+enum Went {
+    Alone,
+    Pictured(Option<DisplayId>),
+}
+
 fn listing(now: Instant) -> Listing {
     let (mut shell, stage, heard) = screen_ready(now);
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
@@ -2909,13 +2916,13 @@ impl Listing {
         self.shell.native(NativeEvent::Monitors(G1, monitors), now);
     }
 
-    /// The display the release named once its cover lands, or none when it went without a picture.
-    fn sent(mut self, now: Instant) -> Option<Option<DisplayId>> {
+    /// What went once its cover lands.
+    fn sent(mut self, now: Instant) -> Went {
         let excludes = exclusions(&mut self.shell);
         if excludes.is_empty() {
             receipt(&mut self.shell, self.join, now);
             assert_eq!(counts(&told(&self.heard)), (0, 1), "the words go alone");
-            return None;
+            return Went::Alone;
         }
         self.shell.owed.extend(
             excludes
@@ -2940,7 +2947,7 @@ impl Listing {
             panic!("one screen release, then one key-up: {sent:?}");
         };
         assert_eq!(*pointer, ReleasePointer(ACROSS));
-        Some(*display)
+        Went::Pictured(*display)
     }
 }
 
@@ -2997,7 +3004,7 @@ fn a_release_waits_for_its_monitors_and_names_the_one_under_its_pointer() {
             hold.list(Some(beside(NAMED)), now);
         }
         assert_eq!(hold.shell.picture_due(), None);
-        assert_eq!(hold.sent(now), Some(NAMED), "late: {late}");
+        assert_eq!(hold.sent(now), Went::Pictured(NAMED), "late: {late}");
     }
 }
 
@@ -3026,7 +3033,7 @@ fn a_frozen_line_goes_with_a_release_that_waited_for_its_monitors() {
     assert_eq!(exclusions(&mut hold.shell), [], "it waits for its monitors");
     let later = now + Duration::from_millis(100);
     hold.list(Some(beside(NAMED)), later);
-    assert_eq!(hold.sent(later), Some(NAMED));
+    assert_eq!(hold.sent(later), Went::Pictured(NAMED));
 }
 
 /// Monitors or a name that can't be read, or a list that doesn't come, leave the release without a
@@ -3045,7 +3052,11 @@ fn a_release_whose_monitors_cannot_be_read_still_sends_its_picture() {
             if late {
                 hold.list(monitors.clone(), now);
             }
-            assert_eq!(hold.sent(now), Some(None), "{monitors:?}, late: {late}");
+            assert_eq!(
+                hold.sent(now),
+                Went::Pictured(None),
+                "{monitors:?}, late: {late}"
+            );
         }
     }
     let mut hold = listing(now);
@@ -3060,7 +3071,7 @@ fn a_release_whose_monitors_cannot_be_read_still_sends_its_picture() {
     hold.list(Some(beside(NAMED)), due);
     assert_eq!(
         hold.sent(due),
-        Some(None),
+        Went::Pictured(None),
         "a list after the wait is too late"
     );
 }
@@ -3105,7 +3116,7 @@ fn a_layout_that_changes_during_the_hold_leaves_its_picture_out() {
             hold.shell.display = Some(Changed::default());
             hold.list(Some(beside(NAMED)), now);
         }
-        assert_eq!(hold.sent(now), None, "{when:?}");
+        assert_eq!(hold.sent(now), Went::Alone, "{when:?}");
     }
 }
 
