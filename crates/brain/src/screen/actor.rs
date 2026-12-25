@@ -118,9 +118,9 @@ pub(crate) enum Request {
         key: Key,
         target: ElementTarget,
     },
-    /// One frame of the display nearest `point`, the pointer where the hold was let go, which the
-    /// shell named `display`, drawn after `excluded`, the shell's exclusion stamp, with `ink` to
-    /// paint when it's sealed.
+    /// One frame of the display that holds `point`, the pointer where the hold was let go, which
+    /// the shell named `display`, drawn after `excluded`, the shell's exclusion stamp, with `ink`
+    /// to paint when it's sealed.
     Display {
         key: Key,
         ticket: TicketWire,

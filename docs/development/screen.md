@@ -509,13 +509,38 @@ The brain's side is the hold client below. OCR and Supersede remain A6c.
 
 ## Display under a point
 
-`Capturer::capture_display` takes one frame of the monitor nearest a point, with the pointer
+`Capturer::capture_display` takes one frame of the monitor that holds a point, with the pointer
 drawn. It reads the monitor's bounds and effective DPI, makes a capture item for that monitor,
 refuses `DisplayChanged` unless the item's size equals the bounds, and returns the bounds with
 the frame. The worker's `Display { key, ticket, point, display, excluded, ink }` request runs it
-under the ticket rules: an expired, reused or stale ticket refuses. `display` is the ID the shell
-read with the point. The Mac worker checks it; Windows is sent none, so a monitor that takes over
-another's rectangle and DPI before the capture still passes there (OSC-1994). The hold client's `display` sends it for a screen hold's release (below).
+under the ticket rules: an expired, reused or stale ticket refuses. The hold client's
+`display` sends it for a screen hold's release (below). The request's `display` names the display the
+shell saw the pointer on. Both workers check it, because when a display leaves, another can take over
+its rectangle.
+
+On Windows the name is a hash of the monitor's display device and its device interface path
+(`EnumDisplayDevicesW`), made by `kumochi_protocol::geometry::monitor` for both sides; the monitor's
+handle isn't in it, since Windows doesn't say a replacement gets another one. The worker takes the
+monitor that holds the point, never the nearest, and refuses `DisplayChanged` when there is none or
+its name can't be the one sent. It checks the point again once the frame has arrived, against the
+fullest name read so far, the release's included, so a read that missed the path can't let a
+replacement on the same device pass. Two names are
+compared by path when both have one and by device otherwise, so a path that Windows doesn't give, or
+that one side couldn't read, never loses a screenshot. A release with no name, as the GPUI shell
+sends, takes the monitor that holds the point.
+
+Listing the monitors with their names took up to 3.7 ms on the reference machine [measured], too long
+for the thread that hears the keys or the one that lays out the peek. So on Windows a screen hold
+lists them on the blocking pool as it starts, and the release takes the name of the listed monitor
+that holds its pointer. A release whose list isn't ready waits for it, up to 250 ms. A list that
+can't be read or doesn't come leaves the release without a name, not without its picture. Any change
+of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
+with the list. A typed press reads the monitors on the pump, before and after its pointer, and is
+refused when the two reads differ. It sends the fuller of the two names. The pump shares its thread with the peek's layout; one read of a
+few milliseconds at a press is accepted there, rather than a second path for it.
+
+One change isn't seen: a monitor that is swapped for another and put back within one hold, before the
+shell hears of it. The picture is then of the original monitor.
 
 Only the shell's exclusion lease keeps Kumochi's windows out of a display frame, and exclusion
 takes effect when Windows next redraws. So the capture takes `excluded`, the performance-counter
