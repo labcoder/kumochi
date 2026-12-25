@@ -51,6 +51,8 @@ The cap and the refresh are read on every frame (a field read and a map lookup),
 setting or a move to another display applies on the next frame, with no window recreated.
 Settings redraws its effective-rate line when its window's display or refresh changes, through
 GPUI's `observe_window_display`, and its radio shows the newest choice while the brain saves it.
+In the NativeShell shell the cap paces the drawings alone. Its **Max frame rate** row says so, and
+reads the window's display as it draws the line, so a move or a new refresh redraws it.
 
 `Pacer` in `frame_rate.rs` owns this clock. Starting the loop starts it, so the first callback
 always draws and steps only the time since the start, never a whole interval that hasn't passed.

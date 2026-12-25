@@ -689,7 +689,8 @@ opened it (`Shell::settings_picker`), and is dropped once that settings host is 
 admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
 its setting (OSC-1539). About (`settings_view::about`) shows a large Kumo who smiles, blinks and
-hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, and links: Help and Source
+hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, the build id (`BUILD_ID`) with the chat's
+Copy button, and links: Help and Source
 code open their web addresses from the constants file. Under them, Licenses and notices
 (`ui::disclosure`, the activity row's line too) opens a list of the packaged files in
 `constants::DOCUMENTS`: Kumochi's license, the generated `third-party.txt`, and the license of each
@@ -708,8 +709,17 @@ shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and t
 order (stop, clear, then dismiss); the help box, which saves on leaving it, holds its own draft
 in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
 `MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
-alone; Bar position, which takes the tray's position path and so moves the dock; and Quit, the
-tray's quit with its working-task question. The shared Settings picker projection separates exact named positions from custom
+alone; Bar position, which takes the tray's position path and so moves the dock, and says so when
+the dock didn't get there (`presence::dock::Dock::failed`: the person's newest pick failed or went
+unanswered); Kumo's
+frame rate and, apart from it, Max frame rate, which paces only the drawings and shows the rate
+that comes to on the window's display; and Quit, the
+tray's quit with its working-task question.
+Ctrl+Tab and Ctrl+Shift+Tab step through the sections from either Settings host, a text field
+included: General's field with the focus is asked to save first, as switching takes it away before
+its blur could. A draft in any other field isn't sent again. Each of Settings' own questions binds them too
+(`ui::question::hold_section_keys`), and the handler waits while the quit question, a window of
+its own, is pending, so the page behind a question stays. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
@@ -948,8 +958,9 @@ sends it now.
 A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
 lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
 at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
-**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. A screen
-reader gets the whole of it either way.
+**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. On a work
+area too small for the full 340 by 92-point card, it can still be cut. A screen reader gets the whole
+of it either way.
 
 The root owns three values:
 
@@ -1089,7 +1100,8 @@ When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), t
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
 shell's output registration, speech packets, retirement and cancellation, without synchronizing
-speech to drawing steps. The drawing owner's
+speech to drawing steps. The [drawing owner](#the-drawing-owners-port) can already follow a
+`Conducted` pair, but nothing asks for one yet. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
@@ -1379,7 +1391,14 @@ flowchart LR
   chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
   voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and a release counter (`Watch::RELEASE_COUNTER`). So the Mac stays voice only.
-- **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Where it doesn't
+- **Narration.** On a `Conducted` pair, a speech step waits for Kumo's sentence. Each connection
+  attaches its own narration to the presenter, so no step waits for the last pair's voice.
+  `NarrationReady` runs the owner's pass on the pair that sent it. A narration too busy to answer
+  is waited for on the blocking pool (`Act::RetryNarration`), then `NarrationRetried` runs the
+  pass again, on that same pair only. A refused update seals the pair and ends it once. This
+  shell asks for `Plain`, so none of this runs yet.
+- **Not wired yet.** The plain escape, activity and run changes do nothing: this shell has no run
+  state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
   nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
   run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a
@@ -1999,7 +2018,7 @@ work area.
 Settings holds text up to 225% at every width of the dock and the window. Above 100%, the
 section list's scroll is as wide as its longest name, so a name never breaks inside a word; a
 row's control goes under its label once the label would get less than 160 points
-(`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
+(`ui::setting`); a button's label wraps where the button would be wider
 than its place (`ui::button::growing`); the pictured choices take another line; and the model
 picker's rows grow, its two lists each scrolling. At 100% only two of these rules can show: a
 pictured choice is never narrower than its label, so the choices take another line in the
@@ -2007,6 +2026,11 @@ narrowest panel, and the picker keeps inside the window, as it does at every siz
 `panel/large_text_tests.rs` mounts every section and the open picker at each size, 100% included,
 and both of Privacy's questions at 125, 175 and 225%, and fails on text or a control that is
 shortened, overlaps, or is cut by anything around it.
+
+Every button in words grows with its text, in one place (`height` in `ui/button.rs`): it is never
+shorter than its label's line, so a compact button is 28 points tall up to 150% text and 42 at
+225%. What keeps room for one, such as Latest's slot, Copy's row and the place for Dismiss one…,
+reads `compact_height` and grows with it. An icon button stays 28 points square.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
 its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
@@ -2115,6 +2139,10 @@ has the reason there instead, in `Text::held_screen`'s words as plain text, on e
 whose picture never went (`Unsent`) or wasn't sent yet when history was read has neither; a later
 read adds the mark only if a send may have written the picture.
 
+Your message and every line under it share one column, 85% of the list wide. It has that width whatever
+is in it, not just a largest width: the lines wrap to it, and a row measured before its lines wrap comes
+out too short, so the next one is drawn over them.
+
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
@@ -2201,7 +2229,8 @@ so nothing it hides can be pressed or hovered. The strip is Latest's height with
 beside. The list's top fade is off at that least height, so all three show at full strength. The
 strip isn't inside the list, so a wheel over it scrolls the page with the heading. It is also the
 list's `scrollbar_inset`, which the thumb and a control that Tab reaches keep clear of. A list too
-short for three lines keeps its words under Latest. What stands over the box, such as a reminder or a
+short for three lines keeps its words under Latest, and in one shorter than Latest with its margins,
+as beside a task in the shortest dock at 225% text, Latest stays inside the list. What stands over the box, such as a reminder or a
 kept message, is counted before the split, so the card gives way to it before the conversation does.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
@@ -2598,8 +2627,8 @@ sequenceDiagram
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
-growing to six, then scrolling inside), then a row 28 points tall, or its labels' line at larger
-text (`button::compact_height`, which its buttons share), that ends in the talk keys while the
+growing to six, then scrolling inside), then a row as tall as a compact button
+(`button::compact_height`), that ends in the talk keys while the
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
@@ -3905,8 +3934,9 @@ being chosen; nor is it while Chat is open as a window, which no capture covers 
 A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
 same model included. One line says so, whatever the cause; its text stays mounted, so a screen reader
 hears it change, once a conversation (`said_once`). Windows says nothing for a box that mounts with the
-line already up. It stays with its conversation until that
-box ticks, unticks or sends, so a check dropped while Settings shows is still told on return. A committed clear of Kumo's chat drops it the same way while
+line already up. It stays with its conversation's draft until that
+box ticks or unticks, or the draft's frame goes (`Model::sent`), so a check dropped while Settings shows is
+still told on return, and a press that asks about a working task, or is refused, leaves it. A committed clear of Kumo's chat drops it the same way while
 that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
 its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
 nothing. A press carries the check its box showed (`Seen`), so one

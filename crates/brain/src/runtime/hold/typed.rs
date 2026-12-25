@@ -210,6 +210,7 @@ impl super::Holds {
         let stop = Arc::<AtomicBool>::default();
         let aim = Aim {
             point: typed.release.pointer.0,
+            display: typed.release.display,
             excluded: typed.release.excluded_qpc,
             ink: PointerPath(Vec::new()).into(),
         };

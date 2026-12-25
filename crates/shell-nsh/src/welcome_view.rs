@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
-use kumochi_shell_core::button::RING;
+use kumochi_shell_core::button::{RING, Size as ButtonSize};
 use kumochi_shell_core::onboarding::{Welcome, WelcomePages};
 use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
@@ -21,7 +21,7 @@ use super::erase::{Press, Screen};
 use super::settings_view::Settings;
 use crate::platform::shell::GrantPress;
 use crate::platform::shell::connections::Host;
-use crate::ui::button::{Kind, action, compact};
+use crate::ui::button::{Kind, action, compact, growing};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
 use crate::ui::text::{body, heading, muted};
@@ -447,9 +447,13 @@ fn navigation(
             )
         }))
         .child(
-            compact(strings.get(Text::OnboardingClose), Kind::Link, finishing)
-                .on_press(finish_later)
-                .element_ref(&defer),
+            // As tall as Back beside it, for the smallest window has no height to spare.
+            growing(
+                compact(strings.get(Text::OnboardingClose), Kind::Link, finishing),
+                ButtonSize::Compact,
+            )
+            .on_press(finish_later)
+            .element_ref(&defer),
         )
         .child(
             action(strings.get(label), Kind::Primary, blocked, move || {

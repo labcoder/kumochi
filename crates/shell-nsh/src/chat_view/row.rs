@@ -31,7 +31,7 @@ use nsh_core::{LiveRegion, PointerEvents};
 use super::answer::{self, Note, Notes};
 use super::{Bottom, Conversation, Input, IssueRow, LIST_BOTTOM, List};
 use crate::platform::shortcut::heard_chord;
-use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_link_with_confirmation};
+use crate::ui::button::{Kind, compact, compact_height, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
 use crate::ui::glyph;
 use crate::ui::text::{body, tooltip};
@@ -45,7 +45,7 @@ mod writing;
 /// The group a message's row makes, so its Copy shows under the pointer anywhere on the row.
 const MESSAGE: &str = "message";
 /// How long Copy reads what the clipboard did.
-const COPIED_FOR: Duration = Duration::from_millis(1400);
+pub(crate) const COPIED_FOR: Duration = Duration::from_millis(1400);
 /// A failed bubble's fill, as a share of a sent one's; its words keep their full contrast.
 const FAILED_FILL: f32 = 0.5;
 
@@ -258,7 +258,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         view()
             .self_end()
             .items_end()
-            .max_w(relative(answer::READING_WIDTH))
+            .w(relative(answer::READING_WIDTH))
     } else {
         view().w_full()
     }
@@ -801,7 +801,7 @@ fn cause_line(list: List, strings: &Strings, (says, fix): (String, Option<Text>)
 
 /// The gap, Copy's kept height and the list's end, all under the newest message's words.
 pub(crate) fn under_newest() -> nsh_core::Points {
-    px(length(Size::GapCard, 6.0) + COMPACT_ICON + LIST_BOTTOM)
+    compact_height() + px(length(Size::GapCard, 6.0) + LIST_BOTTOM)
 }
 
 /// Copy under a settled message, named for whose it is. It shows under the pointer, with the

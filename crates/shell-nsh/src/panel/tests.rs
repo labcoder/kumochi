@@ -2341,6 +2341,73 @@ fn ctrl_comma_focuses_the_settings_section_from_every_tab() {
     }
 }
 
+/// Fires what `keys` is bound to now, returning what the page does about it.
+fn fire_keys(
+    core: &mut Core<TextEngine>,
+    items: &mut Vec<MountItem>,
+    keys: &str,
+) -> Vec<MountItem> {
+    let stroke = Keystroke::parse(keys, Os::Windows).expect("a shortcut");
+    let binding = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Keymap(map) => Some(map),
+            _ => None,
+        })
+        .and_then(|map| map.find(stroke, false, false).fired())
+        .unwrap_or_else(|| panic!("{keys} is bound"));
+    assert!(core.component_event(
+        ROOT_ID,
+        EventKind::KeyCommand,
+        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+    ));
+    let next = core.commit().map_or_default(|batch| batch.items);
+    items.extend(next.iter().cloned());
+    next
+}
+
+#[test]
+fn ctrl_tab_steps_through_the_settings_sections_and_wraps() {
+    let (mut core, mut items) = mount_panel::<true>();
+    let focused = |next: &[MountItem]| {
+        next.iter().find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        focused(&fire_keys(&mut core, &mut items, "ctrl+tab")),
+        None,
+        "Chat shows"
+    );
+
+    activate_tab(&mut core, tab_node(&items, "Settings"));
+    items.extend(core.commit().expect("Settings").items);
+    for (keys, section) in [
+        ("ctrl+tab", "Connections"),
+        ("ctrl+shift+tab", "Appearance"),
+        ("ctrl+shift+tab", "General"),
+        ("ctrl+shift+tab", "About"),
+        ("ctrl+tab", "General"),
+    ] {
+        let next = fire_keys(&mut core, &mut items, keys);
+        let tab = tab_node(&items, section);
+        assert_eq!(focused(&next), Some(tab), "{keys} to {section}");
+        assert!(
+            next.iter().any(|item| matches!(
+                item,
+                MountItem::ViewProps { id, props }
+                    if *id == tab && props.accessibility.state.selected
+            )),
+            "{section} shows"
+        );
+    }
+}
+
 #[test]
 fn switching_tabs_keeps_the_edited_field_mounted() {
     let (mut core, initial) = mount_panel::<true>();
@@ -3300,7 +3367,7 @@ fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
     }
 }
 
-/// Mutation: give Latest a slot of its own in a tight page as it comes.
+/// Mutations: give Latest a slot of its own in a tight page as it comes; clip it at every size.
 #[test]
 fn latest_comes_without_moving_the_words_in_a_short_dock() {
     let title = "Focus check task";
@@ -3310,6 +3377,7 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
         (444.0, 2.25),
         (336.0, 2.25),
         (264.0, 1.5),
+        (264.0, 2.25),
     ] {
         for card in [false, true] {
             let case = format!("{height}, text x{scale}, card {card}");
@@ -3330,7 +3398,15 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
             items.extend(next_frame(&mut core));
             follow_scrolls(&mut core, &mut items, from);
             assert_eq!(visible_frame(&core, list), words, "{case}: the words stay");
-            let latest = visible_frame(&core, pressable(&items, "Latest ↓"));
+            let pill = pressable(&items, "Latest ↓");
+            let clips = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == pill => Some(style.overflow_hidden),
+                _ => None,
+            });
+            // Whole, it isn't clipped, which would cut its shadow.
+            let cut = (height, scale) == (264.0, 2.25);
+            assert_eq!(clips, Some(cut), "{case}: whether Latest is clipped");
+            let latest = visible_frame(&core, pill);
             let view = visible_frame(&core, page.0);
             if !card || height < 600.0 {
                 assert!(
@@ -3595,7 +3671,7 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(340.0), px(500.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(340.0), px(528.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
@@ -4036,7 +4112,7 @@ fn recovery_panel_cases(
                 frame_of(&items, *footer),
             );
         }
-        if sharing && scale > 1.0 {
+        if scale > 2.0 {
             assert!(button_height >= px(38.0), "the enlarged label fits");
         } else {
             assert_eq!(
@@ -5261,7 +5337,7 @@ fn a_custom_bar_position_can_be_replaced_by_its_nearest_named_anchor() {
     }
 }
 
-fn choose_bar_position(
+pub(super) fn choose_bar_position(
     core: &mut Core<TextEngine>,
     items: &mut Vec<MountItem>,
     trigger: NodeId,

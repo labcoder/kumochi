@@ -1092,8 +1092,8 @@ async fn admitted(stage: &RefCell<Stage>, input: Input, refresh: Option<Duration
     }
 }
 
-/// The refresh interval of the display the dock is on, or the primary one's, if either tells.
-fn refresh() -> Option<Duration> {
+/// The refresh interval of the display this window is on, or the primary one's, if either tells.
+pub(crate) fn refresh() -> Option<Duration> {
     let on = window_state().and_then(|window| window.display);
     let displays = displays();
     let display = displays
