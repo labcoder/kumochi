@@ -66,6 +66,8 @@ enum Turn {
 #[derive(Clone, Copy)]
 enum Change {
     Display,
+    /// What the dock's words need: neither a display change nor the end of a drag.
+    Words,
     Present(Presentation),
     Admit(u64, Position),
     Preview(Preview),
@@ -116,8 +118,10 @@ impl DockUi {
             let (tray, destroyed, keys) = (Rc::clone(&tray), Rc::clone(&destroyed), keys.clone());
             Box::new(move |hwnd, message, wparam, lparam| {
                 display.message(message);
-                if let Some(answer) = pointer.message(hwnd, message, wparam, lparam) {
-                    return Some(answer);
+                let answer = pointer.message(hwnd, message, wparam, lparam);
+                pointer.fit();
+                if answer.is_some() {
+                    return answer;
                 }
                 if keys
                     .as_ref()
@@ -190,6 +194,14 @@ impl DockUi {
         let g = g.confirmed_after(self.confirmed);
         self.confirmed = Some(g);
         self.pointer.set(Some(g));
+    }
+
+    /// Whether the dock's words need another area than it has, and the pointer lets it take that.
+    fn outgrown(&self) -> bool {
+        self.confirmed.is_some_and(|g| {
+            let g = self.picture.current().place(g);
+            self.pointer.area(g) != g.area
+        })
     }
 
     fn upload(&mut self, g: DockGeometry) -> Result<(), WindowError> {
@@ -411,12 +423,11 @@ pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
     update(surface, window, Change::Display);
 }
 
-/// Re-places the dock once what its words need changed, by the same rules as a display change.
+/// Fits the placed dock to what its words need, unless the pointer holds it; an open turn does so
+/// as it ends.
 fn place_again() {
-    if busy() {
-        DISPLAY_CHANGED.set(true);
-    } else {
-        current(Change::Display);
+    if !busy() {
+        current(Change::Words);
     }
 }
 
@@ -441,14 +452,15 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
             Change::Preview(Preview::Settle(stamp)) => {
                 ui.pointer.settle(stamp);
             }
-            Change::Preview(Preview::Refresh) => {}
+            Change::Words if !ui.outgrown() => return Outcome::Done,
+            Change::Preview(Preview::Refresh) | Change::Words => {}
         }
         let shown = ui.read_shown(window);
         if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
             let Some(g) = DockGeometry::shown(
                 position,
                 ui.pointer.preview(),
-                old.area,
+                ui.pointer.area(ui.picture.current().place(old)),
                 old.scale,
                 ui.picture.current().peek,
             ) else {
@@ -545,6 +557,8 @@ fn with_dock(
             Change::Present(want)
         } else if let Some(preview) = PENDING_PREVIEW.take() {
             Change::Preview(preview)
+        } else if held.as_ref().is_some_and(DockUi::outgrown) {
+            Change::Words
         } else {
             break;
         };
@@ -820,6 +834,7 @@ pub(super) mod tests {
     use super::super::keys::tests as keys;
     use super::super::tray::tests::NOTIFY;
     use super::*;
+    use crate::platform::shell::peek::taller_changed;
     use crate::platform::shell::{KeyEffect, Pick};
 
     pub(super) const DOCK_SURFACE: SurfaceId = SurfaceId {
@@ -1206,6 +1221,97 @@ pub(super) mod tests {
                     NativeEvent::BarReleased { .. } | NativeEvent::Destroyed(_)
                 ))
             );
+        });
+    }
+
+    /// The heights the dock was told placed at since last asked, with no display change told.
+    fn fitted(told: &async_channel::Receiver<NativeEvent>) -> Vec<u16> {
+        std::iter::from_fn(|| told.try_recv().ok())
+            .filter_map(|event| match event {
+                NativeEvent::DockPlaced(Some(g)) => Some(g.area.taller),
+                NativeEvent::DockPlaced(None)
+                | NativeEvent::Display(_)
+                | NativeEvent::ScreenWoke => panic!("only its height changed"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The peek's words need a card `taller` than usual.
+    fn needs(taller: u16) {
+        assert!(taller_changed(taller));
+        place_again();
+    }
+
+    /// Mutation: place it as a display change does.
+    #[test]
+    fn a_new_height_alone_tells_no_display_change() {
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|window, _, opening| {
+            while told.try_recv().is_ok() {}
+            needs(24);
+            assert_eq!(fitted(&told), [24]);
+            assert_eq!(shown_opening(), opening, "the peek stays open");
+            inside(DOCK_SURFACE, window, Outcome::Done, || needs(0));
+            assert_eq!(fitted(&told), [0], "an open turn fits it as it ends");
+        });
+    }
+
+    /// Mutations: fit it mid-drag; end the drag; keep the first height; don't fit it as the drag
+    /// ends.
+    #[test]
+    fn a_dragged_dock_takes_the_newest_height_only_once_it_is_let_go() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONUP, WM_RBUTTONUP};
+
+        with_bound_drag(|_, proxy, told| {
+            while told.try_recv().is_ok() {}
+            needs(24);
+            needs(48);
+            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+            assert!(pointer::native::TIMER.get().is_some(), "the drag goes on");
+            drag_message(proxy, WM_LBUTTONUP, 209);
+            let Ok(NativeEvent::BarReleased { stamp, .. }) = told.try_recv() else {
+                panic!("the drop is told");
+            };
+            assert_eq!(fitted(told), [0; 0], "a drop waits for its replay");
+            preview(Preview::Settle(stamp));
+            assert_eq!(fitted(told), [48]);
+            taller_changed(0);
+        });
+        with_bound_drag(|_, proxy, told| {
+            while told.try_recv().is_ok() {}
+            needs(24);
+            drag_message(proxy, WM_RBUTTONUP, 209);
+            assert_eq!(fitted(told), [24], "a lost drag too");
+            taller_changed(0);
+        });
+    }
+
+    /// Mutations: fit it under the pointer; don't fit it as the pointer leaves.
+    #[test]
+    fn an_open_peek_under_the_pointer_takes_its_height_once_that_leaves() {
+        use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+        use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
+
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|_, _, opening| {
+            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+            drag_message(proxy, WM_MOUSEMOVE, 202);
+            while told.try_recv().is_ok() {}
+            needs(24);
+            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+            drag_message(proxy, WM_MOUSELEAVE, 0);
+            assert!(matches!(
+                told.try_recv(),
+                Ok(NativeEvent::Pointer(
+                    kumochi_shell_core::presence::wanted::PeekEvent::HoverLeft
+                ))
+            ));
+            assert_eq!(fitted(&told), [24]);
+            assert_eq!(shown_opening(), opening, "the peek stays open");
+            taller_changed(0);
         });
     }
 

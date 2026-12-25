@@ -15,6 +15,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{self, Click, DockArea, Press};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
+use super::peek::for_words;
 use super::pull::Origin;
 use super::seat::Perched;
 use super::{DockGeometry, NativeEvent, Pick};
@@ -219,6 +220,22 @@ impl PeekPointer {
     /// Where the bar's drag shows the dock, until its drop is replayed.
     pub(crate) fn preview(&self) -> Option<Position> {
         self.drag.borrow().preview()
+    }
+
+    /// The area the dock shown as `g` takes now: what its words need, or the one it has while a
+    /// press, a drop's replay or an open peek under the pointer holds it still. Each dock asks
+    /// again as the pointer lets go, so it takes the newest need.
+    pub(crate) fn area(&self, g: DockGeometry) -> DockArea {
+        if self.pressed.get().is_some()
+            || self.held_stamp().is_some()
+            || self.pulling()
+            || self.preview().is_some()
+            || (self.hovered.get() && g.peek_open())
+        {
+            g.area
+        } else {
+            for_words(g.area)
+        }
     }
 
     /// Ends the preview of the drop `stamp`; whether it did.
@@ -580,6 +597,52 @@ mod tests {
 
     /// On the left side, halfway down.
     const SIDE: [i32; 2] = [5, 450];
+
+    /// Mutations: drop any one of the holds; hold a peek at rest under the pointer; keep the height
+    /// once it is let go.
+    #[test]
+    fn a_new_height_waits_for_every_hold_the_pointer_has_on_the_dock() {
+        use super::super::peek::taller_changed;
+
+        let g = DockGeometry {
+            peek_opening: std::num::NonZeroU64::new(1),
+            ..open(1.0, [0, 0, 1440, 900])
+        };
+        let rest = DockGeometry {
+            visibility: Some(Visibility::Rest),
+            ..g
+        };
+        taller_changed(24);
+        let pointer = PeekPointer::default();
+        let taller = |g| pointer.area(g).taller;
+        assert_eq!(taller(g), 24);
+
+        pointer.hover(true, AWAY);
+        assert_eq!([taller(g), taller(rest)], [0, 24], "under the pointer");
+        pointer.hover(false, AWAY);
+        assert_eq!(taller(g), 24);
+
+        pointer.press(Some(on(Hit::Peek)), None);
+        assert_eq!(taller(g), 0, "pressed");
+        pointer.drop_press();
+        assert_eq!(taller(g), 24);
+
+        assert!(pointer.press_bar([700, 40], g.area, g.scale, 3));
+        assert_eq!(taller(rest), 0, "the bar pressed");
+        pointer.dragged(moved(SIDE), None, Some(g));
+        assert_eq!(taller(rest), 0, "the bar dragged");
+        pointer.dragged(up(SIDE), None, Some(g));
+        assert_eq!(taller(rest), 0, "dropped, its replay to come");
+        taller_changed(48);
+        assert!(pointer.settle(3));
+        assert_eq!(taller(rest), 48, "the newest height");
+
+        drop(pointer.ask_kumo(4, Origin::Dock, [700, 40]));
+        assert_eq!(taller(g), 0, "Kumo pressed");
+        drop(pointer.pulled(Event::SourceClosed));
+        assert_eq!(taller(g), 48);
+        taller_changed(0);
+    }
 
     #[test]
     fn past_the_tap_the_drag_previews_and_its_drop_tells_the_saved_place_it_left() {

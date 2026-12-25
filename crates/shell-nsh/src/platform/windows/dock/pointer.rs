@@ -9,7 +9,7 @@ use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, s
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::{
     Position,
-    peek::{Action, Hit, Press, Visibility},
+    peek::{Action, DockArea, Hit, Press, Visibility},
 };
 use kumochi_shell_core::presence::surface::SurfaceId;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -212,6 +212,18 @@ impl Pointer {
         }
     }
 
+    /// The area the dock shown as `g` takes now.
+    pub(super) fn area(&self, g: DockGeometry) -> DockArea {
+        self.rules.area(g)
+    }
+
+    /// Fits the dock to its words if they changed while the pointer held it and it has let go.
+    pub(super) fn fit(&self) {
+        if self.geometry.get().is_some_and(|g| self.area(g) != g.area) {
+            super::place_again();
+        }
+    }
+
     pub(super) fn preview(&self) -> Option<Position> {
         self.rules.preview()
     }
@@ -226,6 +238,7 @@ impl Pointer {
             return false;
         };
         self.end_pull(ended);
+        self.fit();
         true
     }
 

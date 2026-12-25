@@ -934,9 +934,11 @@ the name Chat's button gives it (`Settings::default_model_name`), each its own r
 name truncates. A hint too wide for the card wraps, as "Hold Control + Command to speak, double tap to
 write" does on a Mac, and the card is taller by the lines it adds, so the glance row under it is whole.
 `ui::card::measured_hint` lays the hint out unseen before the peek opens and tells the UI thread, which
-keeps the extra height (`taller_changed`) and places the dock again through `Dock::place_again`, by the
-rules of a display change. The card keeps that height while other words show, so it doesn't jump from one
-state to the next. Until a catalog lists the model the row leaves it out, since a local model's slug
+keeps the extra height (`taller_changed`) and fits the placed dock to it through `Dock::place_again`. No
+display change is told, so a screen capture in flight and the marks on screen stay. The dock keeps the
+height it has while the bar or Kumo is held, a drop waits for its replay, or the open peek is under the
+pointer (`PeekPointer::area`), and takes the newest one as that ends. The card keeps that height while
+other words show, so it doesn't jump from one state to the next. Until a catalog lists the model the row leaves it out, since a local model's slug
 is a tag of ours and not a name. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this

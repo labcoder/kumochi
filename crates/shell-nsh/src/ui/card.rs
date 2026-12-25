@@ -193,7 +193,10 @@ pub(crate) fn measured_hint(
             hint.with(|hint| {
                 hint.as_ref().map(|hint| {
                     hint_row(hint).on_layout(move |frame: &Bounds<Points>| {
-                        report(over_a_line(frame.size.height));
+                        // Hidden with the dock, it has no height, and the last one stands.
+                        if frame.size.height > px(0.0) {
+                            report(over_a_line(frame.size.height));
+                        }
                     })
                 })
             })
@@ -650,6 +653,68 @@ pub(crate) mod tests {
         }
     }
 
+    /// All that is mounted once the hint's height is told and the card placed again.
+    fn settled(core: &mut Core<ApproxTextEngine>) -> Vec<MountItem> {
+        let mut items = core.commit().expect("the peek mounted").items;
+        loop {
+            let mut events = Vec::new();
+            core.take_events(&mut events);
+            for event in events {
+                if let JsEvent::Event(id, kind, payload) = event {
+                    core.component_event(id, kind, &payload);
+                }
+            }
+            core.run_component_tasks();
+            let Some(more) = core.commit() else { break };
+            items.extend(more.items);
+        }
+        items
+    }
+
+    thread_local! {
+        static TOLD: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A dock that hides as soon as its hint's height is told.
+    struct Hiding;
+
+    impl Component for Hiding {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let geometry = signal(None);
+            nsh_core::element::spawn(async move { geometry.set(Some(placed())) });
+            measured_hint(
+                geometry,
+                || Some(wrapping()),
+                move |taller| {
+                    TOLD.with_borrow_mut(|told| told.push(taller));
+                    geometry.set(None);
+                },
+            )
+        }
+    }
+
+    fn wrapping() -> Hint {
+        Hint {
+            before: "Hold".into(),
+            keys: ["Control", "Command"].map(Into::into).into(),
+            join: "+".into(),
+            after: "to speak, double tap to write".into(),
+        }
+    }
+
+    /// Mutation: tell a hidden hint's height.
+    #[test]
+    fn a_hidden_dock_keeps_the_height_its_hint_needs() {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Hiding>(|| ()));
+        settled(&mut core);
+        assert_eq!(TOLD.take(), [24]);
+    }
+
     /// The peek's height, and how far under its last words the card ends.
     fn resting(keys: [&str; 2], after: &str, scale: f32) -> [f32; 2] {
         HINT.set(Some(Hint {
@@ -668,20 +733,7 @@ pub(crate) mod tests {
             ..Default::default()
         });
         core.mount_root(&Root::new::<Resting>(|| ()));
-        let mut items = core.commit().expect("the peek mounted").items;
-        // The hint's height is told, and the card placed again.
-        loop {
-            let mut events = Vec::new();
-            core.take_events(&mut events);
-            for event in events {
-                if let JsEvent::Event(id, kind, payload) = event {
-                    core.component_event(id, kind, &payload);
-                }
-            }
-            core.run_component_tasks();
-            let Some(more) = core.commit() else { break };
-            items.extend(more.items);
-        }
+        let items = settled(&mut core);
         let model = items
             .iter()
             .find_map(|item| match item {
