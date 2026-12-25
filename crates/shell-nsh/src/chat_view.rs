@@ -16,8 +16,8 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, Owner, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString,
     Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
-    list, provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer,
-    untracked, view, when,
+    list, provide_context, px, relative, request_animation_frame, scroll, signal, spawn, stored,
+    timer, untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -31,7 +31,7 @@ use super::shell::chat::{
     issues::{IssueQuestion, IssueRow},
 };
 use super::typing_view::{self, Room};
-use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
+use crate::ui::button::{Kind, compact, compact_height, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::focus::keep_focus;
 use crate::ui::question::question;
@@ -74,7 +74,9 @@ const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
 const LIST_TOP: f32 = 20.0;
 const LIST_BOTTOM: f32 = 8.0;
 /// The height Latest's slot takes under the list.
-pub(crate) const LATEST_SLOT: f32 = FLOATING_HEIGHT + LIST_BOTTOM;
+pub(crate) fn latest_slot() -> Points {
+    compact_height() + px(LIST_BOTTOM)
+}
 const LIST_SIDE: f32 = 20.0;
 const QUARTER_HOUR_MS: i64 = 900_000;
 
@@ -1208,17 +1210,25 @@ pub(crate) fn content(
 /// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came
 /// with it resized the list each time arriving at the end hid it, moving the extent under the
 /// reader's thumb, and an overlay would cover the last line (OSC-1735). The space `under` it holds
-/// its ring and a label taller than it, which the page would cut or scroll for. A page with no
+/// its ring, which the page would cut or scroll for. A page with no
 /// height to spare for a slot has all of it `over` the list, and Latest still moves nothing.
 fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl IntoElement {
     let conversation = list.conversation;
+    let over = computed(over);
+    let cramped = move || over.get() > px(0.0) && list.height.get() < compact_height();
     let shown = computed(move || conversation.shows_latest());
     // All of it over the list, it is as tall as the blank there, which holds a taller label.
     let slot = view()
         .style_with(move |s| {
-            let over = over();
-            let under = if over > px(0.0) { 0.0 } else { under };
-            s.h(over.max(px(FLOATING_HEIGHT))).mt(-over).mb(px(under))
+            let over = over.get();
+            if over > px(0.0) {
+                // A list with less room than that gives Latest all of it, so none of it is cut.
+                let room = list.height.get();
+                s.h(over.max(compact_height()).min(room))
+                    .mt(-over.min(room))
+            } else {
+                s.h(compact_height()).mb(px(under))
+            }
         })
         .justify_center()
         .pointer_events(nsh_core::PointerEvents::BoxNone)
@@ -1249,11 +1259,16 @@ fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl I
                     })
                 })
             };
-            floating(label, Kind::Secondary).on_press(move || {
-                if list.accepts(visit) {
-                    list.latest();
-                }
-            })
+            floating(label, Kind::Secondary)
+                .max_h(relative(1.0))
+                // Its label's line, taller than that, would lengthen the page and move the words.
+                // Anywhere else a clip would only cut its shadow.
+                .style_when(cramped, Styled::overflow_hidden)
+                .on_press(move || {
+                    if list.accepts(visit) {
+                        list.latest();
+                    }
+                })
         },
     ))
 }

@@ -13,23 +13,19 @@ use nsh_core::element::{
 
 use super::List;
 use super::row::caption;
-use crate::ui::button::{COMPACT_ICON, FLOATING_HEIGHT, Kind, compact, wrap_label};
+use crate::ui::button::{Kind, compact, compact_height, wrap_label};
 use crate::ui::text::{body, muted};
 use crate::ui::theme::{self, length};
 
 const PAD: f32 = 16.0;
 
-fn action_height() -> Points {
-    px(COMPACT_ICON.max(17.0 * font_scale()))
-}
-
 /// Latest's slot, the card's padding and its title line.
 pub(crate) fn recovery_viewport_min() -> Points {
-    px(FLOATING_HEIGHT + PAD + length(theme::Size::LeadingBody, 20.0) * font_scale())
+    compact_height() + px(PAD + length(theme::Size::LeadingBody, 20.0) * font_scale())
 }
 
 fn action_style(style: StyleRefinement) -> StyleRefinement {
-    wrap_label(style, Size::Compact).min_h(action_height)
+    wrap_label(style, Size::Compact).min_h(compact_height)
 }
 
 /// Open Connections goes to Settings; Pick another model opens the box's own picker, whose pick

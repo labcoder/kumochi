@@ -18,7 +18,7 @@ use nsh_core::{AccessibilityState, EllipsizeMode, RevealOptions, ScrollAlignment
 
 use kumochi_shell_core::button::Size as ButtonSize;
 
-use super::button::{Kind, compact, compact_height, cut_to_fit, growing};
+use super::button::{Kind, compact, cut_to_fit, growing};
 use super::control::{clear, focus_ring, pressable_view};
 use super::setting::{field_height, large_text};
 use super::text::{caption, muted};
@@ -100,7 +100,6 @@ pub(crate) fn model_chip(
                     EllipsizeMode::Middle,
                     off,
                 )
-                .h(compact_height)
             }
             .accessibility_label(move || {
                 Some(SharedString::from(chip.with(|c| chip_label(&c.model))))
