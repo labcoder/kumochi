@@ -708,31 +708,27 @@ fn a_turn_lasts_a_frame_and_a_missed_one_holds_up_one_change_at_most() {
     assert!(waits.iter().all(|wait| *wait < 4.5), "{waits:?}");
 }
 
-/// Mutation: keep to a turn where there is only one.
+/// He can be stepped again after a frame's own step, as when a hand at rest moves on. Mutation: let
+/// only the first step of a frame change a puff, where there is only one turn too.
 #[test]
 fn with_no_turns_the_last_step_before_a_frame_is_the_one_that_shows() {
     for told in [Some(60.0), None] {
         let mut held = Held::new(Motion::Full, &[DISPLAY]);
         held.desktop.refreshes(60.0, told);
         held.sheet_shown();
-        let [mut x, _] = held.carry(300);
-        let mut was = held.desktop.puffs();
-        assert_ne!(was, []);
-        for step in 0..2 {
-            let clock = held.desktop.clock.clone();
-            clock.advance_to(clock.now() + Duration::from_millis(1));
-            x += 1;
-            held.step(PullInput::Move([x, 400]), 0);
-            held.desktop.core.run_component_tasks();
-            held.desktop.settle();
-            let now = held.desktop.puffs();
-            // A young one is as strong as it gets for a while.
-            let fading = was.iter().filter(|(_, alpha)| *alpha < 0.85);
-            assert!(fading.clone().count() > 0, "{was:?}");
-            let same = fading.filter(|puff| now.contains(puff)).count();
-            assert_eq!(same, 0, "step {step} at {told:?}: {was:?} {now:?}");
-            was = now;
-        }
+        let [x, y] = held.carry(300);
+        let was = held.desktop.puffs();
+        let clock = held.desktop.clock.clone();
+        clock.advance_to(clock.now() + Duration::from_millis(1));
+        held.step(PullInput::Move([x + 1, y]), 0);
+        held.desktop.core.run_component_tasks();
+        held.desktop.settle();
+        let now = held.desktop.puffs();
+        // A young one is as strong as it gets for a while.
+        let fading = was.iter().filter(|(_, alpha)| *alpha < 0.85);
+        assert_eq!(fading.clone().count(), 2, "{was:?}");
+        let same = fading.filter(|puff| now.contains(puff)).count();
+        assert_eq!(same, 0, "at {told:?}: {was:?} {now:?}");
     }
 }
 
