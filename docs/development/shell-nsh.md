@@ -551,7 +551,7 @@ registers its own components under them in `Host::run`.
 | | `link(events)`, `quit_requests()` | engine |
 | | `release()`, the one quit's last step | blocking pool |
 | `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
-| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_action(offer)` | UI |
+| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_action(offer)`, `place_again()` | UI |
 | | `tooltip(text, natives)` (the root's effect, from its mount), `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
@@ -930,8 +930,13 @@ names (Control + Command on a Mac; see the composer below). It shows the live
 chord, a saved custom one or the default (`Binding::named`), and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model by
-the name Chat's button gives it (`Settings::default_model_name`), each its own reader stop; a long
-model name truncates. Until a catalog lists the model the row leaves it out, since a local model's slug
+the name Chat's button gives it (`Settings::default_model_name`), each its own reader stop; a long model
+name truncates. A hint too wide for the card wraps, as "Hold Control + Command to speak, double tap to
+write" does on a Mac, and the card is taller by the lines it adds, so the glance row under it is whole.
+`ui::card::measured_hint` lays the hint out unseen before the peek opens and tells the UI thread, which
+keeps the extra height (`taller_changed`) and places the dock again through `Dock::place_again`, by the
+rules of a display change. The card keeps that height while other words show, so it doesn't jump from one
+state to the next. Until a catalog lists the model the row leaves it out, since a local model's slug
 is a tag of ours and not a name. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
@@ -948,8 +953,9 @@ sends it now.
 A failure with nothing under it, as every refused hold has, wraps over the card's 61 points: three
 lines at the default text size. Larger text shrinks until the whole sentence fits, down to 12 points
 at the least, so at 225% the long ones show at about their 100% size. Known limit: over a button,
-**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. A screen
-reader gets the whole of it either way.
+**Retry** or Esc's **Stop** or **Clear**, the sentence keeps one line and is cut at its end. On a work
+area too small for the full 340 by 92-point card, it can still be cut. A screen reader gets the whole
+of it either way.
 
 The root owns three values:
 
@@ -1495,8 +1501,9 @@ nothing.
 The dock keeps its overlay attributes: no frame, never focusable or activated, `AboveDock`
 (topmost), click-through, transparent, without a shadow or a taskbar entry, and neither resizable,
 movable, minimizable nor maximizable. `closable` keeps its default: the quit's close route doesn't
-read it. The settled 64 × 6 pill and 340 × 92 card share one overlay. Both are drawn
-from the same physical `Position::peek_shapes` that classifies input. The dock envelope
+read it. The settled 64 × 6 pill and the 340 × 92 card, taller for a wrapped hint
+(`DockArea::taller`), share one overlay. Both are drawn from the same physical
+`Position::peek_shapes` that classifies input. The dock envelope
 contains the corridor and card, with 32 logical pixels of room, and 78 above the card for Kumo
 and its light, clipped to the work area. Only the window grows for Kumo: the card, the band and
 every hit row stay where they were.
@@ -2119,6 +2126,10 @@ decodes that image, so the row doesn't show it. A turn whose picture wasn't incl
 has the reason there instead, in `Text::held_screen`'s words as plain text, on every such message. One
 whose picture never went (`Unsent`) or wasn't sent yet when history was read has neither; a later
 read adds the mark only if a send may have written the picture.
+
+Your message and every line under it share one column, 85% of the list wide. It has that width whatever
+is in it, not just a largest width: the lines wrap to it, and a row measured before its lines wrap comes
+out too short, so the next one is drawn over them.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
@@ -3911,8 +3922,9 @@ being chosen; nor is it while Chat is open as a window, which no capture covers 
 A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
 same model included. One line says so, whatever the cause; its text stays mounted, so a screen reader
 hears it change, once a conversation (`said_once`). Windows says nothing for a box that mounts with the
-line already up. It stays with its conversation until that
-box ticks, unticks or sends, so a check dropped while Settings shows is still told on return. A committed clear of Kumo's chat drops it the same way while
+line already up. It stays with its conversation's draft until that
+box ticks or unticks, or the draft's frame goes (`Model::sent`), so a check dropped while Settings shows is
+still told on return, and a press that asks about a working task, or is refused, leaves it. A committed clear of Kumo's chat drops it the same way while
 that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
 its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
 nothing. A press carries the check its box showed (`Seen`), so one

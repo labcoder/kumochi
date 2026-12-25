@@ -160,13 +160,39 @@ pub struct Shapes {
     text: TextSize,
 }
 
-/// The usable desktop, the text size the peek and panel grow with and, where a dock may sit over
-/// the menu, the primary display's top.
+/// The usable desktop and, where a dock may sit over the menu, the primary display's top; then what
+/// the peek and panel are sized for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DockArea {
     pub work: [i32; 4],
     pub top: Option<DisplayTop>,
+    /// The text size the peek and panel grow with.
     pub text: TextSize,
+    /// How much taller the peek's card is than its usual height, in logical pixels, for the lines a
+    /// wrapped shortcut hint adds.
+    pub taller: u16,
+    pub widths: Widths,
+}
+
+/// How wide the peek and the docked panel are at 100% text, in logical pixels, before the text grows
+/// them and the work area limits them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Widths {
+    pub peek: u16,
+    pub panel: u16,
+}
+
+impl Default for Widths {
+    fn default() -> Self {
+        Self::USUAL
+    }
+}
+
+impl Widths {
+    pub const USUAL: Self = Self {
+        peek: 340,
+        panel: 520,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,8 +266,11 @@ impl Position {
         let (edge, permille) = self.edge_place();
         let text = f64::from(area.text.0) / 100.0;
         // Whole points, as the shapes are at 100% text.
-        let card_width = (340.0 * text).round();
-        let card_height = (f64::from(CARD_TOP + CARD_FOOT) + f64::from(CARD_ROOM) * text).round();
+        let grown = |usual: f64| (usual * text).round();
+        let [card_width, panel_width] =
+            [area.widths.peek, area.widths.panel].map(|usual| grown(f64::from(usual)));
+        let card_height = (f64::from(CARD_TOP + CARD_FOOT) + f64::from(CARD_ROOM) * text).round()
+            + f64::from(area.taller);
         let (span, depth, card_span, card_depth, card_inset) = match edge {
             DockEdge::Top => (width, height, card_width, card_height, 64.0),
             DockEdge::Bottom => (width, height, card_width, card_height, 30.0),
@@ -277,8 +306,8 @@ impl Position {
             return None;
         }
         let panel_inset = px(24.0).checked_sub(rise.min(0))?;
-        let panel_height = px((600.0 * text).round()).min(height - px(48.0));
-        let panel_width = px((520.0 * text).round()).min(whole(width / 2).max(px(520.0)));
+        let panel_height = px(grown(600.0)).min(height - px(48.0));
+        let panel_width = px(panel_width).min(whole(width / 2).max(px(520.0)));
         let (panel_span, panel_depth) = match edge {
             DockEdge::Top | DockEdge::Bottom => (panel_width, panel_height),
             DockEdge::Left | DockEdge::Right => (panel_height, panel_width),
@@ -588,6 +617,42 @@ mod tests {
 
     fn place(value: u16) -> Permille {
         Permille::new(value).expect("a test permille is within the span")
+    }
+
+    /// Mutations: leave the card at its usual height; grow it over the work area; move its top.
+    #[test]
+    fn a_wrapped_hint_makes_the_card_taller_inside_the_work_area() {
+        let work = [0, 0, 1280, 720];
+        let sides = [
+            Position::TopCenter,
+            Position::BottomCenter,
+            Position::MiddleLeft,
+            Position::MiddleRight,
+        ];
+        for position in sides {
+            let at = |taller| {
+                let area = DockArea {
+                    taller,
+                    ..work.into()
+                };
+                position.peek_shapes(area, 2.0).expect("fits")
+            };
+            let (usual, wrapped, most) = (at(0), at(24), at(u16::MAX));
+            assert_eq!(usual.card.rect[2..], [680, 184]);
+            assert_eq!(wrapped.card.rect[2..], [680, 232], "{position:?}");
+            assert_eq!(wrapped.panel, usual.panel);
+            let [_, y, _, height] = most.card.rect;
+            assert!(y >= 0 && y + height <= 720, "{position:?}: {most:?}");
+        }
+        let top = |taller| {
+            let area = DockArea {
+                taller,
+                ..work.into()
+            };
+            let shapes = Position::TopCenter.peek_shapes(area, 2.0);
+            shapes.expect("fits").card.rect[1]
+        };
+        assert_eq!(top(24), top(0));
     }
 
     /// A Mac's window sits only on whole logical pixels: `AppKit` floors a frame's half point,

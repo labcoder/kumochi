@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::AppearanceSettings;
+use kumochi_shell_core::presence::geometry::peek::{DockArea, TextSize};
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
@@ -12,7 +13,7 @@ use nsh_core::element::{
 };
 use nsh_core::time::now;
 
-use crate::platform::shell::peek::text_changed;
+use crate::platform::shell::peek::sizes_changed;
 use crate::platform::shell::pull::KumoPull;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Dock, Os};
@@ -58,6 +59,16 @@ pub(super) fn mood(
     state
 }
 
+/// Changes what the dock is sized for, and places it again when that is new. The UI thread keeps it,
+/// where every Place reads it.
+fn place_for(change: impl FnOnce(&mut DockArea) + Send + 'static) {
+    drop(run_on_main_thread(move || {
+        if sizes_changed(change) {
+            Os::place_again();
+        }
+    }));
+}
+
 fn light(mood: Mood) -> Option<(Tone, f32)> {
     match mood {
         Mood::Ready | Mood::Offline | Mood::Quiet => None,
@@ -87,13 +98,16 @@ pub(super) fn content(
     pulls: KumoPull,
 ) -> View {
     effect(move || {
-        let text = font_scale();
-        drop(run_on_main_thread(move || {
-            if text_changed(text) {
-                Os::place_again();
-            }
-        }));
+        let text = TextSize::new(font_scale());
+        place_for(move |sizes| sizes.text = text);
     });
+    let hint = move || {
+        if preset.is_some() {
+            PeekCopy::preset(Mood::Ready).hint
+        } else {
+            copy.with(|c| c.hint.clone())
+        }
+    };
     let pill = view()
         .size_full()
         .style_with(move |s| {
@@ -159,6 +173,9 @@ pub(super) fn content(
             card::ground(reveal, backdrop),
             pill,
             card::contact(geometry, reveal),
+            card::measured_hint(geometry, hint, |taller| {
+                place_for(move |sizes| sizes.taller = taller);
+            }),
         ])
         .children(kumo::view::on_peek(
             facts,

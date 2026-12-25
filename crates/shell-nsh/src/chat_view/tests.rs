@@ -7158,3 +7158,68 @@ fn a_message_without_its_screenshot_says_why_under_it() {
         assert!(!m.words().iter().any(|word| word.starts_with(WHY)));
     }
 }
+
+/// A line that comes or goes under a message in view changes its row's height and moves no reader:
+/// one at the end stays there, and one inside a row keeps their place in it. Mutation: give the
+/// person's column a largest width and no width.
+#[test]
+fn a_line_that_comes_or_goes_under_a_message_moves_no_reader() {
+    const WHY: &str = "Screen not included: something is drawn over";
+    let screen = HeldScreen::NotIncluded(ScreenClass::Unreadable);
+    let day = |m: &mut Mounted, id: Option<u64>, kind: &PageEventKind| {
+        m.chat
+            .fixture_update(|threads, _| threads.events_changed(MAIN));
+        let mut events = one_day();
+        // The newest is first.
+        let at = id.map_or(Some(0), |id| {
+            events.iter().position(|e| e.id == EventId(id))
+        });
+        events[at.expect("the message")].kind = kind.clone();
+        receive_day(m, None, events, None);
+        for _ in 0..3 {
+            m.settle();
+        }
+    };
+    let bottom = |m: &Mounted, id| {
+        let at = m.core.measure(id).expect("laid out");
+        (at.page.y + at.frame.size.height).0
+    };
+    for scale in [1.0, 2.25] {
+        // Whose line it is, and the row being read: that message, the one before it, or the end.
+        for (id, index) in [(Some(3), Some(3)), (Some(3), Some(2)), (None, None)] {
+            let mut m = Mounted::new(0);
+            m.core.set_font_scale(scale);
+            m.core.set_viewport(Size::new(Points(480.0), Points(480.0)));
+            day(&mut m, id, &PageEventKind::User);
+            if let Some(index) = index {
+                read_into(&mut m, index, 8.0);
+            }
+            let place = m.position();
+            for kind in [PageEventKind::HeldTurn { screen }, PageEventKind::User] {
+                day(&mut m, id, &kind);
+                let shown = kind != PageEventKind::User;
+                assert_eq!(m.words().iter().any(|w| w.starts_with(WHY)), shown);
+                if shown {
+                    let (line, list) = (m.word(WHY), m.list());
+                    let above = m.above(line);
+                    let row = (above.iter()).find(|id| m.parents.get(id) == Some(&list));
+                    let row = bottom(&m, *row.expect("its row"));
+                    let line = bottom(&m, line);
+                    assert!(
+                        line <= row + 1.0,
+                        "{scale}×: {line} is past its row's {row}"
+                    );
+                }
+                if index.is_some() {
+                    let now = m.position();
+                    assert!(
+                        now.index == place.index && (now.offset.0 - place.offset.0).abs() < 0.5,
+                        "at {scale}×, {shown}: {place:?}, then {now:?}"
+                    );
+                } else {
+                    assert_eq!(m.physical_sample().offset.y.0, m.end(), "{scale}×, {shown}");
+                }
+            }
+        }
+    }
+}

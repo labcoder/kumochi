@@ -135,7 +135,8 @@ pub fn ack_paint<P: Port>(p: &mut P, failed: bool) -> Result<(), P::Error> {
 }
 
 /// Arms the scene watchdog for the presenter's deadline, or its next wake while nothing moves.
-/// Ports that use ordinary timers only rearm when the deadline changes.
+/// Ports that use ordinary timers only rearm when the deadline changes. A narration too busy to
+/// say when its step is due arms nothing, so its retry starts here.
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "whether the scene is moving, as the frame reports it"
@@ -150,6 +151,7 @@ pub fn watchdog<P: Port>(p: &mut P, now: Instant, moving: bool) {
         .chain(wake)
         .min();
     p.arm_watchdog(next);
+    p.retry_narration();
 }
 
 /// The watchdog's timer for `deadline` fired, armed in the session `generation`. One rearmed
@@ -400,11 +402,10 @@ fn reconcile_narration_at<P: Port>(p: &mut P, now: Instant) {
     }
 }
 
-/// Draws the scenes at `now`, retries a waiting narration and lets the open panels follow what
-/// is drawn; true while the drawing moves.
+/// Draws the scenes at `now` and lets the open panels follow what is drawn; true while the
+/// drawing moves.
 pub fn draw_changed_at<P: Port>(p: &mut P, now: Instant) -> bool {
     let moving = draw_current_at(p, now);
-    p.retry_narration();
     p.follow_drawn();
     moving
 }

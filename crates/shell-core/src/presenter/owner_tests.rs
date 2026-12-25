@@ -8,8 +8,9 @@ use kumochi_protocol::message::{ControlToBrain, MaxFrameRate, RunId};
 use kumochi_scene::display::TextMeasure;
 
 use super::{
-    Port, ack_paint, completed, draw_changed, end_scene_connection, forget_scene_connection,
-    frame_at, line_changed, overdue, scene_effects_at, stop_run, watchdog_fired,
+    Port, ack_paint, completed, draw_changed, draw_changed_at, end_scene_connection,
+    forget_scene_connection, frame_at, line_changed, overdue, scene_effects_at, stop_run, watchdog,
+    watchdog_fired,
 };
 use crate::escape::stop_drawing;
 use crate::presence::frame_rate::FrameLoop;
@@ -46,6 +47,7 @@ struct Fake {
     generations: RefCell<VecDeque<Option<u64>>>,
     armed: Option<Instant>,
     refuse_narration: bool,
+    retries: usize,
     repaints: bool,
     runs: Result<(), &'static str>,
     overdue: bool,
@@ -62,6 +64,7 @@ impl Fake {
             generations: RefCell::new(VecDeque::from([Some(GENERATION)])),
             armed: None,
             refuse_narration: false,
+            retries: 0,
             repaints: false,
             runs: Ok(()),
             overdue: false,
@@ -149,7 +152,9 @@ impl Port for Fake {
         self.refuse_narration && self.connected()
     }
 
-    fn retry_narration(&mut self) {}
+    fn retry_narration(&mut self) {
+        self.retries += 1;
+    }
 
     fn follow_drawn(&mut self) {}
 
@@ -311,6 +316,16 @@ fn a_watchdog_timer_rearmed_since_or_from_another_session_does_nothing() {
     assert_eq!(watchdog_fired(&mut fake, later, Some(GENERATION)), Ok(()));
     assert_eq!(fake.log.first(), Some(&Event::Arm(None)));
     assert_eq!(fake.log.last(), Some(&Event::Runs));
+}
+
+#[test]
+fn a_watchdog_rearmed_between_frames_retries_a_busy_narration() {
+    let (presenter, now) = shown();
+    let mut fake = Fake::new(presenter);
+    watchdog(&mut fake, now, false);
+    assert_eq!(fake.retries, 1);
+    draw_changed_at(&mut fake, now);
+    assert_eq!(fake.retries, 2, "a frame retries it once");
 }
 
 #[test]

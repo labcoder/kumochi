@@ -4,7 +4,9 @@ use kumochi_protocol::message::{DockEdge, DockPosition, GestureId, Permille};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::macos::keys::MacKeys;
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::{Action, DisplayTop, DockArea, Hit, TextSize};
+use kumochi_shell_core::presence::geometry::peek::{
+    Action, DisplayTop, DockArea, Hit, TextSize, Widths,
+};
 use kumochi_shell_core::presence::role::Capability;
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::voice::gates::CutView;
@@ -265,6 +267,8 @@ const WITH_MENU: DockArea = DockArea {
         cutout: None,
     }),
     text: TextSize::USUAL,
+    taller: 0,
+    widths: Widths::USUAL,
 };
 
 #[test]

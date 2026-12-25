@@ -19,7 +19,7 @@ use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
 use crate::drawing::Anchor;
-use crate::platform::shell::peek::{DockPicture, with_text};
+use crate::platform::shell::peek::{DockPicture, sized};
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 thread_local! {
@@ -467,7 +467,7 @@ fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, 
     let work = desktop::primary_work_area(mtm).ok()?;
     let geometry = placing(
         position,
-        with_text(work.area),
+        sized(work.area),
         f32::from(u16::try_from(work.scale).ok()?),
     )?;
     let primary = f64::from(work.primary_height);
