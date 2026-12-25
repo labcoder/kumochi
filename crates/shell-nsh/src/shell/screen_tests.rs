@@ -1327,6 +1327,17 @@ fn admissions(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
         .collect()
 }
 
+/// The `Warm`s the keys told.
+fn warms(told: &[NativeEvent]) -> usize {
+    let warm = |event: &&NativeEvent| {
+        let NativeEvent::Hold { key, .. } = event else {
+            return false;
+        };
+        matches!(key, HoldKey::Warm { .. })
+    };
+    told.iter().filter(warm).count()
+}
+
 /// Let a link batch overtake the keys before the pump sees Warm or a cut is recognized.
 fn delayed_chord(block: TurnBlock, change: DuringChord) {
     let now = Instant::now();
@@ -1345,7 +1356,8 @@ fn delayed_chord(block: TurnBlock, change: DuringChord) {
     speech_keeps_out(&shell, block, now);
     let due = chord(&hold, &keys, Edge::Down, now).expect("chord deadline");
     let cut = block == TurnBlock::Speech;
-    assert_eq!(events.len(), usize::from(!cut), "only ordinary chords warm");
+    let down = native_events(&events);
+    assert_eq!(warms(&down), usize::from(!cut), "only ordinary chords warm");
     match change {
         DuringChord::Answer => answer_choice(&mut shell, &heard, SavedChoice::Inherit, now),
         DuringChord::Steady => {}
@@ -1370,7 +1382,7 @@ fn delayed_chord(block: TurnBlock, change: DuringChord) {
         }
     }
     assert!(shell.hold.gates.offer_now().is_some(), "ready by delivery");
-    for event in native_events(&events) {
+    for event in down {
         shell.native(event, now);
     }
     deliver(&hold, &keys, Event::Deadline, due);
