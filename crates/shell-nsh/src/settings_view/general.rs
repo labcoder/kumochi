@@ -415,6 +415,9 @@ pub(super) fn content(
 /// Esc in the field in use, which goes to the host. The engine gives a focused field's keys to that
 /// field alone and takes the focus from it at Esc, which would save the text; a window's bound key
 /// comes first and leaves the focus. An input method's composition keeps its own Esc.
+// shortcut: the window learns of the binding a turn of the UI after a field takes the focus or a
+// composition ends, and an Esc within that turn still saves the text. The engine would have to tell
+// the two apart as it dispatches the key.
 fn field_escape(editing: Signal<Option<TextField>>) -> impl IntoElement {
     if let Some(FieldEscape(escape)) = use_context() {
         let options = KeyOptions {
@@ -467,6 +470,7 @@ fn name(
             .on_focus(move || editing.set(Some(TextField::Name(field))))
             .on_blur(move || {
                 editing.set(None);
+                composing.set(false);
                 press(GeneralPress::Name(field, NameInput::Save));
             })
             .accessibility_described_by(move || Some(notes))
@@ -561,6 +565,7 @@ fn help(
             .on_focus(move || editing.set(Some(TextField::Help)))
             .on_blur(move || {
                 editing.set(None);
+                composing.set(false);
                 submit(GeneralPress::Help(HelpInput::Save));
             })
             .accessibility_described_by(move || Some(notes))

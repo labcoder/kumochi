@@ -1288,6 +1288,30 @@ fn a_composition_keeps_its_esc() {
     assert_eq!(shown(&shell), ["Kumo", "", ""]);
 }
 
+/// A field left in the middle of a composition, whose end nobody reported, doesn't keep the next
+/// field's Esc from cancelling its edit. Mutation: clear the composition only when its end is told.
+#[test]
+fn a_composition_cut_by_leaving_its_field_keeps_no_esc() {
+    let now = Instant::now();
+    for (left, next) in [
+        ("Kumo’s name", "Your name"),
+        ("Your name", HELP),
+        (HELP, "Kumo’s name"),
+    ] {
+        let (mut general, mut shell) = Mounted::on(Host::Window, now);
+        general.focus(&mut shell, left);
+        let field = general.within.expect("the field has the focus");
+        let event = EventPayload::Map(vec![
+            ("composing", PayloadValue::Bool(true)),
+            ("text", PayloadValue::Str("に".into())),
+        ]);
+        general.happens(&mut shell, field, &[(EventKind::CompositionChange, event)]);
+        general.types(&mut shell, next, "Marlow");
+        general.esc(&mut shell);
+        assert_eq!(shown(&shell), ["Kumo", "", ""], "{next}");
+    }
+}
+
 /// Words Esc cancelled aren't saved by the Ctrl+Tab behind it, which leaves the field. Mutation:
 /// leave General's Esc to the engine, whose blur saves them.
 #[test]

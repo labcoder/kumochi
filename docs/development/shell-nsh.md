@@ -709,7 +709,9 @@ alone, so each reports its own Esc (`SettingsPress::Escape`): one that would dis
 field's unsaved text, and the next follows the order (stop, clear, then dismiss). No other Esc
 cancels a draft, so one that never saved waits there. The engine would also take the focus at Esc,
 and the blur would save the text, so General binds the key while a field is in use (`editing`): the
-binding comes first and leaves the focus, and an input method's composition keeps its Esc. The help box, which
+binding comes first and leaves the focus, and an input method's composition keeps its Esc. The
+window learns of the binding about one turn of the UI after a field takes the focus or a composition
+ends, so an Esc within that turn still saves the text. The help box, which
 saves on leaving it, holds its own draft in shell-core's `Settings` (not a `Field`) with the same
 Esc cancel, refuses text over `MAX_HELP_CHARS` at the field, and shows a live count and the save's
 status. The rest are Language, English
