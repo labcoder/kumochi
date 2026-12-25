@@ -226,8 +226,12 @@ impl Shell {
             .apply(&event, || (Instant::now(), SystemTime::now()));
         self.tasks_heard(&event);
         self.edits_heard(&event);
-        // Streamed text and drawing never move a task, so they don't project the overview again.
-        if !matches!(event, LinkEvent::Data { .. } | LinkEvent::SceneData { .. }) {
+        // Streamed text, drawing and its narration never move a task, so they don't project the
+        // overview again.
+        if !matches!(
+            event,
+            LinkEvent::Data { .. } | LinkEvent::SceneData { .. } | LinkEvent::NarrationReady(_)
+        ) {
             self.chat.tasks_changed();
         }
         let stopped_link = matches!(
@@ -521,6 +525,10 @@ impl Shell {
                 self.sample_heard(request, state);
                 None
             }
+            LinkEvent::NarrationReady(wake) => {
+                self.drive(|driver| driver.narration_ready(wake));
+                None
+            }
             // The capture pass above settled these.
             LinkEvent::CaptureDone { .. }
             | LinkEvent::CaptureFailed { .. }
@@ -550,7 +558,6 @@ impl Shell {
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
-            | LinkEvent::NarrationReady(_)
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::VoicePreview { .. }
             | LinkEvent::VoicePreviewReady { .. }

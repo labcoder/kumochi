@@ -67,6 +67,18 @@ pub(crate) enum Act {
     /// The user picked Retry: ask the link off the engine thread, since a retry already pending
     /// logs.
     Retry(LinkHandle),
+    /// This pair's narration was busy: wait for it off the engine thread, then answer with
+    /// [`NativeEvent::NarrationRetried`].
+    RetryNarration(Session, NarrationRetry),
+}
+
+/// The wait for a busy narration, which takes locks the engine thread never waits on.
+pub(crate) struct NarrationRetry(pub(crate) Box<dyn FnOnce() + Send>);
+
+impl fmt::Debug for NarrationRetry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NarrationRetry")
+    }
 }
 
 /// What the user picked from the tray.
@@ -254,6 +266,8 @@ pub(crate) enum NativeEvent {
     Palette(Arc<Theme>),
     /// A drawing's preparation finished off the engine thread.
     Prepared(Box<Completion>),
+    /// The wait for this pair's busy narration is over.
+    NarrationRetried(Session),
 }
 
 impl fmt::Debug for NativeEvent {
@@ -327,6 +341,7 @@ impl fmt::Debug for NativeEvent {
             Self::Drawable(_) => "Drawable",
             Self::Palette(_) => "Palette",
             Self::Prepared(_) => "Prepared",
+            Self::NarrationRetried(_) => "NarrationRetried",
             Self::KumoApp(..) => "KumoApp",
         })
     }

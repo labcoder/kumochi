@@ -1089,7 +1089,8 @@ When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), t
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
 shell's output registration, speech packets, retirement and cancellation, without synchronizing
-speech to drawing steps. The drawing owner's
+speech to drawing steps. The [drawing owner](#the-drawing-owners-port) can already follow a
+`Conducted` pair, but nothing asks for one yet. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
@@ -1379,7 +1380,14 @@ flowchart LR
   chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
   voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and a release counter (`Watch::RELEASE_COUNTER`). So the Mac stays voice only.
-- **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Where it doesn't
+- **Narration.** On a `Conducted` pair, a speech step waits for Kumo's sentence. Each connection
+  attaches its own narration to the presenter, so no step waits for the last pair's voice.
+  `NarrationReady` runs the owner's pass on the pair that sent it. A narration too busy to answer
+  is waited for on the blocking pool (`Act::RetryNarration`), then `NarrationRetried` runs the
+  pass again, on that same pair only. A refused update seals the pair and ends it once. This
+  shell asks for `Plain`, so none of this runs yet.
+- **Not wired yet.** The plain escape, activity and run changes do nothing: this shell has no run
+  state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
   nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
   run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a
