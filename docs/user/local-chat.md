@@ -60,9 +60,11 @@ server's other models under **Other models**.
 
 - Kumochi sends your words to the address you typed, which is always on this computer. A cloud
   model isn't sent what you said to a local model, or what it answered or drew.
-- Sending a failed message on to a cloud model takes two presses. With a cloud model chosen, the
-  first **Try again** or **Ask again** sends nothing and says you wrote it for the model on this
-  computer. Press again to send it.
+- If a message you sent to the local model fails, only that model can try it again. To ask a cloud
+  model, write it as a new message.
+- Words for the local model that came back to the message box, and a failed message that the local
+  model had stepped in for, can go on to a cloud model with two presses. The first press sends
+  nothing and names the cloud model. Press again to send it.
 - A message that the local model stepped in for was written for your cloud model, so that service
   may already have received it.
 - A task name you type yourself can still reach a cloud model.
