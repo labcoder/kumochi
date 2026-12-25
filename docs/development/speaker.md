@@ -41,7 +41,8 @@ The queued worker has a separate retirement report for the brain's synthesis win
 The NativeShell Voice preview reserves one Plain queue on an idle pair, independent of the
 Talk-back preference. On a Conducted pair that means between narration runs: the last run's
 exact `RunEnd`, its queued quiet receipt where it owes one, its promise handed off, and no
-pending delivery. The preview then speaks plainly and exclusively, and narration resumes after
+pending delivery. A local `Stop` and that `RunEnd` together also hand the promise off, in
+either order. The preview then speaks plainly and exclusively, and narration resumes after
 it. It owns a transient speech ID and cannot displace another run. The ordinary
 queued PCM, retirement, revoke and quiet receipts carry the sample. Terminal control cannot
 release the speaker until its exact data end and a queued quiet receipt. A local deadline ends
