@@ -2316,14 +2316,16 @@ wheel move keep the passage in view. Focusing a visible control does nothing. Ta
 off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
 the last measured message or end across host changes until it can be measured. A new text size changes
-every row's height, so the message being read is placed again by its fraction, and stays in view. A place in a
-row that isn't a message is kept in `known_end`, also while the list has no height. A day's or
+every row's height, so the message being read is placed again by its fraction, and stays in view. The
+panel's new width can come in a later layout, and that message then follows it by the same fraction.
+A place in a row that isn't a message is kept in `known_end`, also while the list has no height. A day's or
 loading line is kept by the first other row under it. Any other row, such as an opened activity row,
 is kept by itself, since its height changes when it opens or rewraps. When an older page adds work
 to the top of that activity row, either place moves to the row under it. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
-when it rewraps. Latest has a slot of its own below the list that keeps its height while Latest
+when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
+relative depth when it unwraps and would end above that. Latest has a slot of its own below the list that keeps its height while Latest
 comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).

@@ -600,8 +600,9 @@ struct Passage {
     /// The text size, against the usual one, the message was laid out at.
     text: f32,
     fraction: f32,
-    /// The message is taller than the list, so a new width moves the passage too.
-    tall: bool,
+    /// A new width places it by its fraction: one taller than the list, or whose place has moved
+    /// by it already. Any other keeps its depth.
+    by_fraction: bool,
 }
 
 #[derive(Clone, Copy)]

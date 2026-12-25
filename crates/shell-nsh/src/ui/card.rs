@@ -265,6 +265,9 @@ fn first_line(copy: Memo<PeekCopy>, grown: Memo<f32>) -> AnyElement {
                     let line = state_line(copy);
                     if alone.get() {
                         whole(line, grown)
+                    } else if font_scale() > 1.0 {
+                        // Down to its size at 100%, where a narrow desktop stops the card growing.
+                        line.shrink_to_fit(to_usual)
                     } else {
                         line
                     }
@@ -307,6 +310,7 @@ fn noticed(copy: Memo<PeekCopy>, grown: Memo<f32>) -> View {
         .top(px(0.0))
         .left(px(0.0))
         .right(px(0.0))
+        .shrink_to_fit(to_usual)
         .flex_shrink(1.0)
         // Its part of the room when the notice needs two lines.
         .min_h(move || {
@@ -338,8 +342,7 @@ fn to_usual() -> f32 {
     (1.0 / font_scale()).min(1.0)
 }
 
-/// The state, on one line. At larger text it shrinks where a narrow desktop stops the card growing,
-/// to its size at 100% at the least.
+/// The state, on one line.
 fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
     let detail = text(move || copy.with(|c| c.first_parts().1.to_owned()))
         .font_weight(FontWeight::NORMAL)
@@ -351,7 +354,6 @@ fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
         .right(px(12.0))
         .text_center()
         .truncate()
-        .shrink_to_fit(to_usual)
         .accessible(true)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))

@@ -194,15 +194,20 @@ impl List {
             (c.reading.get_untracked(), c.passage.get())
             && event == anchor.event
             && event == passage.event
-            && (passage.tall && size.width != passage.width
-                || untracked(font_scale).to_bits() != passage.text.to_bits())
         {
-            anchor.offset = size.height.0 * passage.fraction;
-            passage.width = size.width;
-            passage.text = untracked(font_scale);
-            c.passage.replace(Some(passage));
-            c.reading.set(Reading::At(anchor));
-            self.restore();
+            let text = untracked(font_scale);
+            let resized = text.to_bits() != passage.text.to_bits();
+            // The panel can take a new text size and its new width in two layouts, and a message
+            // that unwraps can end above the depth it was read at.
+            passage.by_fraction |= resized || anchor.offset >= size.height.0;
+            if passage.by_fraction && (resized || size.width != passage.width) {
+                anchor.offset = size.height.0 * passage.fraction;
+                passage.width = size.width;
+                passage.text = text;
+                c.passage.replace(Some(passage));
+                c.reading.set(Reading::At(anchor));
+                self.restore();
+            }
         }
     }
 
@@ -281,7 +286,7 @@ impl List {
                     width: event.row_size.width,
                     text: untracked(font_scale),
                     fraction: (a.offset / event.row_size.height.0).clamp(0.0, 1.0),
-                    tall: event.row_size.height > event.size.height,
+                    by_fraction: event.row_size.height > event.size.height,
                 }));
             c.reading.set(reading);
         } else {
@@ -489,7 +494,7 @@ impl List {
                         width: size.width,
                         text: untracked(font_scale),
                         fraction: (a.offset / size.height.0).clamp(0.0, 1.0),
-                        tall: size.height > height,
+                        by_fraction: size.height > height,
                     })
                 }));
                 c.reading.set(Reading::At(a));
