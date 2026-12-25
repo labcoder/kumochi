@@ -908,6 +908,9 @@ it and whenever the root reports a change of the look as shown, so a drawing beg
 window catches up still takes the system's palette. For a Gate preset's look the owner takes the
 palette of the look as shown, which the root sends at start and on each change. A drawing already
 shown keeps its palette, and the next one takes the new palette.
+Drawings follow the system's reduced motion too. The root sends `reduce_motion()` to the pump at
+start and on each change (`app::shown_motion`), and `Driver::motion` passes it to the shared
+presenter, which holds [the rule](scene.md#motion-and-the-host-clock), and draws what changed.
 The same confirmed snapshot controls Kumo's frame rate. The mounted stage updates its pacing
 without remounting, restarting the animation, or waking a settled pose.
 
@@ -2229,11 +2232,16 @@ the message box takes the focus if the link held it.
 Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
 `typing::Room` shares a height too short for everything, in this order: the message box at its
 smallest with its question and notices, three lines of the conversation with the space Copy keeps
-under the newest message, the card down to its title line, then a task's heading. So as the room
-below the header shrinks, the empty place kept for Dismiss one… closes, the card shrinks and
-scrolls in its own viewport, a task's name drops to one line (its tooltip has the whole name), the
-heading scrolls away above the conversation, and last the card and the same mounted editor scroll
-in one viewport. That viewport rests with none of the card in view; the wheel and Tab bring it.
+under the newest message, the whole card, then a task's heading. So as the room
+below the header shrinks, the empty place kept for Dismiss one… closes, a task's name drops to one
+line (its tooltip has the whole name), the heading scrolls away above the conversation, and last the
+card leaves the view. It is never cut to part of itself, which hid its button (`Room::under` counts
+its measured height): it scrolls with the same mounted editor in one viewport, which rests with none
+of the card in view; the wheel and Tab bring all of its button. While it waits there, a draft still
+grows the box, out of the room past those three lines and the heading (`Room::draft_max`), so the
+page gives up what the draft takes (`Room::page_min`) and none of it shows the card. Only a mounted
+card counts (`Room::follow_card`): New task's page has none. The message under a failed Manage usage
+is revealed, since it makes the card taller and can leave it no room.
 The heading and the conversation share the page's viewport, and the box and its rows the footer's, so
 scrolling one never moves the other. Both rest at their end, where the newest words and the box
 are, until the reader scrolls, and a move to another address starts there again. Pressing the

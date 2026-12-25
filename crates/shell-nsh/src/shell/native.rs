@@ -502,6 +502,10 @@ impl Shell {
                 }
                 None
             }
+            NativeEvent::Motion(motion) => {
+                self.drive(|driver| driver.motion(motion));
+                None
+            }
             NativeEvent::Exclusion(mut answer) => {
                 // Refusing a show or hiding a pop-out does not prove the native window is gone.
                 if answer.reply == Reply::Read(None)
