@@ -593,8 +593,9 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   for the run's first round only, since a later round's provider had the turn. A turn whose bearer
   never came before that grant is `NotSent` too: under `ChatGptUnreachable` when the account's reason
   is that ChatGPT couldn't be reached, and as `Refused` when it has no cause of its own. So is a turn
-  whose inline compaction failed before that grant, whatever became of the rewrite: under the
-  failure's own cause, or as `Refused`. A dropped
+  whose inline compaction the engine reported as failed before that grant, even if the rewrite itself
+  was sent: under the failure's own cause, or as `Refused`. A rewrite that only ended early
+  (`Finish::Truncated`) reports no failure, so its turn is still saved as the generic failure. A dropped
   connection may have carried the turn, so it's still saved as the generic failure. History
   asks less of a 4xx: one that names a cause and answered the whole upload is saved as not
   accepted even when its body was cut or unreadable, because its status says the message needs a

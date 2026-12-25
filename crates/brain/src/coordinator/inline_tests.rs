@@ -782,6 +782,50 @@ fn a_failed_compaction_saves_its_message_as_not_sent() {
     }
 }
 
+/// A rewrite that fails in a later round proves nothing of the message, which the first round's
+/// request carried. Mutation: count any failed rewrite as proof that the message wasn't sent.
+#[test]
+fn a_failed_compaction_after_the_messages_own_grant_stays_generic() {
+    use super::tools::{called, completed, probing};
+    use crate::connections::model::error::Failure as Responses;
+    use crate::engines::EngineFailure;
+
+    let mut core = probing(&[T]);
+    core.handle(ready(1)).expect("the message's own grant");
+    for event in called(1) {
+        core.handle(engine(super::engine_key(&core, R), event))
+            .expect("the first round");
+    }
+    core.handle(completed(&core)).expect("the first round");
+    core.handle(Input::RoundStored { run: R, round: 1 })
+        .expect("the second round");
+    let build = super::engine_key(&core, R);
+    core.handle(Input::ContextBuilt(ContextBuilt {
+        key: build,
+        snapshot: None,
+        result: Err(Unbuilt::TooLarge { room: Some(ROOM) }),
+    }))
+    .expect("too large with its summary");
+    let rewrite = super::engine_key(&core, R);
+    assert_eq!((rewrite.round, rewrite.attempt > build.attempt), (2, true));
+    let Input::CompactBuilt(mut read) = compact_built(rewrite.attempt, &[T]) else {
+        unreachable!("the compaction's read");
+    };
+    read.key = rewrite;
+    core.handle(Input::CompactBuilt(read)).expect("admitted");
+    let effects = core
+        .handle(engine(
+            rewrite,
+            TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(Responses::Transport))),
+        ))
+        .expect("the current run");
+    let end = super::RunEnd::Failed(Failure::Engine);
+    assert!(
+        effects.contains(&super::end_run(None, None, end)),
+        "{effects:?}"
+    );
+}
+
 /// OSC-840: a key the account found refused ends the run compacting on it with the rejected-key
 /// notice, whether the account's word or the round's own 401 comes first; the route change after
 /// it is quiet.
