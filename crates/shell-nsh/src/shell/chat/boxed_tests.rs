@@ -214,6 +214,37 @@ fn untouched_words_back_from_a_lost_brain_say_their_delivery_is_unknown() {
     }
 }
 
+/// The pipes are read apart, so an answer may be read before its run's name. It isn't counted then, and
+/// with the rest lost the saved words come back once, saying their delivery is unknown: never that they
+/// weren't sent, nor nothing at all.
+#[test]
+fn words_answered_before_their_run_is_named_come_back_as_delivery_unknown() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat.sent(field, MARK);
+    chat.shell.session.as_ref().expect("pair 1 is up").close();
+    let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+    let _ = chat.shell.apply(data(DataToShell::AssistantText {
+        run: RunId(5),
+        delta: "an answer".into(),
+    }));
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let told = chat.box_told();
+    assert_eq!(times_back(&told), 1, "{told:?}");
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("the words come back: {told:?}");
+    };
+    chat.apply(write);
+    let unknown = Some(Text::TurnDeliveryUnknown.into());
+    assert_eq!(chat.shell.box_says_for_tests(), (unknown, None));
+    assert_eq!(
+        texts(&chat.turns()),
+        [(1, MARK)],
+        "nothing is sent by itself"
+    );
+}
+
 /// Words that may be delivered say so once restored too, though a lost hold's picture went with words
 /// that joined them behind Restore. Mutation: say only that the picture wasn't kept.
 #[test]

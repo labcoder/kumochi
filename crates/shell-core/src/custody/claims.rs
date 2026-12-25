@@ -189,6 +189,8 @@ impl Custody {
 
     /// Ends each claim whose turn the brain showed it stored, as [`Heard::Kept`] does: one whose run it
     /// `stored`, or whose turn made a task it `lists`. Returns their pairs, runs and holds.
+    // shortcut: output read before its run is named isn't counted, so if every later word of the run is
+    // lost too, saved words come back as delivery unknown; keep the newest unnamed runs if that's seen.
     pub fn shown_stored(
         &mut self,
         stored: impl Fn(u64, RunId, Option<GestureId>) -> bool,
