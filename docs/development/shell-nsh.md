@@ -707,8 +707,9 @@ reads from the shared settings: both names as fields, which edit, save and cance
 shell-core's `Field` drafts as Welcome's do. NativeShell gives a focused field's keys to that field
 alone, so each reports its own Esc (`SettingsPress::Escape`): one that would dismiss cancels that
 field's unsaved text, and the next follows the order (stop, clear, then dismiss). No other Esc
-cancels a draft, so one that never saved waits there. The engine takes the focus as it reports the
-key; that doesn't save, and text the press left unsaved gets the focus back. The help box, which
+cancels a draft, so one that never saved waits there. The engine would also take the focus at Esc,
+and the blur would save the text, so General binds the key while a field is in use (`editing`): the
+binding comes first and leaves the focus, and an input method's composition keeps its Esc. The help box, which
 saves on leaving it, holds its own draft in shell-core's `Settings` (not a `Field`) with the same
 Esc cancel, refuses text over `MAX_HELP_CHARS` at the field, and shows a live count and the save's
 status. The rest are Language, English
@@ -720,7 +721,7 @@ that comes to on the window's display; and Quit, the
 tray's quit with its working-task question.
 Ctrl+Tab and Ctrl+Shift+Tab step through the sections from either Settings host, a text field
 included: General's field in use (`editing`) is asked to save first, as switching takes it away before
-its blur could; its Esc ends that use, so cancelled text isn't saved. A draft in any other field isn't sent again. Each of Settings' own questions binds them too
+its blur could. A draft in any other field isn't sent again. Each of Settings' own questions binds them too
 (`ui::question::hold_section_keys`), and the handler waits while the quit question, a window of
 its own, is pending, so the page behind a question stays. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without

@@ -15,7 +15,7 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
     ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
-    scroll, stored, view, when,
+    scroll, signal, view, when,
 };
 use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
@@ -207,7 +207,7 @@ pub(super) fn content(
     let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
     let (clear, clear_confirmation) = privacy::consent(screen, visible, preference.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
-    let editing = stored(None::<TextField>);
+    let editing = signal(None::<TextField>);
     // Ctrl+Tab and Ctrl+Shift+Tab step through the sections, wrapping, to the one then focused.
     for (keys, step) in [("ctrl+tab", 1), ("ctrl+shift+tab", SECTIONS.len() - 1)] {
         let select = select.clone();
@@ -219,10 +219,16 @@ pub(super) fn content(
                 return;
             }
             // Leaving takes the field in use away before its blur can save it.
-            if let Some(field) = editing.replace(None)
+            let left = editing.get_untracked();
+            editing.set(None);
+            if let Some(field) = left
                 && let Some(generation) = displayed_generation.get_untracked()
             {
-                preference(generation, PreferencePress::General(field.save()));
+                let save = match field {
+                    TextField::Name(field) => GeneralPress::Name(field, NameInput::Save),
+                    TextField::Help => GeneralPress::Help(HelpInput::Save),
+                };
+                preference(generation, PreferencePress::General(save));
             }
             let at = SECTIONS.iter().position(|(shown, _)| *shown == section());
             let (next, _) = SECTIONS[(at.unwrap_or_default() + step) % SECTIONS.len()];

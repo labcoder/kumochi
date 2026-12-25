@@ -12,10 +12,11 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, Element, ElementTarget, Input, Interactive, IntoElement, Memo, ParentElement,
-    Signal, Stored, Styled, cleanup, computed, dynamic, effect, element_ref, input_modality, px,
-    request_animation_frame, signal, stored, use_context, view, when,
+    Accessible, Composition, ElementTarget, Interactive, IntoElement, KeyOptions, Memo,
+    ParentElement, Signal, Styled, cleanup, computed, dynamic, effect, input_modality, on_key_with,
+    px, signal, stored, use_context, view, when,
 };
+use nsh_core::keymap::When;
 use nsh_core::platform::InputModality;
 
 use super::super::erase::Screen;
@@ -255,24 +256,7 @@ pub(crate) enum TextField {
     Help,
 }
 
-impl TextField {
-    fn change(self, text: &str) -> GeneralPress {
-        let text = text.to_owned();
-        match self {
-            Self::Name(field) => GeneralPress::Name(field, NameInput::Change(text)),
-            Self::Help => GeneralPress::Help(HelpInput::Change(text)),
-        }
-    }
-
-    pub(super) fn save(self) -> GeneralPress {
-        match self {
-            Self::Name(field) => GeneralPress::Name(field, NameInput::Save),
-            Self::Help => GeneralPress::Help(HelpInput::Save),
-        }
-    }
-}
-
-/// The host's Esc for a focused field of General, provided where the host mounts its bodies.
+/// The host's Esc for the field of General in use, provided where the host mounts its bodies.
 #[derive(Clone)]
 pub(crate) struct FieldEscape(pub(crate) Rc<dyn Fn(TextField)>);
 
@@ -345,12 +329,12 @@ pub(super) fn content(
     appearance: LiveAppearance,
     generation: Option<u64>,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
-    (editing, focus_general): (Stored<Option<TextField>>, impl Fn() + Clone + 'static),
+    (editing, focus_general): (Signal<Option<TextField>>, impl Fn() + Clone + 'static),
 ) -> impl IntoElement {
     // A field that goes with this page may not be heard to blur.
-    cleanup(move || {
-        editing.replace(None);
-    });
+    cleanup(move || editing.set(None));
+    let composing = signal(false);
+    let fields = (editing, composing);
     let strings = catalog();
     let save = {
         let preference = preference.clone();
@@ -377,11 +361,15 @@ pub(super) fn content(
             screen,
             visible,
             Field::Assistant,
-            editing,
+            fields,
             press.clone(),
         ))
-        .child(name(screen, visible, Field::User, editing, press.clone()))
-        .child(help(screen, visible, editing, press.clone()))
+        .child(name(screen, visible, Field::User, fields, press.clone()))
+        .child(help(screen, visible, fields, press.clone()))
+        .child(when(
+            move || visible() && editing.get().is_some() && !composing.get(),
+            move || field_escape(editing),
+        ))
         .child(language())
         .child(position(screen, press.clone()))
         .child(when(
@@ -424,11 +412,29 @@ pub(super) fn content(
         })))
 }
 
+/// Esc in the field in use, which goes to the host. The engine gives a focused field's keys to that
+/// field alone and takes the focus from it at Esc, which would save the text; a window's bound key
+/// comes first and leaves the focus. An input method's composition keeps its own Esc.
+fn field_escape(editing: Signal<Option<TextField>>) -> impl IntoElement {
+    if let Some(FieldEscape(escape)) = use_context() {
+        let options = KeyOptions {
+            when: When::Always,
+            ..KeyOptions::default()
+        };
+        on_key_with("escape", options, move |_| {
+            if let Some(field) = editing.get_untracked() {
+                escape(field);
+            }
+        });
+    }
+    view().absolute()
+}
+
 fn name(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + 'static,
     field: Field,
-    editing: Stored<Option<TextField>>,
+    (editing, composing): (Signal<Option<TextField>>, Signal<bool>),
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
@@ -443,13 +449,26 @@ fn name(
         .child(saved_line(shown, visible));
     let kept = [strings.get(Text::RenameNameTooLong)];
     let notes = saving_notes(notes, move || shown.get().status, kept);
+    let change = press.clone();
+    let submit = press.clone();
     row(label.clone(), notes, move |notes| {
-        let submit = press.clone();
-        drafted(TextField::Name(field), shown, editing, press)
+        text_input()
             .label(label)
             .readonly(move || offline() || shown.get().saving)
             .value(move || shown.get().value)
-            .on_submit(move |_: &str| submit(TextField::Name(field).save()))
+            .on_change(move |value: &str| {
+                change(GeneralPress::Name(
+                    field,
+                    NameInput::Change(value.to_owned()),
+                ));
+            })
+            .on_submit(move |_: &str| submit(GeneralPress::Name(field, NameInput::Save)))
+            .on_composition_change(move |event: &Composition| composing.set(event.composing))
+            .on_focus(move || editing.set(Some(TextField::Name(field))))
+            .on_blur(move || {
+                editing.set(None);
+                press(GeneralPress::Name(field, NameInput::Save));
+            })
             .accessibility_described_by(move || Some(notes))
             .w(px(150.0))
             .h(field_height)
@@ -459,48 +478,6 @@ fn name(
             .border_color(|| theme().input)
             .focus_visible(focus_ring)
     })
-}
-
-/// The input of `field`, which is the one in use (`editing`) while the person is in it, and whose
-/// draft saves as they leave. The engine gives a focused field's keys to that field alone, so it
-/// reports its Esc to the host itself; the engine then takes the focus from it. That isn't leaving:
-/// the draft doesn't save, and one that Esc's order left unsaved, as when the press stopped Kumo,
-/// takes the focus back.
-fn drafted(
-    field: TextField,
-    shown: Memo<NameDisplay>,
-    editing: Stored<Option<TextField>>,
-    press: impl Fn(GeneralPress) + Clone + 'static,
-) -> Input {
-    let (input, change) = (element_ref(), press.clone());
-    let escape = use_context::<FieldEscape>();
-    text_input()
-        .element_ref(&input)
-        .on_focus(move || {
-            editing.replace(Some(field));
-        })
-        .on_change(move |text: &str| {
-            editing.replace(Some(field));
-            change(field.change(text));
-        })
-        .on_key_press(move |key: &str| {
-            let Some(FieldEscape(escape)) = escape.as_ref().filter(|_| key == "Escape") else {
-                return;
-            };
-            editing.replace(None);
-            escape(field);
-            drop(request_animation_frame(move |_| {
-                let unsaved = Some(Text::SettingsFieldUnsaved);
-                if shown.with_untracked(|shown| shown.state == unsaved && !shown.saving) {
-                    input.focus();
-                }
-            }));
-        })
-        .on_blur(move || {
-            if editing.replace(None) == Some(field) {
-                press(field.save());
-            }
-        })
 }
 
 /// Saved or Unsaved under a field. Once an edit made here is saved, a check and the text's own
@@ -545,7 +522,7 @@ fn saved_line(field: Memo<NameDisplay>, visible: impl Fn() -> bool + 'static) ->
 fn help(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + 'static,
-    editing: Stored<Option<TextField>>,
+    (editing, composing): (Signal<Option<TextField>>, Signal<bool>),
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
     let label = move || {
@@ -568,13 +545,24 @@ fn help(
     let kept = [HelpError::Empty, HelpError::TooLong, HelpError::Control];
     let kept = kept.map(|error| catalog().help_error(error));
     let notes = saving_notes(notes, move || shown.get().status, kept);
+    let change = press.clone();
+    let submit = press;
     row_with_placement(label, notes, Placement::Filling, move |notes| {
-        drafted(TextField::Help, shown, editing, press)
+        text_input()
             .label(label)
             .multiline(true)
             .max_length(u32::try_from(MAX_HELP_CHARS).expect("the bound fits u32"))
             .readonly(move || offline() || shown.get().saving)
             .value(move || shown.get().value)
+            .on_change(move |text: &str| {
+                change(GeneralPress::Help(HelpInput::Change(text.to_owned())));
+            })
+            .on_composition_change(move |event: &Composition| composing.set(event.composing))
+            .on_focus(move || editing.set(Some(TextField::Help)))
+            .on_blur(move || {
+                editing.set(None);
+                submit(GeneralPress::Help(HelpInput::Save));
+            })
             .accessibility_described_by(move || Some(notes))
             .flex_1()
             .h(px(88.0))

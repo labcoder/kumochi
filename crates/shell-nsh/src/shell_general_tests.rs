@@ -12,9 +12,10 @@ use kumochi_shell_core::presence::wanted::{Generation, Tab, WindowReport};
 use kumochi_shell_core::runs::{EraseStatus, Models};
 use kumochi_shell_core::settings::{Field, Save, TaskbarApplication, TaskbarChoice, Update};
 use kumochi_shell_core::strings::Strings;
+use nsh_core::keymap::Keystroke;
 use nsh_core::{
-    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId,
-    PayloadValue, PressEvent,
+    AccessibilityRole, ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId,
+    PayloadValue, PressEvent, ROOT_ID,
 };
 
 use super::erase_tests::{placed_with_a_profile, sent};
@@ -1003,8 +1004,8 @@ struct Mounted {
     core: Core<ApproxTextEngine>,
     items: Vec<MountItem>,
     screens: async_channel::Sender<super::Screen>,
-    /// The brain's end, which a save needs open.
-    _heard: async_channel::Receiver<ControlToBrain>,
+    /// What the brain heard.
+    heard: async_channel::Receiver<ControlToBrain>,
     window: Option<Generation>,
     /// The text field with the focus, which alone hears its keys.
     within: Option<NodeId>,
@@ -1031,7 +1032,7 @@ impl Mounted {
             core,
             items,
             screens,
-            _heard: heard,
+            heard,
             window,
             within: None,
         };
@@ -1068,24 +1069,15 @@ impl Mounted {
         let heard = self.screens.try_send(shell.screen.clone());
         heard.expect("General is mounted");
         self.core.run_component_tasks();
-        self.core.run_frame(nsh_core::time::now());
-        self.core.run_component_tasks();
         let batch = self.core.commit().map_or_else(Vec::new, |b| b.items);
-        for item in &batch {
-            if let MountItem::Command {
-                id,
-                command: Command::Focus,
-            } = item
-            {
-                self.within = Some(*id);
-            }
-        }
         self.items.extend(batch);
     }
 
     fn focus(&mut self, shell: &mut Shell, field: &str) {
         let field = self.node(field, |role| role != AccessibilityRole::Tab);
-        self.within = Some(field);
+        if let Some(left) = self.within.replace(field).filter(|left| *left != field) {
+            self.happens(shell, left, &[(EventKind::Blur, EventPayload::None)]);
+        }
         self.happens(shell, field, &[(EventKind::Focus, EventPayload::None)]);
     }
 
@@ -1131,9 +1123,32 @@ impl Mounted {
         }
     }
 
-    /// Esc where the focus is. The engine tells a field alone, then takes the focus from it before
-    /// the pump hears either; anywhere else the host hears it.
+    /// Presses `keys` where the focus is, when a binding of the window takes them.
+    fn bound(&mut self, shell: &mut Shell, keys: &str) -> bool {
+        let map = self.items.iter().rev().find_map(|item| match item {
+            MountItem::Keymap(map) => Some(map),
+            _ => None,
+        });
+        let stroke = Keystroke::parse(keys, nsh_core::platform::Os::Windows).expect("a key");
+        let editing = self.within.is_some();
+        let Some(id) = map.and_then(|map| {
+            let found = map.find_at(ROOT_ID, stroke, editing, !editing, false);
+            found.fired()
+        }) else {
+            return false;
+        };
+        let id = EventPayload::Value(PayloadValue::Number(f64::from(id)));
+        self.happens(shell, ROOT_ID, &[(EventKind::KeyCommand, id)]);
+        true
+    }
+
+    /// Esc where the focus is, as the engine routes it: a binding that takes it comes first. Without
+    /// one a field alone hears it and loses the focus, before the pump hears either; anywhere else
+    /// the host hears it.
     fn esc(&mut self, shell: &mut Shell) {
+        if self.bound(shell, "escape") {
+            return;
+        }
         if let Some(field) = self.within.take() {
             let key = EventPayload::Map(vec![("key", PayloadValue::Str("Escape".into()))]);
             let blur = (EventKind::Blur, EventPayload::None);
@@ -1189,10 +1204,9 @@ fn esc_elsewhere_leaves_settings_drafts_as_they_were() {
     }
 }
 
-/// Esc cancels the text of the field the person is in, though the press takes the focus from it
-/// before the pump hears, and the next press follows the order. A draft they left, for a button as
-/// for another field, stays until they're back in it. Mutations: cancel every draft; let an
-/// Esc no field reports cancel one.
+/// Esc cancels the text of the field the person is in, and the next press follows the order. A draft
+/// they left, for a button as for another field, stays until they're back in it. Mutations: cancel
+/// every draft; let an Esc no field reports cancel one.
 #[test]
 fn esc_cancels_only_the_field_the_person_is_in() {
     let now = Instant::now();
@@ -1220,25 +1234,78 @@ fn esc_cancels_only_the_field_the_person_is_in() {
     }
 }
 
-/// A window minimized over General's draft and brought back on another tab keeps the draft at Esc:
-/// its view can't tell the pump that General went. Mutation: let the host's Esc cancel a draft.
+/// A window minimized over General's draft and brought back on another tab keeps the draft at Esc,
+/// even before the field it was typed in is heard to blur. Mutations: let the host's Esc cancel a
+/// draft; keep the field's Esc while General is out of view.
 #[test]
 fn esc_in_a_window_back_from_minimized_leaves_generals_draft() {
     let now = Instant::now();
     let (mut general, mut shell) = Mounted::on(Host::Window, now);
     general.types(&mut shell, "Kumo’s name", LONG_NAME);
-    general.leaves(&mut shell, "Kumo’s name");
+    let field = general.within;
     let window = general.window.expect("General is in the window");
-    for report in [WindowReport::Minimized, WindowReport::Shown] {
-        shell.window_event(WindowEvent::Report(window, report), now);
-    }
+    shell.window_event(WindowEvent::Report(window, WindowReport::Minimized), now);
+    general.goes_to(&mut shell, "Chat");
+    shell.window_event(WindowEvent::Report(window, WindowReport::Shown), now);
     assert!(shell.window_admitted(window));
-    general.esc(&mut shell);
-    assert_eq!(shown(&shell), [LONG_NAME, "", ""]);
+    general.within = field;
+    for _ in 0..2 {
+        general.esc(&mut shell);
+        assert_eq!(shown(&shell), [LONG_NAME, "", ""]);
+    }
+}
+
+/// Only plain Esc cancels: Windows reports Shift+Esc to a field as Esc, and leaves it the focus.
+/// Mutation: take the field's own report of the key.
+#[test]
+fn shift_esc_cancels_no_edit() {
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Window, now);
+    general.types(&mut shell, "Your name", "Marlow");
+    assert!(!general.bound(&mut shell, "shift+escape"));
+    let field = general.within.expect("the field has the focus");
+    let key = EventPayload::Map(vec![("key", PayloadValue::Str("Escape".into()))]);
+    general.happens(&mut shell, field, &[(EventKind::KeyPress, key)]);
+    assert_eq!(shown(&shell), ["Kumo", "Marlow", ""]);
+}
+
+/// An input method's composition ends at its own Esc, and the next is the edit's. Mutation: take Esc
+/// whatever is composed.
+#[test]
+fn a_composition_keeps_its_esc() {
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Window, now);
+    general.types(&mut shell, "Your name", "Marlow");
+    let field = general.within.expect("the field has the focus");
+    for composing in [true, false] {
+        let event = EventPayload::Map(vec![
+            ("composing", PayloadValue::Bool(composing)),
+            ("text", PayloadValue::Str(String::new())),
+        ]);
+        general.happens(&mut shell, field, &[(EventKind::CompositionChange, event)]);
+        assert_eq!(general.bound(&mut shell, "escape"), !composing);
+    }
+    assert_eq!(shown(&shell), ["Kumo", "", ""]);
+}
+
+/// Words Esc cancelled aren't saved by the Ctrl+Tab behind it, which leaves the field. Mutation:
+/// leave General's Esc to the engine, whose blur saves them.
+#[test]
+fn ctrl_tab_after_esc_saves_no_cancelled_words() {
+    let now = Instant::now();
+    for host in [Host::Dock, Host::Window] {
+        let (mut general, mut shell) = Mounted::on(host, now);
+        general.types(&mut shell, "Your name", "Marlow");
+        general.esc(&mut shell);
+        assert!(general.bound(&mut shell, "ctrl+tab"), "{host:?}");
+        assert_eq!(sent(&general.heard), [], "{host:?}");
+        assert_eq!(shown(&shell), ["Kumo", "", ""], "{host:?}");
+    }
 }
 
 /// An Esc in another app that Kumochi took for a spoken answer, and heard only once that had ended,
-/// has nothing to stop and leaves the window's edit alone. Mutation: let an Esc no field reports cancel a draft.
+/// has nothing to stop and leaves the window's edit alone. Mutation: let an Esc no field reports
+/// cancel a draft.
 #[test]
 fn an_esc_from_another_app_never_cancels_an_edit() {
     use super::tests::escape::{speak, speaker_stops};
@@ -1260,7 +1327,7 @@ fn an_esc_from_another_app_never_cancels_an_edit() {
 
 /// An answer still being read aloud after its run ended stops first, and the edit stays for the
 /// next Esc, with the focus. Mutations: let an edit take the press before the host says what moves;
-/// save as Esc takes the focus; leave the focus gone.
+/// leave General's Esc to the engine.
 #[test]
 fn esc_stops_a_spoken_tail_before_it_cancels_a_settings_edit() {
     use super::tests::escape::{speak, speaker_stops};

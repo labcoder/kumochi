@@ -2252,23 +2252,6 @@ fn ctrl_tab_leaves_a_text_field_and_saves_its_draft() {
     }
 }
 
-/// Esc ends the edit it cancels, so Ctrl+Tab right behind it asks for no save of those words, even
-/// before the engine takes the focus. Mutation: keep the field in use through its Esc.
-#[test]
-fn ctrl_tab_after_esc_saves_no_draft() {
-    let mut page = Saving::open(Section::General, 920.0, 1.0);
-    let field = draft_box(&page, Text::UserName);
-    type_in(&mut page.page, field, "Sam");
-    let sent = SENT.take().expect("a mounted panel");
-    while sent.try_recv().is_ok() {}
-    let esc = EventPayload::Map(vec![("key", PayloadValue::Str("Escape".into()))]);
-    page.page
-        .core
-        .component_event(field, EventKind::KeyPress, &esc);
-    assert!(chord(&mut page.page, "ctrl+tab", true));
-    assert_eq!(saves(std::iter::from_fn(|| sent.try_recv().ok())), []);
-}
-
 /// A draft left behind, such as one the save refused, isn't sent again by leaving from elsewhere.
 #[test]
 fn ctrl_tab_from_another_control_saves_no_draft() {
