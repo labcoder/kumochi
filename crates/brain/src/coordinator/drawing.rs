@@ -468,7 +468,7 @@ impl Coordinator {
             && let Some(reply) = &mut current.reply
         {
             let start = match step.start {
-                Start::Speech if !plain_say => SegmentStart::Speech,
+                Start::Speech if !plain_say && reply.times_steps() => SegmentStart::Speech,
                 Start::Speech | Start::Now | Start::After { .. } => SegmentStart::Plain,
             };
             let step = StepRef {

@@ -130,9 +130,10 @@ impl super::Host for Windows {
     /// The ordinary link, which relaunches its detached brain and offers Retry.
     fn link(
         events: Sender<LinkEvent>,
+        narration: Narration,
         _live_budget: Option<u32>,
     ) -> std::io::Result<(LinkHandle, LinkStart)> {
-        link::prepare(events, AudioSession::QueuedRequired, Narration::Plain)
+        link::prepare(events, AudioSession::QueuedRequired, narration)
     }
 
     /// Only the app's own: Windows' system requests aren't asked yet.
@@ -214,6 +215,17 @@ mod tests {
 
     use super::*;
     use crate::platform::Host as _;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_launch_that_draws_conducts_two_narrated_steps() {
+        use crate::platform::shell::narration;
+
+        let (events, receiver) = async_channel::unbounded();
+        let asked = narration(Windows::VOICE_MODELS, true);
+        let prepared = Windows::link(events, asked, None).expect("the ordinary link prepares");
+        link::conduct_fixture::conducts_two_steps("nativeshell-two-steps", prepared, receiver);
+    }
 
     #[test]
     fn scoped_gate_refuses_native_host_overrides_before_claiming_the_run() {

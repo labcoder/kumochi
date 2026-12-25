@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_channel::Sender;
 use kumochi_protocol::constants::{self, ParentBoundStart, ProductIdentity, StartMode};
-use kumochi_protocol::message::{ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug};
+use kumochi_protocol::message::{
+    ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug, Narration,
+};
 use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::instance::{FirstTouchError, InstanceLock};
@@ -148,9 +150,10 @@ impl Host for Mac {
     /// touches check them again.
     fn link(
         events: Sender<LinkEvent>,
+        narration: Narration,
         live_budget: Option<u32>,
     ) -> std::io::Result<(LinkHandle, LinkStart)> {
-        owned_link(events, live_budget)
+        owned_link(events, narration, live_budget)
     }
 
     /// The replay's model at low effort, only when `link` starts the brain on the replay: first
@@ -420,15 +423,16 @@ fn replay_model(mode: StartMode) -> Option<ModelChoice> {
 
 fn owned_link(
     events: Sender<LinkEvent>,
+    narration: Narration,
     live_budget: Option<u32>,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
-    use kumochi_protocol::message::{AudioSession, Narration};
+    use kumochi_protocol::message::AudioSession;
     use kumochi_shell_core::link::{self, AtReady};
 
     let (link, start) = link::prepare_owned(
         events,
         AudioSession::QueuedRequired,
-        Narration::Plain,
+        narration,
         AtReady::with_access(first_touch),
         ParentBoundStart {
             mode: super::app::start_mode(),

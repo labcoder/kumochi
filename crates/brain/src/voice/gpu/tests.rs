@@ -859,6 +859,7 @@ async fn a_gpu_failure_before_any_sound_leaves_other_languages_to_supertonic_nev
 #[tokio::test]
 async fn a_failed_gpu_voice_leaves_the_next_one_its_whole_limit_for_a_first_sound() {
     const FAILS_AFTER: Duration = Duration::from_millis(50);
+    const LIMIT: Duration = Duration::from_secs(5);
     let mut rig = fixture::start::<GpuVoice>();
     let (commands, _events) = mpsc::unbounded_channel();
     let ready = resident(&rig, &commands);
@@ -871,6 +872,7 @@ async fn a_failed_gpu_voice_leaves_the_next_one_its_whole_limit_for_a_first_soun
     let first = pump.first_pcm_deadline().expect("the GPU's limit");
     let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
     tokio::time::sleep(FAILS_AFTER).await;
+    let failed = tokio::time::Instant::now();
     rig.reply(id, &VoiceReply::Refused(SpeakFailure::Native))
         .await;
     let _unanswered = timeout(WAIT, async {
@@ -882,9 +884,19 @@ async fn a_failed_gpu_voice_leaves_the_next_one_its_whole_limit_for_a_first_soun
     .await
     .expect("Supertonic is asked");
     let second = pump.first_pcm_deadline().expect("Supertonic's limit");
-    assert!(second.at >= first.at + FAILS_AFTER);
-    assert_eq!(pump.expire_first_pcm(first), None);
+    assert!(second.at >= failed + LIMIT, "counted from the failure");
+    assert!(second.at <= tokio::time::Instant::now() + LIMIT);
+    tokio::time::pause();
+    tokio::time::advance(first.at - tokio::time::Instant::now()).await;
+    assert_eq!(pump.expire_first_pcm(first), None, "the GPU's limit is due");
     assert_eq!(pump.first_pcm_deadline(), Some(second));
+    assert_eq!(
+        pump.expire_first_pcm(second),
+        None,
+        "Supertonic's isn't yet"
+    );
+    tokio::time::advance(second.at - first.at).await;
+    assert_eq!(pump.expire_first_pcm(second), Some((run, segment)));
     rig.actor.abort();
 }
 
