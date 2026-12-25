@@ -258,7 +258,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         view()
             .self_end()
             .items_end()
-            .max_w(relative(answer::READING_WIDTH))
+            .w(relative(answer::READING_WIDTH))
     } else {
         view().w_full()
     }
