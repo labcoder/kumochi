@@ -33,14 +33,13 @@ impl LoopbackEndpoint {
         }
     }
 
-    /// The endpoint at `address`, bypassing the switch.
+    /// What `configured` answers while the switch is off.
     #[cfg(test)]
-    #[expect(clippy::unnecessary_wraps, reason = "it stands in for `configured`")]
-    pub(crate) fn switched_on(address: LoopbackAddress) -> Result<Self, Failure> {
-        Ok(Self(address))
+    pub(crate) fn switched_off(_: LoopbackAddress) -> Result<Self, Failure> {
+        Err(Failure::Dormant)
     }
 
-    /// The endpoint `text` names, bypassing the switch.
+    /// The endpoint `text` names, whatever the switch says.
     #[cfg(test)]
     pub(crate) fn for_tests(text: &str) -> Self {
         Self(LoopbackAddress::new(text).expect("a loopback address"))
@@ -74,10 +73,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn configured_refuses_every_address_while_switched_off() {
+    fn configured_opens_the_saved_address() {
         for text in ["127.0.0.1:8080", "[::1]:8080"] {
             let address = LoopbackAddress::new(text).expect("an address");
-            assert_eq!(LoopbackEndpoint::configured(address), Err(Failure::Dormant));
+            assert_eq!(
+                LoopbackEndpoint::configured(address),
+                Ok(LoopbackEndpoint::for_tests(text))
+            );
         }
     }
 

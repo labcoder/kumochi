@@ -6306,6 +6306,10 @@ fn stopped_narrated_run_drains_only_its_valid_late_announcement() {
     .unwrap();
     assert!(matches!(next(&events), LinkEvent::SceneData { .. }));
     assert!(offered_stop(link.handle.output(), session.generation(), run).is_ok());
+    let LinkEvent::NarrationReady(wake) = next(&events) else {
+        panic!("the stop wakes the presenter for the run's waiting steps");
+    };
+    assert!(session.accepts_narration(wake));
     let mut announcement = DataToShell::SegmentQueued {
         run,
         segment,
@@ -6697,11 +6701,12 @@ fn an_in_flight_old_promise_drains_only_once_after_the_next_named_run() {
         )
         .unwrap();
         let mut event = next(&events);
-        while let LinkEvent::NarrationReady(wake) = event {
-            assert!(
-                !session.accepts_narration(wake),
-                "A was stopped before B was named"
-            );
+        let promised = matches!(at, At::Announcement | At::After | At::Wrong | At::Duplicate);
+        if promised {
+            let LinkEvent::NarrationReady(wake) = event else {
+                panic!("one wake for A, whose promise was in when it stopped, at {at:?}")
+            };
+            assert!(session.accepts_narration(wake), "B has promised nothing");
             event = next(&events);
         }
         assert!(matches!(event, LinkEvent::RunState { run, .. } if run == new));
