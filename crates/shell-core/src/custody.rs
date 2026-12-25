@@ -279,6 +279,14 @@ pub enum Heard {
         run: RunId,
         thread: ThreadId,
     },
+    /// [`Heard::Named`], read after its pair closed: whose receipt comes next, and no more. Its New
+    /// draft stays New, since nothing else of that run is shown.
+    NamedLate {
+        pair: u64,
+        turn: u32,
+        run: RunId,
+        thread: ThreadId,
+    },
     /// `TurnKept`: the brain stored the run's turn, so its words are in the chat.
     Kept { pair: u64, run: RunId },
     Answering {
@@ -292,6 +300,27 @@ pub enum Heard {
         thread: ThreadId,
         end: End,
     },
+}
+
+impl Heard {
+    /// What this still says once its pair closed: a name promotes nothing, the rest settles as before.
+    #[must_use]
+    pub fn late(self) -> Self {
+        match self {
+            Self::Named {
+                pair,
+                turn,
+                run,
+                thread,
+            } => Self::NamedLate {
+                pair,
+                turn,
+                run,
+                thread,
+            },
+            heard => heard,
+        }
+    }
 }
 
 #[must_use]
@@ -482,7 +511,8 @@ impl Custody {
 
     /// Whether `slot` holds nothing at all: no editor, draft, item, permit or sent turn.
     pub fn idle(&self, slot: SlotKey) -> bool {
-        self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.out_for(slot))
+        let holds = |c: &Claim| c.slot == slot && (c.over.is_none() || c.has_words());
+        self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(holds)
     }
 
     /// The conversation `editor` is mounted on.
@@ -968,6 +998,7 @@ impl Custody {
             run: None,
             stopped: false,
             sent: Draft { words, local },
+            over: None,
             spoken: None,
         });
         Sent { clear }

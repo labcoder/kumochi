@@ -935,6 +935,96 @@ fn a_confirmed_clear_or_erase_takes_stopped_and_replaced_words_it_covers() {
     }
 }
 
+/// How often `told` puts [`MARK`] back in a box.
+fn times_back(told: &[BoxTold]) -> usize {
+    (told.iter())
+        .filter(|told| {
+            matches!(told, BoxTold::Write(write) | BoxTold::Fill(write) if write.words.as_str() == MARK)
+        })
+        .count()
+}
+
+/// Words the brain turned down while a clear or erase of them is unanswered wait for that answer, on
+/// an open pair or behind its close: refused, they come home once; granted, or lost with the brain,
+/// they stay gone. Mutations: drop them as they are turned down; bring them home before the answer.
+#[test]
+fn words_turned_down_under_an_unanswered_clear_or_erase_wait_for_its_answer() {
+    use kumochi_protocol::message::{ClearChatOutcome, EraseState};
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    for (open, erase) in [(true, false), (true, true), (false, false), (false, true)] {
+        for down in ["refused", "unkept", "spoken"] {
+            for answer in ["refused", "granted", "lost"] {
+                let case = format!("open {open}, erase {erase}, {down}, then {answer}");
+                let mut chat = chat_open();
+                let (field, _) = chat.mount(1);
+                if down == "spoken" {
+                    hold_tests::thinking_in_chat(&mut chat.shell);
+                    held_words(&mut chat, MARK);
+                } else {
+                    let _ = chat.sent(field, MARK);
+                }
+                if down == "unkept" {
+                    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+                }
+                let asked = {
+                    let mut runs = chat.shell.chat.runs_mut();
+                    if erase {
+                        (runs.confirm_erase(Models::Keep, &KeyPaste::default(), |_| true)).is_ok()
+                    } else {
+                        runs.confirm_clear_main_chat(|_| true).is_ok()
+                    }
+                };
+                assert!(asked, "{case}");
+                if !open {
+                    chat.shell.session.as_ref().expect("pair 1 is up").close();
+                    let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+                }
+                match down {
+                    "refused" => refused(&mut chat, 1, 1),
+                    "unkept" => settled(&mut chat, false),
+                    _ => unkept(&mut chat, ThreadId(1), None),
+                }
+                let mut told = chat.box_told();
+                assert_eq!(times_back(&told), 0, "{case}: before the answer");
+                let granted = answer == "granted";
+                if answer != "lost" {
+                    let _ = chat.shell.apply(if erase {
+                        LinkEvent::ProfileErase {
+                            generation: 1,
+                            request: Some(1),
+                            state: if granted {
+                                EraseState::Restarting
+                            } else {
+                                EraseState::Busy
+                            },
+                            maintenance: false,
+                        }
+                    } else {
+                        LinkEvent::MainChatCleared {
+                            generation: 1,
+                            request: 1,
+                            thread: ThreadId(1),
+                            outcome: if granted {
+                                ClearChatOutcome::CleanupPending { last_run: None }
+                            } else {
+                                ClearChatOutcome::Busy
+                            },
+                        }
+                    });
+                    told.extend(chat.box_told());
+                }
+                let back = usize::from(answer == "refused");
+                assert_eq!(times_back(&told), back, "{case}: at the answer");
+                let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+                told.extend(chat.box_told());
+                assert_eq!(times_back(&told), back, "{case}: at the loss");
+            }
+        }
+    }
+}
+
 /// A task works, so a press of `words` at the field's first edit asks; returns that source.
 fn asking(chat: &mut Opened, words: &str) -> Source {
     let (field, _) = chat.mount(1);
@@ -2379,6 +2469,308 @@ fn a_wake_between_the_pairs_end_and_its_loss_keeps_the_held_words() {
         let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
         let told = chat.box_told();
         assert!(told.is_empty(), "{case}: only once: {told:?}");
+    }
+}
+
+/// What the brain said of the sent turn before it was lost, still queued as its pair closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Queued {
+    Kept,
+    Unkept,
+    Refused,
+    /// Another pair's receipt for a run of the same number.
+    Stale,
+    Nothing,
+}
+
+/// A pair closes before the link says it is lost, with the brain's last frames still queued. A
+/// receipt among them settles its own turn, whether its run was named before the close or behind it:
+/// a kept turn stays in the chat, one turned down comes home as not sent, and one with no receipt of
+/// its own comes home once at the loss. Nothing is sent. Mutation: hear a receipt only on an open
+/// pair.
+#[test]
+fn a_receipt_queued_behind_the_pairs_close_settles_its_own_turn() {
+    for (named, queued) in [
+        (true, Queued::Kept),
+        (false, Queued::Kept),
+        (true, Queued::Unkept),
+        (false, Queued::Unkept),
+        (false, Queued::Refused),
+        (true, Queued::Stale),
+        (true, Queued::Nothing),
+        (false, Queued::Nothing),
+    ] {
+        let case = format!("named {named}, {queued:?}");
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let _ = chat.sent(field, "hello");
+        assert_eq!(texts(&chat.turns()), [(1, "hello")], "{case}");
+        let name = || typed_state(5, 1, Phase::Thinking);
+        if named {
+            let _ = chat.shell.apply(name());
+        }
+        chat.shell.session.as_ref().expect("pair 1 is up").close();
+        let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+        assert_eq!(written(&chat.box_told()), [""; 0], "{case}: no loss yet");
+        if !named && queued != Queued::Refused {
+            let _ = chat.shell.apply(name());
+        }
+        match queued {
+            Queued::Kept => settled(&mut chat, true),
+            Queued::Unkept => settled(&mut chat, false),
+            Queued::Refused => refused(&mut chat, 1, 1),
+            Queued::Stale => {
+                let _ = chat.shell.apply(LinkEvent::TurnKept {
+                    generation: 2,
+                    run: RunId(5),
+                    kept: true,
+                });
+            }
+            Queued::Nothing => {}
+        }
+        let mut told = chat.box_told();
+        let turned_down = matches!(queued, Queued::Unkept | Queued::Refused);
+        let early: &[&str] = if turned_down { &["hello"] } else { &[] };
+        assert_eq!(written(&told), early, "{case}: at the receipt");
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        told.extend(chat.box_told());
+        let home: &[&str] = if queued == Queued::Kept {
+            &[]
+        } else {
+            &["hello"]
+        };
+        assert_eq!(written(&told), home, "{case}: at the loss");
+        for told in &told {
+            if let BoxTold::Write(write) = told {
+                chat.apply(write);
+            }
+        }
+        if turned_down {
+            let says = chat.shell.box_says_for_tests();
+            assert_eq!(says, (Some(Text::TurnNotSent.into()), None), "{case}");
+        }
+        let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+        let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+        assert_eq!(written(&chat.box_told()), [""; 0], "{case}: only once");
+        assert_eq!(texts(&chat.turns()), [], "{case}: nothing sent by itself");
+    }
+}
+
+/// A hold's run named behind its pair's close settles its words too: an answer proves the brain stored
+/// them, though `HoldStored` went down with the data pipe, and one it never kept gives them back as
+/// not sent. Only named, they come home at the loss. New makes no task of it. Mutation: name a hold's
+/// run only on an open pair.
+#[test]
+fn a_held_run_named_behind_the_pairs_close_settles_its_words() {
+    for (aimed, thread) in [(Some(ThreadId(1)), ThreadId(1)), (None, ThreadId(7))] {
+        for proof in [
+            Some(Phase::Answering),
+            Some(Phase::Done),
+            Some(Phase::Failed),
+            None,
+        ] {
+            let case = format!("{aimed:?}, {proof:?}");
+            let mut chat = chat_open();
+            assert!(chat.shell.chat.runs_mut().select_thread(aimed), "{case}");
+            drop(chat.step());
+            let _ = chat.mount(1);
+            let before = chat.shell.box_slot_for_tests().map(|(slot, _)| slot);
+            hold_tests::sent(&mut chat.shell);
+            held_words(&mut chat, MARK);
+            chat.shell.session.as_ref().expect("pair 1 is up").close();
+            let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+            let state = |phase, origin| LinkEvent::RunState {
+                generation: 1,
+                run: RunId(5),
+                thread,
+                phase,
+                error: None,
+                origin,
+            };
+            let gesture = GestureId(1);
+            let named = state(Phase::Thinking, Some(RunOrigin::Hold { gesture }));
+            let _ = chat.shell.apply(named);
+            match proof {
+                Some(Phase::Failed) => unkept(&mut chat, thread, None),
+                Some(phase) => drop(chat.shell.apply(state(phase, None))),
+                None => {}
+            }
+            let mut told = chat.box_told();
+            let early = usize::from(proof == Some(Phase::Failed));
+            assert_eq!(times_back(&told), early, "{case}: {told:?}");
+            let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            told.extend(chat.box_told());
+            let back = matches!(proof, Some(Phase::Failed) | None);
+            assert_eq!(times_back(&told), usize::from(back), "{case}: {told:?}");
+            let says = back.then_some(Text::HoldLostRestored);
+            assert_eq!(hold_says(&chat), says, "{case}");
+            let slot = chat.shell.box_slot_for_tests().map(|(slot, _)| slot);
+            assert_eq!(slot, before, "{case}");
+        }
+    }
+}
+
+/// A data frame from pair 1's brain.
+fn data(message: DataToShell) -> LinkEvent {
+    LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    }
+}
+
+/// What the brain puts out of a run comes only once the run's turn is stored, so any of it queued
+/// behind a close settles the turn though its receipt went down with the other pipe: nothing comes home
+/// and nothing is said to be lost. The end of a run's data and what a hold's screen carried come for a
+/// turn never stored too, so they settle nothing. Mutations: hear only a receipt; settle on a run's end;
+/// settle another run's.
+#[test]
+fn a_runs_output_queued_behind_the_pairs_close_proves_its_turn_was_stored() {
+    use kumochi_protocol::message::{HeldScreen, ModelName, ReplyMood};
+
+    let page = |run| {
+        data(DataToShell::Page {
+            request: 90,
+            thread: ThreadId(1),
+            next: None,
+            events: vec![PageEvent {
+                id: EventId(1),
+                created_ms: 0,
+                run: Some(RunId(run)),
+                kind: PageEventKind::User,
+                text: MARK.into(),
+                cut: false,
+                written: true,
+            }],
+        })
+    };
+    let said = |run| {
+        data(DataToShell::AssistantText {
+            run: RunId(run),
+            delta: "an answer".into(),
+        })
+    };
+    let moved = || LinkEvent::MovedToLocal {
+        generation: 1,
+        run: RunId(5),
+        model: ModelName::new("Qwen").expect("a name"),
+    };
+    let slow = || LinkEvent::LocalSlow {
+        generation: 1,
+        run: RunId(5),
+    };
+    let undrawn = || LinkEvent::DrawingNotice {
+        generation: 1,
+        key: ErrorKey::DrawingNotReturned,
+        thread: ThreadId(1),
+        run: RunId(5),
+    };
+    let ended = || data(DataToShell::RunEnd { run: RunId(5) });
+    let screen = || LinkEvent::HoldScreen {
+        generation: 1,
+        gesture: GestureId(1),
+        outcome: HeldScreen::Unsent,
+    };
+    let gesture = GestureId(1);
+    let mood = || {
+        data(DataToShell::ReplyMood {
+            run: RunId(5),
+            mood: ReplyMood::Happy,
+        })
+    };
+    let events: [(&str, &dyn Fn() -> LinkEvent, bool); 10] = [
+        ("reply mood", &mood, true),
+        ("moved to local", &moved, true),
+        ("local slow", &slow, true),
+        ("not drawn", &undrawn, true),
+        ("answer text", &|| said(5), true),
+        ("history", &|| page(5), true),
+        ("another run's text", &|| said(4), false),
+        ("another run's history", &|| page(4), false),
+        ("run end", &ended, false),
+        ("hold screen", &screen, false),
+    ];
+    for spoken in [true, false] {
+        for (name, event, stored) in events {
+            let event = event();
+            // A hold's receipt goes ahead of its run's data on the same pipe.
+            if spoken && stored && matches!(event, LinkEvent::Data { .. }) {
+                continue;
+            }
+            let case = format!("{name}, spoken {spoken}");
+            let mut chat = chat_open();
+            let (field, _) = chat.mount(1);
+            let origin = if spoken {
+                hold_tests::sent(&mut chat.shell);
+                held_words(&mut chat, MARK);
+                RunOrigin::Hold { gesture }
+            } else {
+                let _ = chat.sent(field, MARK);
+                RunOrigin::Typed { turn: 1 }
+            };
+            chat.shell.session.as_ref().expect("pair 1 is up").close();
+            let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+            let _ = chat.shell.apply(LinkEvent::RunState {
+                generation: 1,
+                run: RunId(5),
+                thread: ThreadId(1),
+                phase: Phase::Thinking,
+                error: None,
+                origin: Some(origin),
+            });
+            let _ = chat.shell.apply(event);
+            let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            let told = chat.box_told();
+            assert_eq!(times_back(&told), usize::from(!stored), "{case}: {told:?}");
+            let says = (spoken && !stored).then_some(Text::HoldLostRestored);
+            assert_eq!(hold_says(&chat), says, "{case}");
+        }
+    }
+}
+
+/// A hold's run that ends behind its pair's close, its words lost with the data pipe, still says it
+/// wasn't sent, since there is nothing to give back. Its words heard after all come home once, and the
+/// peek says that instead. Mutations: drop the notice at any end of the run; keep it once the words are
+/// home.
+#[test]
+fn a_hold_whose_words_never_came_still_says_it_was_not_sent() {
+    let gesture = GestureId(1);
+    for kept in [Some(false), None] {
+        for heard in [false, true] {
+            let case = format!("kept {kept:?}, heard {heard}");
+            let mut chat = chat_open();
+            let _ = chat.mount(1);
+            hold_tests::sent(&mut chat.shell);
+            chat.shell.session.as_ref().expect("pair 1 is up").close();
+            let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+            let state = |phase, origin| LinkEvent::RunState {
+                generation: 1,
+                run: RunId(5),
+                thread: ThreadId(1),
+                phase,
+                error: None,
+                origin,
+            };
+            let named = state(Phase::Thinking, Some(RunOrigin::Hold { gesture }));
+            let _ = chat.shell.apply(named);
+            if kept.is_some() {
+                unkept(&mut chat, ThreadId(1), None);
+            } else {
+                let _ = chat.shell.apply(state(Phase::Interrupted, None));
+            }
+            if heard {
+                held_words(&mut chat, MARK);
+            }
+            let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            let told = chat.box_told();
+            assert_eq!(times_back(&told), usize::from(heard), "{case}: {told:?}");
+            let says = if heard {
+                Text::HoldLostRestored
+            } else {
+                Text::HoldLost
+            };
+            assert_eq!(hold_says(&chat), Some(says), "{case}");
+        }
     }
 }
 
