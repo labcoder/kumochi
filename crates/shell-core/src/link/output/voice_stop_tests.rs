@@ -515,18 +515,25 @@ impl Answer {
         }));
     }
 
-    /// Esc, or a hold over the voice, as both shells carry out what it stops.
-    fn stop(&mut self, hold: bool) {
+    /// Esc, as both shells ask what it stops.
+    fn esc(&mut self) {
+        let (stop, _) = stop_moving(&mut self.runs, &self.pair.presenter, self.pair.now);
+        self.stop(stop);
+    }
+
+    /// A hold over the voice, as `NativeShell` asks what it stops.
+    fn hold(&mut self) {
+        let run = NarratedRun::RUN;
+        let stop = match self.runs.quiet_run(run) {
+            Some(message) => MovingStop::Voice(message),
+            None => MovingStop::Run(self.runs.fence_run(run).expect("the live run")),
+        };
+        self.stop(stop);
+    }
+
+    fn stop(&mut self, stop: MovingStop) {
         let run = NarratedRun::RUN;
         let (now, presenter) = (self.pair.now, &mut self.pair.presenter);
-        let stop = if hold {
-            match self.runs.quiet_run(run) {
-                Some(message) => MovingStop::Voice(message),
-                None => MovingStop::Run(self.runs.fence_run(run).expect("the live run")),
-            }
-        } else {
-            stop_moving(&mut self.runs, presenter, now).0
-        };
         let messages = match stop {
             MovingStop::Voice(message) => vec![message],
             MovingStop::Run(message) => match run_stop(presenter, message, now) {
@@ -569,7 +576,11 @@ fn a_stop_over_a_written_answer_ends_its_voice_and_leaves_its_drawing() {
         if between {
             answer.end_first();
         }
-        answer.stop(hold);
+        if hold {
+            answer.hold();
+        } else {
+            answer.esc();
+        }
         for step in [b, c] {
             answer.pair.advance();
             if written {
@@ -602,8 +613,8 @@ fn a_second_esc_after_the_voice_stopped_ends_the_drawing() {
     let frames = answer.brain.finish_writing();
     answer.read(frames);
     answer.speak_first();
-    answer.stop(false);
-    answer.stop(false);
+    answer.esc();
+    answer.esc();
     answer.pair.advance();
     assert_eq!(
         fixture::activated(&answer.pair.presenter, a.step.scene),

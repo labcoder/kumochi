@@ -127,7 +127,7 @@ impl NarratedRun {
             DrawAction::Complete(validate_draw(&args)),
             &mut effects,
         );
-        assert_eq!(drawn, Dispatch::Committing);
+        assert_eq!(drawn, Dispatch::Committing, "a valid drawing is stored");
         self.settle(effects)
     }
 
@@ -170,12 +170,12 @@ impl NarratedRun {
                     self.end = Some(end);
                     vec![Input::RunStored { run }]
                 }
-                Effect::Speak { run, segment, .. } => [
-                    Synthesized::Audio(vec![0; Self::SAMPLES as usize]),
-                    Synthesized::Done,
-                ]
-                .map(|made| Input::Tts { run, segment, made })
-                .into(),
+                Effect::Speak { run, segment, .. } => {
+                    let samples = usize::try_from(Self::SAMPLES).expect("a short sentence");
+                    [Synthesized::Audio(vec![0; samples]), Synthesized::Done]
+                        .map(|made| Input::Tts { run, segment, made })
+                        .into()
+                }
                 _ => Vec::new(),
             };
             for input in inputs {
