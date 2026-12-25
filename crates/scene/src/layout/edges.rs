@@ -55,6 +55,8 @@ pub(super) fn build<'a>(
         unreachable!("edge builder receives an edge");
     };
     let [a, b] = if let Some(old) = cached {
+        // shortcut: a later step can grow a group's frame past an arrow that meets it; move the
+        // arrow's end once a growing group no longer covers its neighbours.
         old.anchors
     } else {
         let from = super::primitives::reference(state, &edge.from, parent)?;

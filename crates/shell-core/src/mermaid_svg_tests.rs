@@ -155,7 +155,7 @@ fn what_is_no_flowchart_or_draws_nothing_stays_code() {
         "",
         "flowchart LR",
         "sequenceDiagram\nA->>B: hello",
-        "flowchart LR\nA[Start] --> B[Done]\nstyle A fill:red",
+        "flowchart LR\nA[Start] --o B[Done]",
         "flowchart LR\nA[Start",
     ] {
         assert_eq!(

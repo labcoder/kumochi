@@ -262,12 +262,15 @@ pub(super) fn path(index: usize, name: &'static str) -> FieldPath {
     FieldPath::default().field("put").index(index).field(name)
 }
 
+/// Checks one operation against the objects it names. Only an edge `compiled` from Mermaid may
+/// end at a diagram: its reader checked that the group has a frame to meet.
 pub(super) fn validate_op(
     op: &Op,
     index: usize,
     step: &Step,
     objects: &BTreeMap<WireId, Object>,
     removed: &HashSet<&WireId>,
+    compiled: bool,
 ) -> Result<(), StepError> {
     if let Op::Anim(anim) = op {
         return validate_anim(anim, index, step, objects, removed);
@@ -322,7 +325,7 @@ pub(super) fn validate_op(
         let valid = if reference.field == "in" {
             required_parent.map_or_else(|| target.kind.container(), |kind| target.kind == kind)
         } else if v.kind == Kind::Edge {
-            target.kind == Kind::Node
+            target.kind == Kind::Node || (compiled && target.kind == Kind::Diagram)
         } else if reference.field == "attach" {
             target.kind == Kind::Solid && target.parent.as_ref() == v.parent
         } else {

@@ -2,12 +2,13 @@
 //!
 //! A reduced port of Pele's flowchart parser (MIT; the notice is in THIRD-PARTY-NOTICES.md),
 //! over the forms `Reader` scans. It keeps Pele's membership rule, where a node belongs to
-//! the first group that closes naming it, and refuses recognised syntax outside scene v1's subset
-//! as `Unsupported` instead of dropping it. Unknown header words and refused leading bytes are
-//! also `Unsupported`; D1 does not distinguish another diagram kind from a misspelling.
+//! the first group that closes naming it. Styling, links and titles are skipped unread; other
+//! recognised syntax outside scene v1's subset is refused as `Unsupported`. Unknown header words
+//! and refused leading bytes are also `Unsupported`; D1 does not distinguish another diagram kind
+//! from a misspelling.
 //! Malformed or truncated D1 forms return `Malformed`.
 
-use super::read::{Reader, Stroke, is_word, source_id, text};
+use super::read::{Reader, Stroke, chart, is_word, source_id, text};
 use crate::{
     Budget, ErrorCode, Text,
     limits::{MAX_LIVE_OBJECTS, MAX_OBJECT_DEPTH},
@@ -22,12 +23,24 @@ pub(super) struct Flow {
     pub reverse: bool,
 }
 
+/// What a name in the source stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Named {
+    /// A box this chart adds.
+    New,
+    /// A box an earlier step drew.
+    Drawn,
+    /// One of this chart's groups, at the end of an arrow.
+    Group(usize),
+}
+
 pub(super) struct Node<'a> {
     pub id: &'a str,
-    pub existing: bool,
+    pub named: Named,
     pub label: Option<Text>,
     pub shape: NodeShape,
-    /// The first group that closed naming this node; `None` is the flowchart's root.
+    /// The first group that closed naming this node, or a named group's parent; `None` is the
+    /// flowchart's root.
     pub owner: Option<usize>,
     /// Where a shape first explicitly declared the node.
     scope: Option<Scope>,
@@ -62,7 +75,11 @@ pub(super) struct Flowchart<'a> {
 impl Flowchart<'_> {
     /// Objects this chart compiles to, its generated root included.
     pub(super) fn objects(&self) -> usize {
-        1 + self.nodes.iter().filter(|node| !node.existing).count()
+        1 + self
+            .nodes
+            .iter()
+            .filter(|node| node.named == Named::New)
+            .count()
             + self.groups.len()
             + self.edges.len()
     }
@@ -79,7 +96,10 @@ pub(super) fn parse<'a>(
     links: &super::Links<'_>,
 ) -> Result<Flowchart<'a>, ErrorCode> {
     let mut parser = Parser {
-        read: Reader { src, pos: 0 },
+        read: Reader {
+            src: chart(src)?,
+            pos: 0,
+        },
         budget,
         existing,
         links,
@@ -129,7 +149,7 @@ impl<'a> Parser<'a, '_> {
         self.open.last().map(|(group, _)| *group)
     }
 
-    /// Skips blank and comment lines before the header, refusing configuration.
+    /// Skips blank and comment lines before the header.
     fn prelude(&mut self) -> Result<(), ErrorCode> {
         loop {
             self.read.spaces();
@@ -139,10 +159,8 @@ impl<'a> Parser<'a, '_> {
             }
             if rest.starts_with('\n') {
                 self.read.pos += 1;
-            } else if rest.starts_with("%%{") || rest.starts_with("---") {
-                return Err(ErrorCode::Unsupported);
             } else if rest.starts_with("%%") {
-                self.read.skip_line();
+                self.read.skip_comment()?;
             } else {
                 return Ok(());
             }
@@ -204,11 +222,10 @@ impl<'a> Parser<'a, '_> {
                     self.read.pos += 1;
                     line_start = false;
                 }
-                _ if line_start && self.read.rest().starts_with("%%{") => {
-                    return Err(ErrorCode::Unsupported);
-                }
                 // Only whole-line comments, as Mermaid strips them before parsing.
-                _ if line_start && self.read.rest().starts_with("%%") => self.read.skip_line(),
+                _ if line_start && self.read.rest().starts_with("%%") => {
+                    self.read.skip_comment()?;
+                }
                 _ => {
                     line_start = false;
                     self.statement()?;
@@ -241,24 +258,19 @@ impl<'a> Parser<'a, '_> {
             self.chart.groups[group].flow = Some(flow);
             return Ok(());
         }
-        // Styles, classes, interactions and accessibility text are outside D1.
-        if [
-            "style",
-            "classDef",
-            "class",
-            "click",
-            "linkStyle",
-            "accTitle",
-            "accDescr",
-        ]
-        .iter()
-        .any(|word| self.read.keyword(word))
-            || (self.read.rest().starts_with("call")
-                && self
-                    .read
-                    .peek_at(4)
-                    .is_some_and(|b| b.is_ascii_whitespace()))
+        let rest = self.read.rest();
+        let starts = |word: &&str| {
+            rest.strip_prefix(*word)
+                .is_some_and(|after| after.starts_with([' ', '\t']))
+        };
+        if ["style", "classDef", "class", "click", "linkStyle"]
+            .iter()
+            .any(starts)
         {
+            return self.read.skip_styling();
+        }
+        // Accessibility text and a bare callback are outside D1.
+        if self.read.keyword("accTitle") || self.read.keyword("accDescr") || starts(&"call") {
             return Err(ErrorCode::Unsupported);
         }
         self.vertices()
@@ -297,10 +309,8 @@ impl<'a> Parser<'a, '_> {
         }
         self.take(1)?;
         let (id, title) = self.group_header()?;
-        if let Some(id) = id
-            && (self.groups.contains_key(id) || self.nodes.contains_key(id))
-        {
-            // Reopening a group, or sharing an id with a node an edge could join, is outside D1.
+        if id.is_some_and(|id| self.groups.contains_key(id)) {
+            // Reopening a group is outside D1.
             return Err(ErrorCode::Unsupported);
         }
         let index = self.chart.groups.len();
@@ -312,9 +322,38 @@ impl<'a> Parser<'a, '_> {
         });
         if let Some(id) = id {
             self.groups.insert(id, index);
+            if let Some(&node) = self.nodes.get(id) {
+                self.name_group(node, index)?;
+            }
         }
         self.open.push((index, Vec::new()));
         Ok(())
+    }
+
+    /// Turns a name that arrows used before `group` opened into that group. One that was drawn,
+    /// declared as a box or closed inside another group can't also be this group.
+    fn name_group(&mut self, node: usize, group: usize) -> Result<(), ErrorCode> {
+        let owner = self.group_end(group)?;
+        let node = &mut self.chart.nodes[node];
+        if node.named != Named::New || node.scope.is_some() || node.owner.is_some() {
+            return Err(ErrorCode::Unsupported);
+        }
+        node.named = Named::Group(group);
+        node.owner = owner;
+        self.budget += 1;
+        Ok(())
+    }
+
+    /// The parent of a group named here, which an arrow meets at its titled frame. Without a title
+    /// there is no frame, and naming it inside a group that doesn't hold it would move it there.
+    fn group_end(&self, group: usize) -> Result<Option<usize>, ErrorCode> {
+        let Group { title, parent, .. } = &self.chart.groups[group];
+        let mut above = *parent;
+        while above != self.scope() {
+            above = self.chart.groups[above.ok_or(ErrorCode::Unsupported)?].parent;
+        }
+        title.as_ref().ok_or(ErrorCode::Unsupported)?;
+        Ok(*parent)
     }
 
     /// `subgraph`, `subgraph id`, `subgraph id[title]` or a quoted header. As in Pele, an
@@ -348,7 +387,7 @@ impl<'a> Parser<'a, '_> {
         .trim();
         if self.read.peek() == Some(b'[') {
             self.read.pos += 1;
-            let title = self.read.label(b"]")?;
+            let title = self.read.label(&["]"])?;
             return Ok((
                 Some(source_id(header)?),
                 Some(title).filter(|title| !title.as_str().is_empty()),
@@ -391,8 +430,8 @@ impl<'a> Parser<'a, '_> {
                 for &end in &to {
                     let a = &self.chart.nodes[start];
                     let b = &self.chart.nodes[end];
-                    if a.existing
-                        && b.existing
+                    if a.named == Named::Drawn
+                        && b.named == Named::Drawn
                         && self
                             .links
                             .get(&(a.id, b.id))
@@ -437,26 +476,34 @@ impl<'a> Parser<'a, '_> {
 
     fn node(&mut self) -> Result<usize, ErrorCode> {
         let id = self.read.node_id()?;
-        if self.groups.contains_key(id) {
-            return Err(ErrorCode::Unsupported);
-        }
         let shape = self.read.shape()?;
         if self.read.rest().starts_with(":::") {
-            return Err(ErrorCode::Unsupported);
+            self.read.pos += 3;
+            self.read.node_id()?;
         }
+        let group = self.groups.get(id).copied();
+        let owner = match group {
+            Some(_) if shape.is_some() => return Err(ErrorCode::Unsupported),
+            Some(group) => self.group_end(group)?,
+            None => None,
+        };
         let index = if let Some(&index) = self.nodes.get(id) {
             index
         } else {
-            let existing = (self.existing)(id);
-            if !existing {
+            let named = match group {
+                Some(group) => Named::Group(group),
+                None if (self.existing)(id) => Named::Drawn,
+                None => Named::New,
+            };
+            if named == Named::New {
                 self.take(1)?;
             }
             self.chart.nodes.push(Node {
                 id,
-                existing,
+                named,
                 label: None,
                 shape: NodeShape::Box,
-                owner: None,
+                owner,
                 scope: None,
             });
             self.nodes.insert(id, self.chart.nodes.len() - 1);
@@ -465,7 +512,7 @@ impl<'a> Parser<'a, '_> {
         if let Some((_, named)) = self.open.last_mut() {
             named.push(index);
         }
-        if !self.chart.nodes[index].existing
+        if self.chart.nodes[index].named == Named::New
             && let Some((shape, label)) = shape
         {
             self.declare(index)?;
@@ -562,6 +609,9 @@ mod tests {
             Some(ErrorCode::OverBudget(Budget::LiveObjects)),
             "one object over the budget fails"
         );
+        let source = "flowchart LR\nA --> g\nsubgraph g\nB\nend\n";
+        let chart = parse(source, 5).expect("the root, a group, two nodes and an edge");
+        assert_eq!(chart.objects(), 5, "a group named early counts once");
     }
 
     #[test]
@@ -592,18 +642,14 @@ mod tests {
                 ErrorCode::Unsupported,
             ),
             ("flowchart LR\nA ----> B\n", ErrorCode::Unsupported),
-            ("flowchart LR\nA[\"a<br>b\"]\n", ErrorCode::Unsupported),
-            (
-                "flowchart LR\nA --> B[\"test\"]:::hot\n",
-                ErrorCode::Unsupported,
-            ),
+            ("flowchart LR\nA[\"a<hr>b\"]\n", ErrorCode::Unsupported),
             (
                 "flowchart TB\nsubgraph one\nA[One]\nend\nsubgraph two\nA[Two]\nend\n",
                 ErrorCode::Unsupported,
             ),
             ("flowchart LR\nA[a &amp; b]\n", ErrorCode::Unsupported),
             (
-                "flowchart LR\nsubgraph g\nA\nend\nA --> g\n",
+                "flowchart LR\nsubgraph g\nA\nend\ng[Box] --> B\n",
                 ErrorCode::Unsupported,
             ),
             (long_label.as_str(), ErrorCode::TooLong),
