@@ -551,7 +551,7 @@ registers its own components under them in `Host::run`.
 | | `link(events)`, `quit_requests()` | engine |
 | | `release()`, the one quit's last step | blocking pool |
 | `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
-| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_action(offer)` | UI |
+| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_action(offer)`, `place_again()` | UI |
 | | `tooltip(text, natives)` (the root's effect, from its mount), `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
@@ -944,8 +944,15 @@ names (Control + Command on a Mac; see the composer below). It shows the live
 chord, a saved custom one or the default (`Binding::named`), and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model by
-the name Chat's button gives it (`Settings::default_model_name`), each its own reader stop; a long
-model name truncates. Until a catalog lists the model the row leaves it out, since a local model's slug
+the name Chat's button gives it (`Settings::default_model_name`), each its own reader stop; a long model
+name truncates. A hint too wide for the card wraps, as "Hold Control + Command to speak, double tap to
+write" does on a Mac, and the card is taller by the lines it adds, so the glance row under it is whole.
+`ui::card::measured_hint` lays the hint out unseen before the peek opens and tells the UI thread, which
+keeps the extra height (`taller_changed`) and fits the placed dock to it through `Dock::place_again`. No
+display change is told, so a screen capture in flight and the marks on screen stay. The dock keeps the
+height it has while the bar or Kumo is held, a drop waits for its replay, or the open peek is under the
+pointer (`PeekPointer::area`), and takes the newest one as that ends. The card keeps that height while
+other words show, so it doesn't jump from one state to the next. Until a catalog lists the model the row leaves it out, since a local model's slug
 is a tag of ours and not a name. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
@@ -1518,8 +1525,9 @@ nothing.
 The dock keeps its overlay attributes: no frame, never focusable or activated, `AboveDock`
 (topmost), click-through, transparent, without a shadow or a taskbar entry, and neither resizable,
 movable, minimizable nor maximizable. `closable` keeps its default: the quit's close route doesn't
-read it. The settled 64 × 6 pill and 340 × 92 card share one overlay. Both are drawn
-from the same physical `Position::peek_shapes` that classifies input. The dock envelope
+read it. The settled 64 × 6 pill and the 340 × 92 card, taller for a wrapped hint
+(`DockArea::taller`), share one overlay. Both are drawn from the same physical
+`Position::peek_shapes` that classifies input. The dock envelope
 contains the corridor and card, with 32 logical pixels of room, and 78 above the card for Kumo
 and its light, clipped to the work area. Only the window grows for Kumo: the card, the band and
 every hit row stay where they were.
