@@ -93,6 +93,7 @@ pub use timing::{DrawKey, DrawTiming};
 use watch::Watch;
 
 use crate::platform::screen_watch::{Changed, Sources};
+use crate::presence::kumo::Motion;
 use crate::runs::{Registration, RunDisposition};
 
 /// The layout algorithm this shell prepares with; the brain stores it with each scene.
@@ -168,6 +169,7 @@ pub struct Presenter {
     drawing_stage: Option<kumochi_scene::geom::Rect>,
     selected_cards: [Option<SceneId>; MAX_VISIBLE_SCENES],
     theme: Arc<Theme>,
+    motion: Motion,
     generation: Option<u64>,
     phase: Phase,
     assembler: Assembler,
@@ -231,6 +233,7 @@ impl Presenter {
             drawing_stage: None,
             selected_cards: [None; MAX_VISIBLE_SCENES],
             theme,
+            motion: Motion::Full,
             generation: None,
             phase: Phase::Offline,
             assembler: Assembler::default(),
@@ -278,6 +281,28 @@ impl Presenter {
     /// The palette scenes begun or recovered from now on take; a shown scene keeps its own.
     pub fn set_theme(&mut self, theme: Arc<Theme>) {
         self.theme = theme;
+    }
+
+    /// Follows the system's setting, kept across connections. [`Motion::Reduced`] finishes what
+    /// still moves, in place; [`Motion::Full`] changes only the steps that start later. The
+    /// caller draws the change.
+    pub fn set_motion(&mut self, motion: Motion) {
+        self.motion = motion;
+        if motion == Motion::Full {
+            return;
+        }
+        let mut frames = self.frames.borrow_mut();
+        for (id, scene) in &mut self.scenes {
+            if scene.cut == Cut::Open && !scene.skipping {
+                scene.view.settle(scene.sampled_ms.unwrap_or(0));
+                frames.reposition(
+                    *id,
+                    &scene.view,
+                    &scene.theme,
+                    self.watch.dismissed_marks(*id),
+                );
+            }
+        }
     }
 
     /// A new connection preserves clear intent because stored scene ids survive brain restarts.

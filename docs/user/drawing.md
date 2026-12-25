@@ -41,6 +41,12 @@ narration goes to Chat if it isn't queued for speech. On Windows, a step timed t
 aims to appear when its sentence is predicted to start playing. If its sound can't play, it
 appears on the drawing's own timing instead.
 
+In NativeShell, drawings and screen marks follow your system's setting for less motion: **Animation
+effects** turned off on Windows, **Reduce motion** on a Mac. Each step then appears whole, already
+finished, with nothing drawing in, fading, moving or spinning. Steps still come in the same order and
+at the same times, in step with Kumo's voice too. If you change the setting while a drawing is up,
+anything still moving finishes at once and stays put, and only later steps follow the new setting.
+
 On ChatGPT or an Anthropic API key, when an answer only draws and every step draws without an
 error, the steps' narration is its closing words: Kumochi doesn't ask the model for a separate
 recap afterwards. A step counts once Kumochi has prepared it, which isn't always the moment it

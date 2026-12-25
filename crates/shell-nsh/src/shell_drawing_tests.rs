@@ -2582,6 +2582,54 @@ fn chat_opens_on_a_moving_drawings_first_frame_clear_of_it() {
     }
 }
 
+#[test]
+fn turning_reduce_motion_on_draws_the_finished_picture_once_and_rests() {
+    let dock = overlapping_dock();
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, RESTLESS);
+    assert!((0..4).map(|_| refresh(&mut shell, &stage)).sum::<usize>() > 1);
+    shell.native(
+        NativeEvent::Motion(kumochi_shell_core::presence::kumo::Motion::Reduced),
+        Instant::now(),
+    );
+    shell.drawn();
+    let ink = shell
+        .drive(|driver| {
+            let frames = driver.presenter().frames();
+            let frames = frames.borrow();
+            let mut ink = Vec::new();
+            frames.paint_with(|_, frame, _| {
+                ink.extend(frame.items().iter().map(|item| item.opacity));
+                Ok::<_, ()>(kumochi_shell_core::presenter::Drawn::Later)
+            });
+            ink
+        })
+        .expect("the drawing owner");
+    assert_eq!(ink, [1.0]);
+    // At most the frame already out, then the finished one.
+    let frames: usize = (0..6).map(|_| refresh(&mut shell, &stage)).sum();
+    assert!((1..=2).contains(&frames), "{frames} frames");
+}
+
+#[test]
+fn turning_reduce_motion_on_draws_a_drawing_that_waits_without_frames() {
+    const WAITING: &str = r#"{"step":{"id":"s","put":[
+        {"shape":{"id":"now","kind":"rect","box":[0,0,10,10],"enter":"none"}},
+        {"shape":{"id":"later","kind":"rect","box":[20,0,10,10],"enter":"none","delay":30000}}
+    ]}}"#;
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(overlapping_dock(), WAITING);
+    for _ in 0..4 {
+        refresh(&mut shell, &stage);
+    }
+    shell.drawn();
+    assert!(stage.answer(Outcome::Presented, None).is_none(), "it rests");
+    shell.native(
+        NativeEvent::Motion(kumochi_shell_core::presence::kumo::Motion::Reduced),
+        Instant::now(),
+    );
+    shell.drawn();
+    assert!(stage.answer(Outcome::Presented, None).is_some());
+}
+
 /// Whether the last sample's ink lies over `panel`, wherever its card is.
 fn ink_over(shell: &mut Shell, panel: kumochi_scene::geom::Rect) -> bool {
     let frames = shell

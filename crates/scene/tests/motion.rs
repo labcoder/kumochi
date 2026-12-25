@@ -1441,6 +1441,51 @@ fn finished_tracks_frame_the_same_live_and_after_a_cut() {
 }
 
 #[test]
+fn a_settled_view_rests_at_its_end_values_and_only_a_later_step_moves() {
+    let (mut scene, mut budget, mut view) = fresh();
+    activate(
+        &mut scene,
+        &mut budget,
+        &mut view,
+        json!({"id":"moving","put":[
+            {"line":{"id":"line","from":[0,0],"to":[10,0]}},
+            {"shape":{"id":"late","kind":"rect","box":[0,20,10,10],"enter":"pop","delay":500}},
+            rect("tracked"),
+            {"anim":{"target":"tracked","track":"x","delay":200,"keys":[[0,0],[1000,100]]}},
+            {"node":{"id":"a","label":"A"}}, {"node":{"id":"b","label":"B"}},
+            {"edge":{"id":"edge","from":"a","to":"b","flow":700}}
+        ]}),
+        0,
+    );
+    let rest = SceneView::new(view.layout(), view.activated());
+    view.settle(100);
+    // The host's first paint came after the setting changed.
+    view.delay_entrance(300);
+    for now in [100, 350, 2000] {
+        assert_eq!(
+            sample(&view, now).items(),
+            sample(&rest, now).items(),
+            "at {now}"
+        );
+        assert!(view.at_rest(now) && !view.animating(now) && !view.travels(now));
+        assert_eq!(view.next_wake(now), None, "at {now}");
+    }
+    assert_eq!(view.stop(100), rest.stop(100), "Esc keeps all of it");
+    assert_eq!(view.first_appearance(), None, "nothing is left to appear");
+
+    let next = json!({"id":"next","put":[
+        {"shape":{"id":"new","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":400}}]});
+    activate(&mut scene, &mut budget, &mut view, next, 2000);
+    let shown = sample(&view, 2200);
+    let (new, kept): (Vec<_>, Vec<_>) = shown
+        .items()
+        .iter()
+        .partition(|item| item.handle == handle(&view, "new"));
+    assert_eq!(new[0].opacity.to_bits(), 0.5_f32.to_bits());
+    assert_eq!(kept, sample(&rest, 0).items().iter().collect::<Vec<_>>());
+}
+
+#[test]
 fn a_glide_starts_where_the_group_was_and_survives_unrelated_steps() {
     let (mut scene, mut budget, mut view) = fresh();
     activate(
