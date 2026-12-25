@@ -769,10 +769,19 @@ impl Model {
         let covers = self.unanswered();
         let custody = &mut self.compose.boxes.custody;
         let told = custody.heard_under(heard?, reason, covers);
+        self.box_turned(told, reason)
+    }
+
+    /// Passes on the words the brain turned down for `reason`, and says where typed ones came home.
+    fn box_turned(
+        &mut self,
+        told: Vec<custody::Told>,
+        reason: Option<ErrorKey>,
+    ) -> Option<SlotKey> {
         let mut came = None;
         for home in &told {
             if let custody::Told::Home { slot, .. } = home {
-                custody.turned_down(*slot, reason);
+                (self.compose.boxes.custody).turned_down(*slot, reason);
                 came = Some(*slot);
             }
         }
@@ -810,7 +819,8 @@ impl Model {
         }
     }
 
-    /// Once per settle: permits dropped unanswered go back, then only `pair` isn't lost, so what
+    /// Once per settle: permits dropped unanswered go back, and words the brain turned down while a
+    /// refused clear or erase was unanswered come home. Then only `pair` isn't lost, so what
     /// custody holds on any other pair comes home as delivery unknown. A closed pair is lost only
     /// once the link says so: its last frames, a hold's words or receipt among them, can still be
     /// queued ahead of that.
@@ -826,6 +836,22 @@ impl Model {
                 lost,
                 "box permits were dropped unanswered; their slots are freed"
             );
+        }
+        let covers = self.unanswered();
+        while let Some((told, reason)) = self.compose.boxes.custody.decided(&covers) {
+            // A pictured send's check went with it, and its words come back without one.
+            for home in &told {
+                if let custody::Told::Home {
+                    slot,
+                    kind: Kind::Pictured,
+                    ..
+                } = *home
+                    && (self.compose.screen.is_none() || self.compose.screen_at != Some(slot))
+                {
+                    self.compose.screen_gone.push(slot);
+                }
+            }
+            self.box_turned(told, reason);
         }
         let (told, retired) = self.compose.boxes.custody.paired(pair);
         self.retired(retired);
