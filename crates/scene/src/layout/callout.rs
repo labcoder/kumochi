@@ -1,6 +1,8 @@
 use super::{
-    PrepareError,
+    PrepareError, Unplaced, compound, edge_labels,
+    edges::clearance::resting_world,
     primitives::{Build, anchor, layout_error, target},
+    screen::{Leader, first_clear, grow, meets, surrounds},
     state::{LayoutState, Placed},
 };
 use crate::{
@@ -9,7 +11,7 @@ use crate::{
     geom::{Affine, Rect, Vec2},
     record::{Align, Callout, Side},
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[expect(
     clippy::too_many_lines,
@@ -51,21 +53,28 @@ pub(super) fn build(
     } else if let Some(at) = &callout.at {
         anchor(state, at, parent)?.0
     } else {
-        let at_side = |placement| side_center(target_rect, size, placement);
-        match callout.side.unwrap_or_default() {
-            Side::Center => [Side::Right, Side::Top, Side::Left, Side::Bottom]
-                .into_iter()
-                .map(at_side)
-                .find(|center| {
-                    let bounds = Rect::centered(*center, size);
-                    bounds.origin.x >= build.viewport.origin.x
-                        && bounds.origin.y >= build.viewport.origin.y
-                        && bounds.max().x <= build.viewport.max().x
-                        && bounds.max().y <= build.viewport.max().y
-                })
-                .unwrap_or_else(|| at_side(Side::Right)),
-            placement => at_side(placement),
-        }
+        let at_side = |side| Rect::centered(side_center(target_rect, size, side), size);
+        let named = callout.side.filter(|side| *side != Side::Center);
+        let usual = named.unwrap_or(Side::Right);
+        let sides = std::iter::once(usual).chain(SIDES.into_iter().filter(|side| *side != usual));
+        let (taken, strokes) = if state.unplaced == Unplaced::Move {
+            occupied(state, parent, target_rect)?
+        } else {
+            Default::default()
+        };
+        let fits = |rect: &Rect| {
+            surrounds(build.viewport, *rect) && !taken.iter().any(|other| rect.intersects(*other))
+        };
+        let route = |rect: Rect, ()| {
+            let tip = target_rect.edge_toward(rect.center());
+            let from = rect.edge_toward(tip);
+            let clear = !taken.iter().any(|other| meets(from, tip, *other))
+                && !strokes.iter().any(|&(a, b)| meets(a, b, rect));
+            ((), clear)
+        };
+        first_clear(sides.map(|side| (at_side(side), ())), &fits, &route)
+            .map_or_else(|| at_side(usual), |(rect, ())| rect)
+            .center()
     };
     let half = size * 0.5;
     center.x = center
@@ -133,6 +142,60 @@ pub(super) fn build(
     );
     placed.anchors = [tip, center];
     Ok(placed)
+}
+
+const SIDES: [Side; 8] = [
+    Side::Right,
+    Side::Top,
+    Side::Left,
+    Side::Bottom,
+    Side::TopRight,
+    Side::BottomRight,
+    Side::TopLeft,
+    Side::BottomLeft,
+];
+
+/// What is drawn around `target`, in `parent`'s space: the rectangles a callout keeps off, and the
+/// strokes it would rather not hide. A thing `target` lies in, such as a backdrop, is neither.
+fn occupied(
+    state: &LayoutState,
+    parent: Option<Handle>,
+    target: Rect,
+) -> Result<(Vec<Rect>, Vec<Leader>), PrepareError> {
+    let (mut taken, mut strokes) = (Vec::new(), Vec::new());
+    let space = parent.map_or(Ok(Affine::default()), |parent| {
+        state.resting_transform(parent)
+    })?;
+    let Some(inverse) = space.inverse() else {
+        return Ok((taken, strokes));
+    };
+    let inner = grow(target, -0.5);
+    let mut bases = BTreeMap::new();
+    for object in state.objects.values() {
+        let linked = matches!(&*object.source, Op::Callout(_) | Op::Edge(_));
+        if !linked && !compound::solid(object) {
+            continue;
+        }
+        let local = inverse.compose(resting_world(state, object, &mut bases)?);
+        let body = if linked {
+            edge_labels::label_rect(&object.item)
+        } else {
+            Some(object.item.bounds)
+        };
+        taken.extend(
+            body.map(|body| local.bounds(body))
+                .filter(|body| !surrounds(*body, inner))
+                .map(|body| grow(body, edge_labels::CLEARANCE)),
+        );
+        if linked && let Some(Prim::Line { points, .. }) = object.item.primitives.first() {
+            strokes.extend(
+                points
+                    .windows(2)
+                    .map(|pair| (local.point(pair[0]), local.point(pair[1]))),
+            );
+        }
+    }
+    Ok((taken, strokes))
 }
 
 fn side_center(target: Rect, size: Vec2, placement: Side) -> Vec2 {

@@ -55,7 +55,7 @@ pub(super) fn marked(op: &Op) -> Option<Rect> {
     }
 }
 
-fn grow(rect: Rect, by: f32) -> Rect {
+pub(super) fn grow(rect: Rect, by: f32) -> Rect {
     Rect {
         origin: rect.origin - Vec2::new(by, by),
         size: rect.size + Vec2::new(by * 2.0, by * 2.0),
@@ -432,7 +432,7 @@ fn outlined(
 /// What a label keeps out of: its target grown by the leader's reach and any object around it,
 /// every mark or object it may not sit on, and the leaders already drawn.
 type Room = (Rect, Vec<Rect>, Vec<Leader>);
-type Leader = (Vec2, Vec2);
+pub(super) type Leader = (Vec2, Vec2);
 
 fn drawn_leader(object: &Placed) -> Option<Leader> {
     object
@@ -856,7 +856,7 @@ fn covers(segments: &[(Vec2, Vec2)], rect: Rect, unit: f32) -> bool {
 }
 
 /// Whether `outer` holds every point of `inner`.
-fn surrounds(outer: Rect, inner: Rect) -> bool {
+pub(super) fn surrounds(outer: Rect, inner: Rect) -> bool {
     outer.origin.x <= inner.origin.x
         && outer.origin.y <= inner.origin.y
         && outer.max().x >= inner.max().x
@@ -958,10 +958,19 @@ fn label_rect(
 ) -> Option<(Rect, Leader)> {
     let previous = cached.map(|old| (Rect::centered(old.anchors[1], size), Some(old)));
     let sides = order.map(|side| (beside(keep_out, size, side), None));
+    first_clear(previous.into_iter().chain(sides), fits, route)
+}
+
+/// The first candidate that fits with a clear leader, else the first that fits.
+pub(super) fn first_clear<T, L>(
+    candidates: impl Iterator<Item = (Rect, T)>,
+    fits: &impl Fn(&Rect) -> bool,
+    route: &impl Fn(Rect, T) -> (L, bool),
+) -> Option<(Rect, L)> {
     let mut first = None;
-    for (rect, old) in previous.into_iter().chain(sides) {
+    for (rect, hint) in candidates {
         if fits(&rect) {
-            let (line, clear) = route(rect, old);
+            let (line, clear) = route(rect, hint);
             if clear {
                 return Some((rect, line));
             }
@@ -1003,7 +1012,12 @@ fn nearest(a: Rect, b: Rect) -> (Vec2, Vec2) {
 }
 
 /// Whether the segment `from`..`to` passes through `rect`'s interior; touching an edge does not.
-fn meets(from: Vec2, to: Vec2, rect: Rect) -> bool {
+pub(super) fn meets(from: Vec2, to: Vec2, rect: Rect) -> bool {
+    share_inside(from, to, rect) > 0.0
+}
+
+/// How much of the segment `from`..`to` lies in `rect`'s interior, from none to all of it.
+pub(super) fn share_inside(from: Vec2, to: Vec2, rect: Rect) -> f32 {
     let delta = to - from;
     let (mut low, mut high) = (0.0_f32, 1.0_f32);
     for (origin, direction, min, max) in [
@@ -1012,18 +1026,18 @@ fn meets(from: Vec2, to: Vec2, rect: Rect) -> bool {
     ] {
         if direction.abs() < f32::EPSILON {
             if origin <= min || origin >= max {
-                return false;
+                return 0.0;
             }
         } else {
             let (a, b) = ((min - origin) / direction, (max - origin) / direction);
             low = low.max(a.min(b));
             high = high.min(a.max(b));
             if low >= high {
-                return false;
+                return 0.0;
             }
         }
     }
-    low < high
+    high - low
 }
 
 const SIDES: [Side; 8] = [

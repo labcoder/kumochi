@@ -1,7 +1,7 @@
 //! Things the model gave no position are kept off everything else, and nothing drawn moves.
 use kumochi_scene::{
     Admission, GlobalBudget, Preparation, Record, SceneState, StopCut,
-    display::{MeasureError, TextMeasure, TextStyle},
+    display::{Item, MeasureError, Prim, TextMeasure, TextStyle, WideMeasure},
     geom::{Rect, Vec2},
     layout::{
         LayoutState, PrepareError, PrepareInput, SurfaceGeometry, prepare, recover, recover_all,
@@ -15,7 +15,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 #[path = "support/scene.rs"]
 mod scene_support;
-use scene_support::{Measure, id, new_scene, prepared, prepared_on};
+use scene_support::{Measure, id, new_scene, prepared, prepared_on, prepared_with};
 
 const OVERLAY: SurfaceGeometry = SurfaceGeometry::Overlay {
     default_canvas: [960.0, 600.0],
@@ -548,5 +548,144 @@ fn a_moved_diagram_grows_where_it_is_after_a_stop_and_when_reopened() {
         )
         .expect("reopened");
         assert_eq!(reopened.items(), grown.items(), "stop {stop}");
+    }
+}
+
+const LONG: &str = "after the invoice is paid";
+
+fn arrow(from: &str, to: &str, label: &str) -> Value {
+    json!({"edge":{"id":format!("{from}{to}"),"from":from,"to":to,"label":label}})
+}
+
+fn callout(name: &str, target: &str, side: Option<&str>) -> Value {
+    json!({"callout":{"id":name,"target":{"ref":target},"text":"Look here","side":side}})
+}
+
+fn item(layout: &LayoutState, name: &str) -> Item {
+    let handle = layout.handle(&id(name)).expect("drawn");
+    let mut items = layout.items().into_iter();
+    items.find(|item| item.handle == handle).expect("item")
+}
+
+/// The rectangle behind an arrow's label or a callout's words, in a diagram at rest.
+fn words(layout: &LayoutState, name: &str) -> Rect {
+    let item = item(layout, name);
+    let mut rects = item.primitives.iter().rev().filter_map(|prim| match prim {
+        Prim::Rect { rect, .. } => Some(*rect),
+        _ => None,
+    });
+    rects.next().expect("words")
+}
+
+/// Fails if any of `labels` lies on one of `boxes` or on another label.
+fn assert_apart(layout: &LayoutState, labels: &[&str], boxes: &[&str], case: &str) {
+    for (index, label) in labels.iter().enumerate() {
+        let rect = words(layout, label);
+        for name in boxes {
+            assert!(
+                !rect.intersects(bounds(layout, name)),
+                "{case}: {label} on {name}"
+            );
+        }
+        for other in &labels[..index] {
+            assert!(
+                !rect.intersects(words(layout, other)),
+                "{case}: {label} on {other}"
+            );
+        }
+    }
+}
+
+#[test]
+fn long_labels_on_arrows_from_one_box_keep_apart() {
+    for surface in [OVERLAY, INLINE] {
+        for title in [None, Some("Billing")] {
+            let put = json!([
+                {"diagram":{"id":"d","box":[0,0,900,500],"title":title}},
+                node("a", Some("d")),
+                node("b", Some("d")),
+                node("c", Some("d")),
+                arrow("a", "b", LONG),
+                arrow("a", "c", LONG),
+            ]);
+            let mut scene = scene(surface);
+            let before = LayoutState::new(&scene);
+            let after = prepared_with(
+                &mut scene,
+                &mut GlobalBudget::default(),
+                &before,
+                json!({"id":"fan","put":put}),
+                surface,
+                &mut WideMeasure,
+            )
+            .after;
+            let case = format!("{surface:?} {title:?}");
+            assert_apart(&after, &["ab", "ac"], &["a", "b", "c"], &case);
+        }
+    }
+}
+
+#[test]
+fn a_label_that_would_hide_its_short_arrow_goes_beside_it() {
+    let put = vec![
+        node("a", None),
+        node("b", None),
+        arrow("a", "b", "precipitation"),
+    ];
+    let after = &draw(OVERLAY, &[put])[0];
+    let label = words(after, "ab");
+    let Prim::Line { points, .. } = &item(after, "ab").primitives[0] else {
+        panic!("line");
+    };
+    let middle = points[8];
+    assert!(!label.intersects(Rect::centered(middle, Vec2::new(2.0, 2.0))));
+    assert!(
+        (label.center() - middle).y.abs() < 24.0,
+        "{label:?} is far from {middle:?}"
+    );
+}
+
+#[test]
+fn a_label_added_later_finds_a_free_place_and_moves_nothing_drawn() {
+    for surface in [OVERLAY, INLINE] {
+        let boxes = ["a", "b", "c"];
+        let mut first: Vec<_> = boxes.iter().map(|name| node(name, None)).collect();
+        first.push(arrow("a", "b", "when paid"));
+        let steps = [
+            first,
+            vec![arrow("a", "c", LONG)],
+            vec![arrow("c", "b", LONG)],
+        ];
+        let drawn = draw(surface, &steps);
+        let case = format!("{surface:?}");
+        assert_apart(&drawn[2], &["ab", "ac", "cb"], &boxes, &case);
+        for pair in drawn.windows(2) {
+            assert_eq!(words(&pair[0], "ab"), words(&pair[1], "ab"), "{case}");
+            for name in boxes {
+                assert_eq!(
+                    bounds(&pair[0], name),
+                    bounds(&pair[1], name),
+                    "{case}: {name}"
+                );
+            }
+        }
+        assert_eq!(words(&drawn[1], "ac"), words(&drawn[2], "ac"), "{case}");
+    }
+}
+
+#[test]
+fn callouts_take_a_free_side_and_stay_when_another_comes() {
+    for side in [None, Some("right"), Some("bottom")] {
+        let boxes = ["a", "b"];
+        let mut first: Vec<_> = boxes.iter().map(|name| node(name, None)).collect();
+        first.extend([callout("one", "a", side), arrow("a", "b", "when paid")]);
+        let steps = [
+            first,
+            vec![callout("two", "a", side), callout("three", "b", side)],
+        ];
+        let drawn = draw(OVERLAY, &steps);
+        let case = format!("{side:?}");
+        assert_apart(&drawn[1], &["ab", "one", "two", "three"], &boxes, &case);
+        assert_eq!(words(&drawn[0], "one"), words(&drawn[1], "one"), "{case}");
     }
 }

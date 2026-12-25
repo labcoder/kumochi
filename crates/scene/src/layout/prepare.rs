@@ -95,6 +95,8 @@ fn prepare_once(
     build.check_cancel()?;
     let mut after = before.clone();
     after.canvas = viewport;
+    // Labels and callouts read this too; the next step starts from what the drawing had.
+    after.unplaced = unplaced;
     after.halo = Some(theme.ink_halo());
     after.builtin_overlay = after.surface == crate::record::Surface::Overlay
         && matches!(surface, SurfaceGeometry::Overlay { .. })
@@ -384,10 +386,8 @@ fn prepare_once(
         update_group_bounds(&mut after);
     }
     let mut pending = pending(&prebuilt);
-    // On the screen, labels go last, so each one sees every mark of its step.
-    if build.screen.is_some() {
-        pending.sort_by_key(|id| matches!(&*sources[id].1, Op::Callout(_)));
-    }
+    // Callouts go last, so each one sees everything else in its step.
+    pending.sort_by_key(|id| matches!(&*sources[id].1, Op::Callout(_)));
     build_pending(pending, &sources, &rests, &mut after, &mut build, surface)?;
     for change in ticket.run.set.iter() {
         if let Some(anchor) = &change.behind {
@@ -625,6 +625,7 @@ fn prepare_once(
         return Err(PrepareError::OverResidency);
     }
     after.revision = ticket.revision;
+    after.unplaced = before.unplaced;
     after.version = Arc::new(());
     build.check_cancel()?;
     Ok(PreparedStep {

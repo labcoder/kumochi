@@ -1874,6 +1874,13 @@ each new thing without a position off everything else at rest:
   the way if the overlay canvas has room, or below. New boxes of an earlier diagram try left, right
   and below.
 
+A callout without an `at` tries its named side first, or the right, then the other sides and
+corners. It takes the first inside the canvas and off everything above, arrow labels and other
+callouts whose leader crosses nothing and whose box hides no line; failing that, the first that
+is only free. A thing its target lies in, such as a backdrop or a titled group, is not in the way.
+With no free side it takes the usual one, pushed inside the canvas. `screen::first_clear` is the
+rule it shares with screen labels. A placed callout stays, so a box added later can still cover it.
+
 Nothing drawn earlier moves, and nothing the model placed. The move is part of the object's own
 transform, so later steps keep it. `Fit::shift` holds it for a diagram too, which then grows as if it
 had not moved. A glide that brings a new box into view is left out when the diagram would slide over
@@ -1886,7 +1893,8 @@ widens a titled group. A place is free only within
 10,000 units of the origin, counting the thing's own animations. That is half the coordinate limit,
 which leaves the step's arrows, marks and entrances the rest.
 
-A step that fails with its things moved is prepared again with them unmoved. Replay and a reopened
+A step that fails with its things moved is prepared again with them unmoved, and with labels on
+their lines and callouts on their usual side. Replay and a reopened
 drawing follow the same rules, even if a later removal hides the original overlap. When a saved
 drawing doesn't replay, all of it is replayed unmoved, so one saved before this rule still opens.
 `LayoutState::unplaced` remembers that, so the drawing's later steps leave their new things too.
@@ -1952,6 +1960,9 @@ Recovery lays out saved nodes with the current sizing rule; it does not store
 their old measured dimensions. The minimum 72-pixel rank
 gap widens once per group for its longest along-flow edge label plus 24 pixels. This
 can spread unrelated rank pairs; per-pair gaps wait for a render showing the need.
+Across the flow, when several labelled arrows leave or reach one box, a first batch spaces the
+boxes at their other ends as if each were as wide (or, flowing right, as tall) as its label. Boxes
+already placed never move for a label.
 Quadratic routes follow the inherited flow axis. A narrow visible-link pass offsets
 the control point perpendicular to that axis. An unlabelled, aligned skipped-rank
 link tries the nearest lane that clears its sibling nodes on either side. If neither
@@ -2012,10 +2023,11 @@ item bounds continue to describe aligned ink.
 Edge labels use rounded theme-background chips with 4-pixel horizontal and 2-pixel
 vertical padding. After all edges are prepared and bowed, group frames and title
 origins settle using canonical midpoint-chip bounds, not the previous pass's nudges.
-Then a pass places labelled edges largest chip first, in wire-id
+Then a pass places labelled edges, earlier steps first, so a later label never takes an earlier
+one's place. Within a step the largest chip goes first, in wire-id
 order among equal sizes, since a larger chip has fewer legal samples. Each chip starts at
 the curve midpoint, then tries alternating earlier/later quarter-segment samples
-of its own curve until its world-space bounds avoid node bounds, group-title ink,
+of its own curve until its world-space bounds avoid node bounds, group-title ink, callouts,
 the four border strips of titled frames and the chips already placed. Occupied
 rectangles grow by 4 world pixels, so adjacent chips have a visible gap. The frame
 interior is not an obstacle. A split edge's chip prefers a free sample that misses
@@ -2043,7 +2055,20 @@ piece count must be positive and even. When no sample clears everything, the chi
 takes the sample with the least real overlap, then the most spacing, among those clear
 of nodes, group titles and frame borders, so it may crowd another chip but not cover a
 node or its text; the midpoint remains only when the whole curve runs through nodes or
-text. Continuous
+text.
+
+A chip placed that way stays if it covers no box or label and leaves at least half of its own
+line in view. Otherwise `Space::beside` looks for the nearest free place above, right of, below or
+left of the line: off boxes, titles, frames, callouts, other chips and hand-placed things, and off
+its own line. A place counts as farther when another line, a box or a frame border comes between
+the chip and its line, or when the chip would hide another line; a chip that only hides its own
+line never takes one behind or over another line. A place is at most 120 pixels from the middle of
+the line, or 60 for a chip that only hides its own. With no such place the chip stays where it was.
+Lines from later steps don't count, so an arrow added later never moves an earlier label.
+
+**Known limit:** the middle one of three or more long labels in a rightward fan still hides most of
+its arrow, since nothing beside it is free. Labels on arrows that cross between two groups can
+still cover each other. Continuous
 placement and making extra routing room are deferred until after D1. Collision
 avoidance is for resting geometry, not crossings introduced by later animation.
 The pass revisits every label, so its cost grows quadratically with label count; add a spatial index when any legal scene's measured preparation exceeds 50 ms or preparation appears on the critical path in the M2 or B9 gates.

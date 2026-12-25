@@ -248,7 +248,8 @@ fn node_obstacles(
         .collect()
 }
 
-fn resting_world(
+/// `object`'s transform at rest in the scene, with its ancestors' kept in `bases`.
+pub(in crate::layout) fn resting_world(
     state: &LayoutState,
     object: &Placed,
     bases: &mut BTreeMap<Handle, Affine>,
