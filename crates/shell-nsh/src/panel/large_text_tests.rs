@@ -2169,13 +2169,9 @@ fn ctrl_tab_changes_nothing_behind_a_question() {
     assert!(chord(&mut page.page, "ctrl+tab", false), "answered");
 }
 
-/// General's name box for the person, or else its instructions box.
-fn draft_box(page: &Saving, instructions: bool) -> NodeId {
-    let label = if instructions {
-        catalog().with_names(Text::SettingsHelpInstructions, "Kumo")
-    } else {
-        catalog().get(Text::UserName)
-    };
+/// General's text box named `label`.
+fn draft_box(page: &Saving, label: Text) -> NodeId {
+    let label = catalog().with_names(label, "Kumo");
     let items = &page.page.items;
     let named = |of: NodeId| {
         items.iter().any(|item| {
@@ -2233,16 +2229,20 @@ fn saves(asked: impl Iterator<Item = NativeEvent>) -> Vec<GeneralPress> {
 /// Ctrl+Tab from a text field leaves General and saves that field's draft, as a click away does.
 #[test]
 fn ctrl_tab_leaves_a_text_field_and_saves_its_draft() {
-    for (keys, instructions, save) in [
+    for (keys, label, save) in [
         (
             "ctrl+tab",
-            false,
+            Text::UserName,
             GeneralPress::Name(Field::User, NameInput::Save),
         ),
-        ("ctrl+shift+tab", true, GeneralPress::Help(HelpInput::Save)),
+        (
+            "ctrl+shift+tab",
+            Text::SettingsHelpInstructions,
+            GeneralPress::Help(HelpInput::Save),
+        ),
     ] {
         let mut page = Saving::open(Section::General, 920.0, 1.0);
-        let field = draft_box(&page, instructions);
+        let field = draft_box(&page, label);
         type_in(&mut page.page, field, "Sam");
         let sent = SENT.take().expect("a mounted panel");
         while sent.try_recv().is_ok() {}
@@ -2256,7 +2256,7 @@ fn ctrl_tab_leaves_a_text_field_and_saves_its_draft() {
 #[test]
 fn ctrl_tab_from_another_control_saves_no_draft() {
     let mut page = Saving::open(Section::General, 920.0, 1.0);
-    let field = draft_box(&page, true);
+    let field = draft_box(&page, Text::SettingsHelpInstructions);
     type_in(&mut page.page, field, "Be brief.");
     let none = EventPayload::None;
     page.page.core.set_states(field, 0);

@@ -6,7 +6,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::runs::Models;
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, Field, LocalPress};
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, LocalPress};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::{radio_group, tabs};
