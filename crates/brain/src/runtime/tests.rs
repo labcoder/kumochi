@@ -1593,6 +1593,7 @@ async fn a_dormant_typed_screen_turn_is_answered_at_once() {
                 t_qpc: 5,
                 excluded_qpc: 6,
                 pointer: ReleasePointer(PhysicalPoint([7, 8])),
+                display: None,
                 notice: NoticeRevision::FIRST,
             })),
             thread: None,

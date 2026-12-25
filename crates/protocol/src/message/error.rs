@@ -122,7 +122,8 @@ pub enum ErrorKey {
     UnsupportedPlatform,
     /// A debug build's live-check request budget is spent, so nothing was sent.
     LiveBudgetSpent,
-    /// Models on this computer can't answer in this build; nothing was kept or sent.
+    /// No server for models on this computer is saved, or this build has them switched off; nothing
+    /// was kept or sent.
     LocalOff,
     /// The request to the model on this computer didn't finish.
     LocalUnfinished,

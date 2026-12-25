@@ -16,6 +16,9 @@ use crate::link::{
 };
 use crate::speaker::conductor::Assignment;
 
+#[path = "voice_stop_tests.rs"]
+mod voice_stop;
+
 /// A registered, acknowledged Plain pair with Talk-back on and Show Screen off.
 fn speaking(deadline: Instant) -> Queued {
     let (ack, _) = mpsc::sync_channel(1);

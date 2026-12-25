@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::screen::actor::{Key, Owner, OwnerInput};
 use crate::screen::wire::{CaptureId, Refusal};
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -25,6 +25,7 @@ impl Capturer for Local {
     fn capture_display(
         &mut self,
         _: PhysicalPoint,
+        _: Option<DisplayId>,
         _: u32,
         _: u64,
         deadline: Deadline,
@@ -70,6 +71,7 @@ fn job() -> Job {
         },
         frame: RawFrame::default(),
         point: PhysicalPoint([1, 1]),
+        display: None,
         shell: 0,
         excluded: 1,
         deadline: Deadline::new(Instant::now() + PATIENCE, 1, |_| Some(PATIENCE)),

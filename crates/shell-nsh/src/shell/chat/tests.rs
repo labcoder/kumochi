@@ -21,6 +21,28 @@ impl Chat {
     }
 }
 
+/// Carry on and Repeat send the button's own words, so the draft still there keeps the line that its
+/// screen came off. Mutation: drop the line with any send from its conversation.
+#[test]
+fn a_canned_send_leaves_the_drafts_dropped_screen_line() {
+    use kumochi_shell_core::custody::{Pressed, Reader, SlotKey};
+    use kumochi_shell_core::presence::typing::Admission;
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let mut m = shell.chat.0.borrow_mut();
+    m.compose.screen_gone = vec![SlotKey::Kumo];
+    let to = Reader::Unknown { local: false };
+    let facts = m.runs.facts(Admission::Proceed, &[], to);
+    let pressed = (m.compose.boxes.custody).press_canned(SlotKey::Kumo, &facts);
+    let Pressed::Send(permit) = pressed else {
+        panic!("nothing keeps it: {pressed:?}");
+    };
+    let _ = m.sent(permit, 1, "Carry on.".into());
+    assert_eq!(m.compose.screen_gone, [SlotKey::Kumo]);
+}
+
 #[test]
 fn maintenance_as_the_first_control_report_repays_early_data_once() {
     let mut shell = Shell::new(LinkHandle::detached());

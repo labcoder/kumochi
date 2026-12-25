@@ -8,7 +8,7 @@ use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, ReleasePointer};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_protocol::message::{
     CaptureFailure, ChoiceRead, ChoiceRev, ConnectionKind, ControlToBrain, ControlToShell,
     DataToBrain, DataToShell, DockPosition, Effort, GestureId, HoldStatus, Incarnation,
@@ -49,6 +49,8 @@ const PRIMARY_BOUNDS: PhysicalRect = PhysicalRect {
     origin: [0, 0],
     size: [2560, 1440],
 };
+/// The display the pointer was read on.
+const NAMED: Option<DisplayId> = DisplayId::new(5);
 /// The input counter before the cover's first answer.
 const BASE: i64 = 1_000;
 /// The slots this shell has windows in.
@@ -423,6 +425,7 @@ fn unread_with(
     let (painter, stage) = fixture::painter();
     let mut drawings = Drawings::new(staged(), painter, spawn, system_dark);
     drawings.cursor = Box::new(|| None);
+    drawings.pointed = || None;
     drawings.display_at = |_| None;
     drawings.primary = || Some((PRIMARY_BOUNDS, 1.0));
     shell.scenes = Scenes::Drawn(Box::new(drawings));
@@ -567,6 +570,7 @@ fn end(at: PhysicalPoint, released_at: Instant) -> HoldKey {
         released_at,
         qpc: 3,
         pointer: Some(ReleasePointer(at)),
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     }
@@ -1272,6 +1276,7 @@ fn a_fenced_end_while_starting_stops_the_watch_and_sends_nothing() {
         released_at: now,
         qpc: 4,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: false,
     };
@@ -2251,6 +2256,7 @@ fn a_release_the_keys_read_discontinuous_sends_no_screen() {
         released_at: now,
         qpc: 3,
         pointer: Some(ReleasePointer(ACROSS)),
+        display: None,
         held: TalkHeld::default(),
         continuous: false,
     };
@@ -2815,6 +2821,62 @@ fn a_stable_secondary_display_releases_without_the_primary_trail() {
     }
 }
 
+/// The release names the display its keys saw the pointer on, whether it goes at once or waits
+/// for its frozen line. Mutations: drop the display as the release waits; name none.
+#[test]
+fn a_hold_s_release_names_the_display_its_keys_saw_the_pointer_on() {
+    for pending in [false, true] {
+        let now = Instant::now();
+        let down = now.checked_sub(Duration::from_millis(1250)).unwrap();
+        let (mut shell, stage, heard) = screen_ready(down);
+        let (join, _) = screen_hold(&mut shell, &stage, down);
+        if pending {
+            let Scenes::Drawn(drawings) = &mut shell.scenes else {
+                unreachable!("the shell draws");
+            };
+            drawings.cursor = Box::new(move || Some((ACROSS, down)));
+            shell.stage(stage.tick_at(down, Some(Duration::from_millis(8))));
+            shell.drawn();
+        }
+        told(&heard);
+        shell.link.microphone_gate().release(G1);
+        let mut up = end(ACROSS, now);
+        if let HoldKey::End { display, .. } = &mut up {
+            *display = NAMED;
+        }
+        key(&mut shell, up, now);
+        assert_eq!(shell.picture_due().is_some(), pending);
+        if pending {
+            shell.stage_at(stage.hold_answer(1251, None).expect("moving frame"), now);
+            shell.drawn();
+            let frozen = stage.hold_answer(1250, Some(now)).expect("frozen frame");
+            shell.stage_at(frozen, now + Duration::from_nanos(1));
+        }
+        let excludes = snapshots(&mut shell, now);
+        land(&mut shell, excludes, now);
+        let exclude = drawing_exclude(&stage);
+        drawing_excluded(&mut shell, &stage, exclude, now);
+        let lease = start(&mut shell).expect("the watch starts");
+        receipt(&mut shell, join, now);
+        watch_started(&mut shell, lease, now);
+        let sent = told(&heard);
+        let [
+            ControlToBrain::ScreenReleaseVisible {
+                pointer, display, ..
+            },
+            ControlToBrain::KeyUp { .. },
+        ] = &sent[..]
+        else {
+            panic!("one screen release, then one key-up: {sent:?}");
+        };
+        assert_eq!(
+            (*pointer, *display),
+            (ReleasePointer(ACROSS), NAMED),
+            "pending: {pending}"
+        );
+    }
+}
+
 #[test]
 fn a_refused_primary_stroke_cannot_release_on_a_stable_secondary_display() {
     for (key_first, cut) in [(false, false), (true, false), (false, true)] {
@@ -3351,6 +3413,7 @@ fn typed_ready(now: Instant) -> Typed {
         unreachable!("the shell draws");
     };
     drawings.cursor = Box::new(move || Some((ACROSS, now)));
+    drawings.pointed = || Some((ReleasePointer(ACROSS), NAMED));
     drawings.open();
     let asked: Vec<_> = (stage.controls().into_iter())
         .filter(|asked| !matches!(asked, Asked::Tick))
@@ -3557,6 +3620,7 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
         t_qpc: u64::try_from(BASE).expect("positive"),
         excluded_qpc: 1_004,
         pointer: ReleasePointer(ACROSS),
+        display: NAMED,
         notice,
     };
     assert_eq!(
@@ -4404,6 +4468,67 @@ fn a_dropped_check_says_why_until_the_next_send() {
     }
 }
 
+/// A press that sends nothing leaves the line with its draft: one too long to go, and one that asks
+/// about a working task and is declined. The replacement that then goes takes it. Mutations: drop
+/// the line as the press is read; keep it once the replacement went.
+#[test]
+fn a_dropped_checks_line_outlasts_a_press_that_sends_nothing() {
+    use chat::boxed::BoxInput;
+    use chat::compose::Input;
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    typed.tick(now);
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    assert!(typed.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+    let gone = Some(Text::TypedScreenRemoved);
+    assert_eq!(typed.screen(now).expect("a button").gone, gone);
+    let sent = |typed: &Typed| -> Vec<DataToBrain> {
+        (std::iter::from_fn(|| typed.sent.try_recv().ok()))
+            .filter(|frame| !matches!(frame, DataToBrain::PageRequest { .. }))
+            .collect()
+    };
+    drop(sent(&typed));
+
+    let long = "x".repeat(kumochi_protocol::frame::Pipe::Data.max_payload());
+    typed.press(&long, now);
+    assert_eq!(typed.screen(now).expect("a button").gone, gone, "too long");
+
+    typed.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(8),
+        phase: Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    typed.press(WORDS, now);
+    assert!(typed.shell.asking(), "task 8 works, so the box asks");
+    let source = typed.at.expect("pressed");
+    let offer = typed.shell.asking_offer_for_tests();
+    typed.ask(Input::Box(BoxInput::NotNow { source, offer }), now);
+    assert!(!typed.shell.asking());
+    assert_eq!(typed.screen(now).expect("a button").gone, gone, "declined");
+    assert_eq!(sent(&typed), [], "neither press sent anything");
+
+    typed.press(WORDS, now);
+    let source = typed.at.expect("pressed");
+    let offer = typed.shell.asking_offer_for_tests();
+    let words = WORDS.into();
+    let confirm = BoxInput::Confirm {
+        source,
+        words,
+        offer,
+    };
+    typed.ask(Input::Box(confirm), now);
+    assert_eq!(typed.screen(now).expect("a button").gone, None, "sent");
+    let sent = sent(&typed);
+    assert!(
+        matches!(&sent[..], [DataToBrain::ReplaceTask { text, .. }] if text.as_str() == WORDS),
+        "{sent:?}"
+    );
+}
+
 /// A check dropped while no box shows, as in Settings, still says so once the person is back.
 /// Mutation: forget the line while nothing shows.
 #[test]
@@ -4554,6 +4679,152 @@ fn a_ticked_box_press_over_speech_keeps_its_check_while_it_drains() {
     assert!(typed.checked(), "the check waits with the press");
     assert!(!typed.shell.covering(), "nothing is covered");
     assert_eq!(typed.turns(), []);
+}
+
+/// What happens to the pointer and the displays around a pictured press that waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Meanwhile {
+    /// The pointer moves to another display.
+    Moved,
+    /// The press couldn't read the pointer, and the send could.
+    ReadLate,
+    /// The displays change, and the new ones are told before the send goes on.
+    Rearranged,
+    /// The displays change, and the pump hasn't heard of the new ones.
+    Unplugged,
+}
+
+/// A pictured press that waits, for speech to end or for its pair's registration, is still for
+/// the display it was pressed on, stamped as it goes on. One whose press couldn't read the
+/// pointer, or whose displays changed since, is refused and keeps its words. Mutations: read the
+/// pointer as the send goes on, for either wait; keep the press's stamp; ignore the display marker.
+#[test]
+fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
+    use Meanwhile::{Moved, ReadLate, Rearranged, Unplugged};
+    use chat::boxed::{BoxInput, BoxTold};
+
+    for (speech, meanwhile) in [true, false]
+        .into_iter()
+        .flat_map(|speech| [Moved, ReadLate, Rearranged, Unplugged].map(|then| (speech, then)))
+    {
+        let state = format!("speech {speech}, {meanwhile:?}");
+        COUNTER.set(BASE);
+        let now = Instant::now();
+        let mut typed = typed_ready(now);
+        let displays = Changed::default();
+        typed
+            .shell
+            .native(NativeEvent::Display(displays.clone()), now);
+        typed.shell.exclusion_turn(now);
+        let _ = typed.field(now);
+        typed.tick(now);
+        let registering = |shell: &Shell, pair| {
+            (shell.link.output()).speech_for_tests(|speech| speech.registering = pair);
+        };
+        if speech {
+            speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
+        } else {
+            registering(&typed.shell, Some(1));
+        }
+        if meanwhile == ReadLate {
+            pointed_by(&mut typed.shell, || None);
+        }
+        typed.press(WORDS, now);
+        assert!(typed.told_box(now).is_empty(), "{state}: the press waits");
+        COUNTER.set(BASE + 500);
+        if meanwhile == Moved || meanwhile == ReadLate {
+            pointed_by(&mut typed.shell, || {
+                Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6)))
+            });
+        } else {
+            displays.set();
+        }
+        if meanwhile == Rearranged {
+            let next = NativeEvent::Display(Changed::default());
+            typed.shell.native(next, now);
+        }
+        let later = now + RECHECK;
+        if speech {
+            speech_keeps_out(&typed.shell, TurnBlock::Open, now);
+            assert!(typed.shell.native(NativeEvent::Tick, later).is_none());
+        } else {
+            registering(&typed.shell, None);
+            let _ = typed.shell.apply(LinkEvent::TextReady { generation: 1 });
+            let mut told = typed.told_box(now);
+            let (Some(chat::compose::Told::Box(BoxTold::Resume(ticket))), []) =
+                (told.pop(), &told[..])
+            else {
+                panic!("{state}: the pressing box resumes");
+            };
+            let resume = BoxInput::Resume {
+                source: typed.at.expect("the press's source"),
+                ticket,
+                words: WORDS.into(),
+            };
+            typed.ask(chat::compose::Input::Box(resume), later);
+        }
+        if meanwhile != Moved {
+            assert!(!typed.shell.covering(), "{state}: nothing is covered");
+            let told = typed.told_box(later);
+            assert!(
+                refused_with(&told, Text::TypedScreenFailed),
+                "{state}: {told:?}"
+            );
+            assert_eq!(typed.turns(), [], "{state}");
+            continue;
+        }
+        let lease = typed.covered(later);
+        watch_started(&mut typed.shell, lease, later);
+        let turns = typed.turns();
+        let [
+            DataToBrain::TextSubmit {
+                screen: ScreenChoice::Screen(release),
+                ..
+            },
+        ] = &turns[..]
+        else {
+            panic!("{state}: one pictured turn: {turns:?}");
+        };
+        assert_eq!(
+            (release.pointer, release.display, release.t_qpc),
+            (ReleasePointer(ACROSS), NAMED, 1_500),
+            "{state}"
+        );
+    }
+}
+
+/// A pictured press that doesn't wait is stamped before its pointer is read, however long that
+/// takes, so the brain still refuses a late one. Mutation: stamp it after the pointer.
+#[test]
+fn a_pictured_press_is_stamped_before_its_pointer_is_read() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    pointed_by(&mut typed.shell, || {
+        COUNTER.set(COUNTER.get() + 1_000);
+        Some((ReleasePointer(ACROSS), NAMED))
+    });
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    let turns = typed.turns();
+    let [
+        DataToBrain::TextSubmit {
+            screen: ScreenChoice::Screen(release),
+            ..
+        },
+    ] = &turns[..]
+    else {
+        panic!("one pictured turn: {turns:?}");
+    };
+    assert_eq!(release.t_qpc, u64::try_from(BASE).expect("positive"));
+}
+
+/// The shell reads its pointer as `read` from now on.
+fn pointed_by(shell: &mut Shell, read: fn() -> Option<(ReleasePointer, Option<DisplayId>)>) {
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.pointed = read;
 }
 
 /// Words too long for a pictured frame are refused before anything is covered. Mutation: read
@@ -4993,7 +5264,7 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
 /// and at the limit it cuts and waits. Mutation: check the plain frame.
 #[test]
 fn a_ticked_press_over_speech_reads_the_pictured_limit_before_it_cuts() {
-    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 132;
+    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 143;
     for (len, cuts) in [(limit + 1, false), (limit, true)] {
         let now = Instant::now();
         let (mut typed, source) = ticked_box(now);

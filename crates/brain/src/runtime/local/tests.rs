@@ -327,12 +327,20 @@ fn with_saved(scratch: &Scratch, endpoint: LoopbackEndpoint) -> Brain {
     test_support::brain(scratch, "")
 }
 
+/// Makes `brain` stand as it would have started in a build whose switch is off.
+fn switch_off(brain: &mut Brain) {
+    brain.local.cancel_check();
+    brain.local.endpoint = LoopbackEndpoint::switched_off;
+    brain.check_saved_server(None).expect("told");
+}
+
 /// While the switch is off, a brain that starts with a saved server never contacts it.
 #[tokio::test]
 async fn a_saved_server_is_never_contacted_while_switched_off() {
     let scratch = Scratch::new("local-saved-off");
     let (listener, endpoint) = bound().await;
-    let brain = with_saved(&scratch, endpoint);
+    let mut brain = with_saved(&scratch, endpoint);
+    switch_off(&mut brain);
     assert_eq!(
         now(&brain),
         Availability::Unavailable(ErrorKey::LocalOff.into())
@@ -352,8 +360,6 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     let (listener, endpoint) = bound().await;
     serve_list(listener, LLAMA_VISION, 1);
     let mut brain = with_saved(&scratch, endpoint);
-    brain.local.endpoint = LoopbackEndpoint::switched_on;
-    brain.check_saved_server(None).expect("checking");
     let slug = named(endpoint, &id("local-model")).slug;
     let offer = |brain: &Brain| {
         super::super::screen_gate::picture_gate(
@@ -391,8 +397,6 @@ async fn a_listed_size_arrives_with_readiness_and_follows_each_check() {
     let (listener, endpoint) = bound().await;
     serve_list(listener, LLAMA_VISION, 1);
     let mut brain = with_saved(&scratch, endpoint);
-    brain.local.endpoint = LoopbackEndpoint::switched_on;
-    brain.check_saved_server(None).expect("checking");
     settle(&mut brain).await;
     let size = |brain: &Brain| brain.local.server.as_ref().expect("a server").context;
     assert_eq!(
@@ -502,8 +506,6 @@ async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
         drop(store);
         let (mut brain, _release, _decoded, _fetch) =
             holds::input(&scratch, Vec::new(), "words").await;
-        brain.local.endpoint = LoopbackEndpoint::switched_on;
-        brain.check_saved_server(None).expect("checking");
         settle(&mut brain).await;
         if name == "removed" {
             brain.check_local_server(None, None).expect("removed");
@@ -1096,6 +1098,7 @@ async fn the_shell_is_sent_the_saved_servers_model_and_whether_it_takes_pictures
         let scratch = Scratch::new("local-list");
         let (listener, endpoint) = bound().await;
         let mut brain = with_saved(&scratch, endpoint);
+        switch_off(&mut brain);
         brain
             .coordinator
             .set_pictures(crate::coordinator::PictureRoutes::SHIPPED.local(switch));
@@ -1107,7 +1110,7 @@ async fn the_shell_is_sent_the_saved_servers_model_and_whether_it_takes_pictures
         brain.open(&mut link).expect("a shell connected");
         assert_eq!(lists(&queue), [], "local chat is off");
 
-        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        brain.local.endpoint = LoopbackEndpoint::configured;
         serve_list(listener, LLAMA_VISION, 2);
         let row = |model: &str, name: &str| ModelInfo {
             slug: named(endpoint, &id(model)).slug,
@@ -1164,6 +1167,7 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
 
     let scratch = Scratch::new("local-settings");
     let mut brain = test_support::brain(&scratch, "");
+    brain.local.endpoint = LoopbackEndpoint::switched_off;
     let (out, mut frames) = mpsc::channel(32);
     let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
     let ready = Notify::new();
@@ -1191,7 +1195,7 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     assert!(brain.config.local_server().is_none());
     assert!(timeout(QUIET, listener.accept()).await.is_err());
 
-    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.local.endpoint = LoopbackEndpoint::configured;
     serve_list(listener, LLAMA_VISION, 3);
     change(&mut brain, &mut link, save.clone()).await;
     let first = told(&mut frames);
@@ -1305,6 +1309,7 @@ async fn settings_lists_a_servers_models_and_saves_nothing() {
 
     let scratch = Scratch::new("local-list");
     let mut brain = test_support::brain(&scratch, "");
+    brain.local.endpoint = LoopbackEndpoint::switched_off;
     let (out, mut frames) = mpsc::channel(32);
     let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
     let ready = Notify::new();
@@ -1324,7 +1329,7 @@ async fn settings_lists_a_servers_models_and_saves_nothing() {
     assert!(brain.local.list.is_none());
     assert!(timeout(QUIET, listener.accept()).await.is_err());
 
-    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.local.endpoint = LoopbackEndpoint::configured;
     // The recorded list, then a refusal: `llama-server` knows no `/api/tags`.
     tokio::spawn(async move {
         for answer in [LLAMA, b"HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n"] {

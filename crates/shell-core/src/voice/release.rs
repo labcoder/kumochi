@@ -3,7 +3,7 @@
 //! before the one `ScreenRelease` goes. Whatever stops it short leaves the hold voice only, and
 //! its line says why (voice.md).
 
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, VisibleTrail};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PointerPath, VisibleTrail};
 use kumochi_protocol::message::{GestureId, LeaseGeneration};
 
 use super::line::Sampler;
@@ -169,18 +169,18 @@ impl Owner<'_> {
     }
 
     /// Settles a `NativeShell` release from the frame that really presented its trail, or leaves it
-    /// voice only. It cannot substitute an opaque path.
+    /// voice only. It cannot substitute an opaque path. `ink` comes with the display it names.
     pub fn covered_visible(
         &mut self,
         cx: &mut Ctx<'_>,
         ticket: Cover,
-        ink: Option<VisibleTrail>,
+        ink: Option<(VisibleTrail, Option<DisplayId>)>,
         cover: Option<(Result<LeaseGeneration, Error>, impl FnOnce() -> i64)>,
         target: ScreenTarget<'_>,
     ) -> (Steps, Option<Watch>) {
         self.covered_with(cx, ticket, cover, target, |pointer| {
-            ink.filter(|ink| ink.display.0.contains(pointer))
-                .map(HoldInk::Visible)
+            ink.filter(|(ink, _)| ink.display.0.contains(pointer))
+                .map(|(ink, display)| HoldInk::Visible(ink, display))
         })
     }
 

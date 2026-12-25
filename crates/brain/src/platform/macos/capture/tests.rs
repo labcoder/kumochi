@@ -104,7 +104,6 @@ enum Shoot {
     SpendThenImage,
 }
 
-#[derive(Default)]
 struct Fake {
     stamp: u64,
     query: Query,
@@ -115,6 +114,8 @@ struct Fake {
     /// The callback's preflight spends the stamp.
     preflight_spends: bool,
     screens: Vec<Screen>,
+    /// The request a capture must make; another one fails the fake.
+    expected: Request,
     /// What every read after the first sees, when set.
     moved: Option<Vec<Screen>>,
     /// Every read after the first spends the stamp.
@@ -143,7 +144,7 @@ type Held = (
     Mutex<Option<mpsc::Receiver<()>>>,
 );
 
-/// The request every fake capture makes; another one fails the fake.
+/// The request a capture of the fake's own one display makes.
 const EXPECTED: Request = Request {
     display: 5,
     origin: [0, 0],
@@ -172,7 +173,23 @@ impl Fake {
                 pixels: [8, 6],
                 mirrored: false,
             }],
-            ..Self::default()
+            expected: EXPECTED,
+            query: Query::default(),
+            prepare: Prepare::default(),
+            shoot: Shoot::default(),
+            grants: Mutex::default(),
+            preflight_spends: false,
+            moved: None,
+            spend_on_reread: false,
+            reads: AtomicUsize::default(),
+            draws: AtomicUsize::default(),
+            preflights: AtomicUsize::default(),
+            queries: AtomicUsize::default(),
+            prepares: AtomicUsize::default(),
+            shots: AtomicUsize::default(),
+            released: Arc::default(),
+            stopped: Arc::default(),
+            held: Held::default(),
         }
     }
 
@@ -245,7 +262,7 @@ impl Sck for Fake {
 
     fn prepare(&self, (): (), request: &Request) -> Result<(), Ended> {
         self.prepares.fetch_add(1, Ordering::SeqCst);
-        if *request != EXPECTED {
+        if *request != self.expected {
             return Err(Ended::Code {
                 sck: false,
                 code: -99,
@@ -295,7 +312,7 @@ impl Sck for Fake {
     }
 
     fn draw(&self, _: &Image, size: [u32; 2], frame: &mut [u8]) -> Result<(), Failure> {
-        if size != [8, 6] {
+        if size != self.expected.size {
             return Err(Failure::Fault(-99));
         }
         self.draws.fetch_add(1, Ordering::SeqCst);
@@ -359,7 +376,28 @@ fn shot_on(
     };
     let deadline = Deadline::new(Instant::now() + until, fake.stamp, left);
     let mut frame = RawFrame::default();
-    capturer.capture_display(PhysicalPoint([1, 1]), shell, excluded, deadline, &mut frame)
+    capturer.capture_display(
+        PhysicalPoint([1, 1]),
+        NAMED,
+        shell,
+        excluded,
+        deadline,
+        &mut frame,
+    )
+}
+
+/// The display the shell names: the fake's own.
+const NAMED: Option<DisplayId> = DisplayId::new(5);
+
+fn capturer(fake: &Arc<Fake>) -> ScreenCaptureKit<Fake> {
+    ScreenCaptureKit {
+        sck: Arc::clone(fake),
+        clock: Clock {
+            now: frozen,
+            continuous: crate::platform::macos::clock::counter,
+            grace: LONG,
+        },
+    }
 }
 
 const LONG: Duration = Duration::from_secs(60);
@@ -404,7 +442,7 @@ fn refusals_before_any_request_ask_nothing_of_the_framework() {
     spent.spend();
     let cases = [
         (&oversized, 9, 3, Refusal::Invalid),
-        (&mirrored, 9, 3, Refusal::Layout),
+        (&mirrored, 9, 3, Refusal::Mirrored),
         (&plain, 0, 3, Refusal::Excluded),
         (&plain, 9, 0, Refusal::Expired),
         // A wake clock paused through sleep still reads the grant as live; only the stamp is spent.
@@ -603,6 +641,59 @@ fn a_same_size_display_that_takes_the_place_refuses_display_changed() {
     assert_eq!(fake.released.load(Ordering::SeqCst), 1);
 }
 
+/// The person points at display 5. The 2× display leaves before the worker's first read, so the
+/// desktop's largest scale drops and display 6 has the rectangle display 5 had.
+#[test]
+fn a_display_that_inherits_the_named_ones_rectangle_before_the_first_read_refuses() {
+    let one_x = |id, x: f64| Screen {
+        id,
+        origin: [x, 0.0],
+        points: [8.0, 6.0],
+        pixels: [8, 6],
+        mirrored: false,
+    };
+    let two_x = Screen {
+        id: 3,
+        origin: [-4.0, 0.0],
+        points: [4.0, 3.0],
+        pixels: [8, 6],
+        mirrored: false,
+    };
+    let bounds = |screens: &[Screen], id| {
+        kumochi_protocol::geometry::quartz::displays(screens)
+            .into_iter()
+            .find(|display| display.id == id)
+            .expect("maps")
+            .bounds
+    };
+    let after = vec![one_x(1, 0.0), one_x(5, 8.0), one_x(6, 16.0)];
+    let before = [&after[..], &[two_x]].concat();
+    let named = PhysicalRect {
+        origin: [16, 0],
+        size: [8, 6],
+    };
+    assert_eq!((bounds(&before, 5), bounds(&after, 6)), (named, named));
+
+    let mut fake = Fake::new();
+    fake.screens = after;
+    fake.expected = Request {
+        display: 6,
+        origin: [16, 0],
+        points: [8, 6],
+        size: [8, 6],
+        shell: 9,
+    };
+    let fake = Arc::new(fake);
+    let mut capturer = capturer(&fake);
+    let deadline = Deadline::new(Instant::now() + LONG, fake.stamp, left);
+    let mut frame = RawFrame::default();
+    assert_eq!(
+        capturer.capture_display(PhysicalPoint([17, 1]), NAMED, 9, 3, deadline, &mut frame),
+        Err(Refusal::DisplayChanged.into())
+    );
+    assert_eq!(fake.counts(), [0, 0, 0, 0]);
+}
+
 #[test]
 fn an_image_that_arrives_after_the_stamp_is_spent_is_released_unused() {
     let mut fake = Fake::new();
@@ -631,4 +722,73 @@ fn a_display_gone_after_the_image_refuses_display_changed() {
     assert_eq!(shot(&fake, LONG, LONG), Err(Refusal::DisplayChanged.into()));
     assert_eq!(fake.draws.load(Ordering::SeqCst), 0);
     assert_eq!(fake.released.load(Ordering::SeqCst), 1);
+}
+
+/// A release that names no display could mean any that has the point.
+/// Mutation: capture whatever is there.
+#[test]
+fn a_release_that_names_no_display_refuses_before_any_request() {
+    let fake = Arc::new(Fake::new());
+    let mut capturer = capturer(&fake);
+    let deadline = Deadline::new(Instant::now() + LONG, fake.stamp, left);
+    let mut frame = RawFrame::default();
+    assert_eq!(
+        capturer.capture_display(PhysicalPoint([1, 1]), None, 9, 3, deadline, &mut frame),
+        Err(Refusal::DisplayChanged.into())
+    );
+    assert_eq!(fake.counts(), [0, 0, 0, 0]);
+}
+
+/// Mutation: hard-code `dpi: 192`.
+#[test]
+fn a_1x_display_beside_a_2x_one_is_captured_at_96_dpi() {
+    let mut fake = Fake::new();
+    fake.screens.push(Screen {
+        id: 6,
+        origin: [4.0, 0.0],
+        points: [10.0, 5.0],
+        pixels: [10, 5],
+        mirrored: false,
+    });
+    fake.expected = Request {
+        display: 6,
+        origin: [4, 0],
+        points: [10, 5],
+        size: [10, 5],
+        shell: 9,
+    };
+    let bounds = PhysicalRect {
+        origin: [8, 0],
+        size: [10, 5],
+    };
+    let fake = Arc::new(fake);
+    let mut capturer = capturer(&fake);
+    let deadline = Deadline::new(Instant::now() + LONG, fake.stamp, left);
+    let mut frame = RawFrame::default();
+    let (acquired, shown) = capturer
+        .capture_display(
+            PhysicalPoint([9, 1]),
+            DisplayId::new(6),
+            9,
+            3,
+            deadline,
+            &mut frame,
+        )
+        .expect("a frame");
+    assert_eq!((acquired.dpi, shown), (96, bounds));
+    assert_eq!(fake.counts(), [2, 1, 1, 1]);
+}
+
+/// The display keeps its ID and the point, but not its scale, so the image isn't its pixels.
+/// Mutation: compare only the ID after the image arrives.
+#[test]
+fn a_display_that_changes_scale_during_the_capture_refuses_display_changed() {
+    let mut fake = Fake::new();
+    let mut rescaled = fake.screens[0];
+    rescaled.points = [8.0, 6.0];
+    fake.moved = Some(vec![rescaled]);
+    let fake = Arc::new(fake);
+    assert_eq!(shot(&fake, LONG, LONG), Err(Refusal::DisplayChanged.into()));
+    assert_eq!(fake.counts(), [2, 1, 1, 1]);
+    assert_eq!(fake.draws.load(Ordering::SeqCst), 0);
 }

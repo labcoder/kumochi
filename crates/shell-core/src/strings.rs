@@ -726,6 +726,7 @@ texts! {
     ScreenNotIncludedUnreadable => "screen-not-included-unreadable",
     ScreenNotIncludedTooLarge => "screen-not-included-too-large",
     ScreenNotIncludedChanged => "screen-not-included-changed",
+    ScreenNotIncludedMirrored => "screen-not-included-mirrored",
     ScreenNotIncludedTurnedOff => "screen-not-included-turned-off",
     ScreenHistoryAttached => "screen-history-attached",
     ShowScreenHistory => "show-screen-history",
@@ -1154,6 +1155,7 @@ impl Text {
             ScreenClass::TooLarge => Self::ScreenNotIncludedTooLarge,
             ScreenClass::Changed => Self::ScreenNotIncludedChanged,
             ScreenClass::ModelCantSee => Self::ScreenNotIncludedModel,
+            ScreenClass::Mirrored => Self::ScreenNotIncludedMirrored,
         }
     }
 
@@ -2263,6 +2265,10 @@ mod tests {
             (
                 ScreenClass::ModelCantSee,
                 "screen sharing isn't available with this model",
+            ),
+            (
+                ScreenClass::Mirrored,
+                "screenshots don't work on a mirrored display yet",
             ),
         ] {
             assert_eq!(
