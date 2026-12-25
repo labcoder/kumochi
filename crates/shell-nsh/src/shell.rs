@@ -166,7 +166,7 @@ pub(crate) use pump::{
     Begun, Drawing, Quit, Stage, answer_kind, before, linked, retired, serve, started,
 };
 #[cfg(test)]
-pub(crate) use pump::{NoDrawing, pump, run};
+pub(crate) use pump::{NoDrawing, narration, pump, run};
 #[cfg(test)]
 use pump::{NoStage, settle};
 #[path = "shell/recovery.rs"]

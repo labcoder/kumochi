@@ -9,10 +9,12 @@ use std::task::{Context, Poll};
 use std::time::Instant;
 
 use async_channel::{Receiver, RecvError, TryRecvError};
+use kumochi_protocol::message::Narration;
 use kumochi_render::Event as StageEvent;
 use kumochi_shell_core::link::{DrawingText, LinkEvent, LinkHandle, batch};
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
+use kumochi_shell_core::settings::VoiceModels;
 use kumochi_shell_core::voice::gates::CutView;
 
 use super::{Act, NativeEvent, Next, Owed, Recovery, Scenes, Shell, WatchAsk, chat, pull};
@@ -495,6 +497,17 @@ pub(crate) fn linked<D>(
     (drawing, link, events)
 }
 
+/// What a link asks of its pairs: a drawing step waits for its sentence where the host speaks
+/// replies and the shell draws. A shell that doesn't draw has no presenter to answer for a step,
+/// so its speech would end the pair.
+pub(crate) fn narration(models: VoiceModels, draws: bool) -> Narration {
+    if models.spoken_replies && draws {
+        Narration::Conducted
+    } else {
+        Narration::Plain
+    }
+}
+
 /// Starts the scene dropper, then the backend's link with the ordinary queued speaker, which
 /// samples the drawing font on each attempt with `profiles` when the shell draws, and sends none
 /// when it doesn't. `None` when either can't start, and the pump asks for quit;
@@ -506,7 +519,10 @@ pub(crate) fn started(
     // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
     let (sender, events) = async_channel::unbounded();
     let link = kumochi_scene::deferred::start()
-        .and_then(|()| Os::link(sender, live_budget))
+        .and_then(|()| {
+            let narration = narration(Os::VOICE_MODELS, profiles.is_some());
+            Os::link(sender, narration, live_budget)
+        })
         .and_then(|(link, start)| {
             let mut profiles = profiles;
             let sample = move |now| {

@@ -1080,8 +1080,8 @@ narration or not. The conductor doesn't scan past an uninstalled authored head t
 Speech step.
 Presence attaches the authenticated pair's bridge after resetting its presenter on Connect.
 The bridge supplies the pair clock and assignment lookup; unresolved isn't the same as
-unassigned. Only a queued pair prepared as `Conducted` owns the bridge, and the Windows connected
-launcher prepares its queued pair that way.
+unassigned. Only a queued pair prepared as `Conducted` owns the bridge, and both Windows
+shells prepare theirs that way when they draw.
 
 The presenter schedules the keyed onset once, acknowledges only an accepted paint of the
 installed epoch and fences locally on Stop, cut, replacement or session loss. An older stamped

@@ -116,8 +116,8 @@ admitting another turn; a refused live report ends the pair. After an earlier re
 is refused, the original worker can observe its fenced callback for at most 500 ms without
 feeding audio or sending another report. That local proof doesn't release the device permit;
 the backend still owns disposal. Unknown tails still block replacement. An
-absolute startup deadline ends the same pair even while control traffic continues. The Windows
-connected launcher selects queued Conducted, with no Legacy fallback. A Legacy session starts
+absolute startup deadline ends the same pair even while control traffic continues. Both
+Windows shells select queued Conducted when they draw, with no Legacy fallback. A Legacy session starts
 quiet and never opens a playback device; unexpected speech PCM is wiped, credited and dropped.
 
 ## Measured on Windows
@@ -231,7 +231,7 @@ full worker mailbox defers the bridge to its next wake without publishing anythi
 whose speaker input isn't installed yet waits for the install's wake. An Allow whose run the
 brain revokes, or whose exact `RunEnd` arrives, before it reaches the worker is dropped without
 a decision, and the pair stays up; a failed command or wire decision still ends it. A queued pair prepared as
-`Conducted` selects the adapter, and the Windows connected launcher prepares that pair.
+`Conducted` selects the adapter, and both Windows shells prepare that pair when they draw.
 
 ## The output owner
 

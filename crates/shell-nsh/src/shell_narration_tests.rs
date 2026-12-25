@@ -1,6 +1,6 @@
 //! The pump over a pair whose steps wait for Kumo's sentences.
 
-use kumochi_protocol::message::{SceneDescriptorV1, SpeechDecision};
+use kumochi_protocol::message::{Narration, SceneDescriptorV1, SpeechDecision};
 use kumochi_shell_core::presenter::fixture::{activated, snapshot};
 
 use super::*;
@@ -117,6 +117,32 @@ impl Rig {
         })
         .collect()
     }
+}
+
+#[test]
+fn only_a_shell_that_draws_on_a_host_that_speaks_asks_for_narration() {
+    for (models, draws, asked) in [
+        (VoiceModels::BOTH, true, Narration::Conducted),
+        (VoiceModels::BOTH, false, Narration::Plain),
+        (VoiceModels::NONE, true, Narration::Plain),
+        (VoiceModels::NONE, false, Narration::Plain),
+    ] {
+        assert_eq!(
+            narration(models, draws),
+            asked,
+            "{models:?}, draws: {draws}"
+        );
+    }
+    let here = if cfg!(windows) {
+        Narration::Conducted
+    } else {
+        Narration::Plain
+    };
+    assert_eq!(
+        narration(Os::VOICE_MODELS, true),
+        here,
+        "only Windows speaks replies"
+    );
 }
 
 #[test]

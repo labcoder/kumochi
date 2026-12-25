@@ -471,8 +471,8 @@ sequenceDiagram
   the dispatch even if unload already moved its TTS generation, and ends the reply's remaining
   narration with ordered empty finals. Earlier audio and the text reply continue.
   An empty final releases its own picture to authored timing without claiming it was heard.
-  This fences late output but does not interrupt a blocked native call. The Windows connected
-  launcher prepares `Conducted`, so conducted output is on.
+  This fences late output but does not interrupt a blocked native call. Both Windows shells
+  prepare `Conducted` when they draw, so conducted output is on.
 - **Draining.** When the engine finishes, the reply closes. The run ends `done` only once its
   speech is final, so it can sit finished with its speech still playing; see
   [runs.md](runs.md#draining-a-spoken-run).
