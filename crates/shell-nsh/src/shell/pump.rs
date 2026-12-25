@@ -500,6 +500,10 @@ pub(crate) fn linked<D>(
 /// What a link asks of its pairs: a drawing step waits for its sentence where the host speaks
 /// replies and the shell draws. A shell that doesn't draw has no presenter to answer for a step,
 /// so its speech would end the pair.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether the shell draws, passed in so each case runs on any host"
+)]
 pub(crate) fn narration(models: VoiceModels, draws: bool) -> Narration {
     if models.spoken_replies && draws {
         Narration::Conducted
