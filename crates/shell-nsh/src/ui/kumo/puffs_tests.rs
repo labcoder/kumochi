@@ -600,7 +600,8 @@ fn a_place_with_no_puff_in_it_is_left_alone() {
 /// One frame of a carry: which puffs were drawn in it, and which show after it.
 type Drawn = ([bool; 3], [bool; 3]);
 
-/// A carry at `hertz` that turns back once and is let go, with the pointer moving between frames.
+/// A carry back and forth at `hertz`, long enough for him to blink, and then let go. The pointer also
+/// moves between some frames.
 fn carried(hertz: f32, told: bool) -> Vec<Drawn> {
     FACTS.set(Facts::READY);
     let mut held = Held::new(Motion::Full, &[DISPLAY]);
@@ -613,17 +614,23 @@ fn carried(hertz: f32, told: bool) -> Vec<Drawn> {
     let mut x = 300.0;
     let count = hertz.round();
     let mut frame = 0.0;
-    while frame < 2.0 * count {
-        x += if frame < 0.7 * count { stride } else { -stride };
+    while frame < 6.0 * count {
+        let away = (frame / (0.7 * count)) % 2.0 < 1.0;
+        x += if away { stride } else { -stride };
         #[expect(
             clippy::cast_possible_truncation,
             clippy::as_conversions,
             reason = "a place on the display"
         )]
         let at = [x as i32, 400];
-        if frame < 1.2 * count {
+        if frame < 5.2 * count {
+            if frame % 3.0 < 1.0 {
+                held.step(PullInput::Move([at[0] - 1, 400]), 0);
+                held.desktop.core.run_component_tasks();
+                held.desktop.settle();
+            }
             held.step(PullInput::Move(at), 1);
-        } else if frame < 1.2 * count + 1.0 {
+        } else if frame < 5.2 * count + 1.0 {
             held.step(PullInput::Up(at), 1);
         } else {
             held.desktop.run(1);
@@ -639,7 +646,7 @@ fn carried(hertz: f32, told: bool) -> Vec<Drawn> {
 }
 
 /// Mutations: a fixed count of turns; the primary display's rate; turns for a display that doesn't
-/// tell its own; let a turn that came between two steps go.
+/// tell its own; one light for the three; wait a frame before the first turn.
 #[test]
 fn the_puffs_take_turns_as_long_as_each_changes_48_times_a_second() {
     for (hertz, turns) in [
