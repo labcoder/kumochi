@@ -50,7 +50,8 @@ pub struct Wake {
 
 impl Wake {
     pub(super) fn take(self, io: &Arc<SessionIo>) -> bool {
-        self.run.pending.store(false, Ordering::Release);
+        // A swap, so a `Stop` that found this wake already queued is seen by the pass it starts.
+        self.run.pending.swap(false, Ordering::AcqRel);
         self.io.as_ptr() == Arc::as_ptr(io)
             && io
                 .narrated
