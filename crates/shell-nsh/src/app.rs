@@ -439,6 +439,13 @@ impl Component for EmptyApp {
             }
             Act::Waiting => backstop.tell(Order::Offered(Instant::now())),
             Act::Retry(link) => drop(blocking(move || link.retry())),
+            Act::RetryNarration(session, retry) => {
+                let report = natives.clone();
+                drop(blocking(move || {
+                    (retry.0)();
+                    drop(report.try_send(NativeEvent::NarrationRetried(session)));
+                }));
+            }
         };
         spawn(shell::serve(
             link,

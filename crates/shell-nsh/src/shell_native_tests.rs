@@ -60,6 +60,7 @@ fn act_name(act: &Act) -> &'static str {
         Act::TrayQuit(_) => "tray quit",
         Act::Restart => "restart",
         Act::End(..) => "end",
+        Act::RetryNarration(..) => "retry narration",
         Act::Preview(..) => "voice preview",
         Act::Waiting => "waiting",
         Act::Retry(_) => "retry",
