@@ -105,7 +105,12 @@ impl Dock {
         {
             self.out = None;
             if let Op::Place(position) = request.op {
-                self.answered(position, receipt.outcome == Outcome::Done);
+                if receipt.outcome == Outcome::Done {
+                    self.failed = false;
+                    self.picked.take_if(|picked| *picked == position);
+                } else {
+                    self.missed(position);
+                }
             }
             self.shown = match (receipt.outcome, request.op) {
                 (Outcome::Done, Op::Place(position)) => Shown::At(position),
@@ -138,7 +143,7 @@ impl Dock {
             _,
         )) = self.out.take()
         {
-            self.answered(position, false);
+            self.missed(position);
         }
         self.shown = Shown::Uncertain;
         self.want.get_or_insert(Op::Hide);
@@ -194,13 +199,10 @@ impl Dock {
         self.send(binding, now)
     }
 
-    /// A move to `position` ended. A place reached clears what failed; a failure is told only for
-    /// the newest pick, once no further try of it waits.
-    fn answered(&mut self, position: Position, reached: bool) {
-        if reached {
-            self.failed = false;
-            self.picked.take_if(|picked| *picked == position);
-        } else if self.want != Some(Op::Place(position))
+    /// A move to `position` failed or went unanswered: told only for the newest pick, once no
+    /// further try of it waits.
+    fn missed(&mut self, position: Position) {
+        if self.want != Some(Op::Place(position))
             && self.picked.take_if(|picked| *picked == position).is_some()
         {
             self.failed = true;

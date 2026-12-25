@@ -1940,6 +1940,7 @@ fn bar_position_says_the_dock_didn_t_move() {
 
 /// Presses `keys` as the window's keymap takes them, `editing` a text field or not, and says whether
 /// a section took the focus.
+#[expect(clippy::fn_params_excessive_bools, reason = "as the keymap asks")]
 fn chord(page: &mut Page, keys: &str, editing: bool) -> bool {
     let map = page.items.iter().rev().find_map(|item| match item {
         MountItem::Keymap(map) => Some(Arc::clone(map)),
