@@ -6,7 +6,7 @@ use kumochi_protocol::message::MAX_SEGMENTS_PER_RUN;
 use kumochi_scene::record::Start;
 
 use super::gate::DropOutcome;
-use super::{Anchor, Engine, Fault, OwnerExit, Packet, Worker};
+use super::{Anchor, Engine, Fault, OwnerExit, Packet, Request, Worker};
 use crate::speaker::conductor::{
     Assignment, Binding, Completion, Conductor, Gate, Handoff, Head, Motion, Picture, PictureLevel,
     PictureState, Playback, Route, RouteStamp, SynthesisFinal, View, ViewLevel,
@@ -127,7 +127,10 @@ impl Drawing {
     pub(super) fn admits(&self, packet: &Packet) -> bool {
         self.narration.as_ref().is_none_or(|source| {
             source.assignment.segment != packet.pcm.segment
-                || matches!(source.state, SourceState::Allowed | SourceState::Fenced)
+                || matches!(
+                    source.state,
+                    SourceState::Allowed | SourceState::Fenced | SourceState::Settled
+                )
                 || packet.pcm.samples.is_empty()
         })
     }
@@ -337,6 +340,19 @@ impl Worker {
         Ok(())
     }
 
+    /// With no device, no one hears the allowed line, so its length isn't run out in silence:
+    /// dropping it ends its step and lets the next one start.
+    pub(super) fn skip_unplayable(&mut self, now: Duration) {
+        if self.drawing_route().1 == Route::Virtual
+            && !matches!(self.job, Some(Request::Open(..)))
+            && let Some(source) = self.drawing.as_ref().and_then(|d| d.narration.as_ref())
+            && source.state == SourceState::Allowed
+        {
+            let id = source.assignment.segment;
+            self.engine.discard(id, now);
+        }
+    }
+
     pub(super) fn finish_narration(&mut self) -> Result<(), Fault> {
         let Some(drawing) = &mut self.drawing else {
             return Ok(());
@@ -346,7 +362,7 @@ impl Worker {
         };
         let id = source.assignment.segment;
         if source.state == SourceState::Allowed
-            && self.engine.queue.completed > id.0
+            && (self.engine.queue.completed > id.0 || self.engine.queue.discarded(id))
             && let Some(binding) = source.binding
         {
             let played = self.engine.queue.completed_samples
