@@ -289,6 +289,9 @@ pub enum Heard {
     },
     /// `TurnKept`: the brain stored the run's turn, so its words are in the chat.
     Kept { pair: u64, run: RunId },
+    /// `TurnKept` without it: the brain didn't store the run's turn. Its words wait for the failure that
+    /// goes with it, which may say why.
+    Unkept { pair: u64, run: RunId },
     Answering {
         pair: u64,
         run: RunId,
@@ -999,6 +1002,7 @@ impl Custody {
             stopped: false,
             sent: Draft { words, local },
             over: None,
+            unkept: false,
             spoken: None,
         });
         Sent { clear }

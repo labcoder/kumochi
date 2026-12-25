@@ -63,6 +63,8 @@ pub(super) struct Claim {
     /// The brain turned it down, and its words aren't home yet: a hold's, on the other pipe, aren't
     /// here, or a clear or erase of them is unanswered.
     pub(super) over: Option<Back>,
+    /// The brain said it didn't store it, and the failure that goes with that hasn't come.
+    pub(super) unkept: bool,
     /// A hold's turn, not a press's: `sent` is empty until the brain says what it heard.
     pub(super) spoken: Option<Spoken>,
 }
@@ -117,6 +119,7 @@ impl fmt::Debug for Claim {
             .field("local", &self.sent.local)
             .field("len", &self.sent.words.len())
             .field("over", &self.over)
+            .field("unkept", &self.unkept)
             .field("spoken", &self.spoken)
             .finish()
     }

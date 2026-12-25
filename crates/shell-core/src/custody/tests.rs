@@ -611,6 +611,49 @@ fn an_unkept_new_turn_returns_to_the_provisional_slot_that_sent_it() {
     assert_eq!(parked(&c, second), "two");
 }
 
+/// The brain's word that it didn't keep a turn stands if it is lost before the failure: a typed turn's
+/// words go back to their New draft as not sent, unless an unanswered erase may have taken them. Another
+/// pair's word says nothing of it, and a hold's loss tells the peek itself. Mutations: forget the word;
+/// take another pair's; say it of a hold.
+#[test]
+fn an_unkept_turn_lost_before_its_failure_comes_home_as_not_sent() {
+    let run = RunId(5);
+    let (not_sent, unknown) = (Back::Turn(None), Back::Unknown);
+    for (pair, erase, says) in [
+        (PAIR, false, Some((Why::NotSent, not_sent))),
+        (PAIR + 1, false, Some((Why::DeliveryUnknown, unknown))),
+        (PAIR, true, None),
+    ] {
+        let case = format!("pair {pair}, erase {erase}");
+        let mut c = Custody::default();
+        let new = new_sent(&mut c);
+        assert_eq!(c.heard(named(1, 5, T)), [moved(new, SlotKey::Task(T))]);
+        assert_eq!(c.heard(Heard::Unkept { pair, run }), NOTHING, "{case}");
+        if erase {
+            c.forget_sent(None);
+        }
+        let mut back = vec![moved(SlotKey::Task(T), new)];
+        back.extend(says.map(|(why, _)| Told::Home {
+            slot: new,
+            why,
+            write: None,
+            from: Field::Box,
+            kind: Kind::Plain,
+        }));
+        assert_eq!(c.lost(PAIR).0, back, "{case}");
+        assert_eq!(c.given_back(new), says.map(|(_, back)| back), "{case}");
+        assert_eq!(parked(&c, new), if erase { "" } else { "one" }, "{case}");
+        assert_eq!(c.lost(PAIR).0, NOTHING, "{case}: once");
+    }
+    let mut c = heard_on(SlotKey::Kumo);
+    let _ = c.adopted(G, PAIR, tail(5));
+    assert_eq!(c.heard(Heard::Unkept { pair: PAIR, run }), NOTHING);
+    let told = c.lost(PAIR).0;
+    let home = (SlotKey::Kumo, Why::DeliveryUnknown, "spoken".to_owned());
+    assert_eq!(spoken(&c, &told), Some(home), "a hold's");
+    assert_eq!(c.given_back(SlotKey::Kumo), Some(Back::Hold));
+}
+
 /// A turn the model server on this computer never had, and the brain never kept, goes back to New as
 /// not sent, its words still that model's. Mutation: treat it as any unkept end.
 #[test]
