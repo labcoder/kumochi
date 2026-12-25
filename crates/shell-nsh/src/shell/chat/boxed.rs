@@ -372,7 +372,7 @@ pub(crate) struct DrainSend {
     words: String,
     /// A confirmed replacement's frame, which the drain must not refuse for the task it stops.
     consent: Option<TaskReplacement>,
-    /// Where a pictured press pointed; none when that couldn't be read, which refuses it.
+    /// What a pictured press pointed at; none when that couldn't be read, which refuses it.
     aim: Option<Aim>,
 }
 
@@ -869,9 +869,6 @@ impl Model {
             (Route::Box, Some(seen)) => seen.holds(is),
             _ => is.press,
         };
-        if route == Route::Box && !matches!(press, Press::Kept(_)) {
-            self.compose.screen_gone.retain(|gone| Some(*gone) != slot);
-        }
         let text = match (route, press) {
             (Route::Box, Press::Plain) if self.compose.screen.is_some() => {
                 return Some(Kind::Pictured);
@@ -1171,12 +1168,18 @@ impl Model {
         }
     }
 
+    /// Link accepted `permit`'s frame as `turn`. Its draft went, and with it the line that says its
+    /// screen came off. A canned press sends the button's own words, so the draft keeps its line.
     pub(super) fn sent(&mut self, permit: Permit, turn: u32, words: Content) -> custody::Sent {
-        let boxes = &mut self.compose.boxes;
+        let compose = &mut self.compose;
+        let slot = compose.boxes.custody.slot_of_permit(&permit);
+        if permit.kind() != Kind::Canned {
+            compose.screen_gone.retain(|gone| Some(*gone) != slot);
+        }
         if permit.target().is_none()
-            && let Some(slot) = boxes.custody.slot_of_permit(&permit)
+            && let Some(slot) = slot
         {
-            boxes.link_went(slot);
+            compose.boxes.link_went(slot);
         }
         self.follow_sent(permit.target());
         self.compose.boxes.custody.sent(permit, turn, words)
@@ -1559,10 +1562,9 @@ impl Shell {
             m.keep(route, source.editor, Text::AttachWorking);
             return Decided::Nothing;
         }
-        // Read as the person pressed, never as a send that waited goes on.
-        let accepted = matches!(pressed, Pressed::Send(_) | Pressed::Waiting);
-        if accepted && kind == Kind::Pictured && seen.is_some() {
-            m.compose.aim = self.aim();
+        if kind == Kind::Pictured && matches!(pressed, Pressed::Send(_) | Pressed::Waiting) {
+            let waited = m.compose.aim.take();
+            m.compose.aim = seen.map_or_else(|| self.waited(waited), |_| self.aim());
         }
         // A lent target stays on its task until the brain answers the turn sent there, so only
         // the card that lent it presses meanwhile. A card lends it only once custody lets its
@@ -1623,7 +1625,8 @@ impl Shell {
     }
 
     /// The drain let the box's send go: it goes now, still only where it was pressed.
-    pub(in crate::platform::shell) fn drained(&mut self, send: DrainSend, now: Instant) {
+    pub(in crate::platform::shell) fn drained(&mut self, mut send: DrainSend, now: Instant) {
+        send.aim = self.waited(send.aim);
         let screen = self.screen_now();
         let decided = self.chat.0.borrow_mut().box_send(self, send, screen);
         self.box_went(decided, now);
