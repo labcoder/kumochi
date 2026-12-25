@@ -921,6 +921,12 @@ fn esc_while_a_name_saves_dismisses_the_panel() {
     assert!(shell.panel_hiding());
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Host {
+    Dock,
+    Window,
+}
+
 /// General mounted on the host that is up, whose presses reach the pump as that host's, as an Esc
 /// there does.
 struct Mounted {
@@ -935,9 +941,9 @@ const HELP: &str = "How Kumo should help";
 
 impl Mounted {
     /// The dock's panel, or the window it was opened as.
-    fn on(window: bool, now: Instant) -> (Self, Shell) {
+    fn on(host: Host, now: Instant) -> (Self, Shell) {
         let (mut shell, _heard) = active_panel(now);
-        let window = window.then(|| {
+        let window = (host == Host::Window).then(|| {
             shell.window_event(WindowEvent::Open(1, Tab::Settings), now);
             let opened = shell.popout().expect("the window was asked").generation;
             shell.window_event(WindowEvent::Report(opened, WindowReport::Shown), now);
@@ -956,10 +962,10 @@ impl Mounted {
         (mounted, shell)
     }
 
-    fn node(&self, name: &str, tab: bool) -> NodeId {
+    fn node(&self, name: &str, role: fn(AccessibilityRole) -> bool) -> NodeId {
         let named = |props: &nsh_core::ViewProps| {
             let access = &props.accessibility;
-            access.label.as_deref() == Some(name) && tab == (access.role == AccessibilityRole::Tab)
+            access.label.as_deref() == Some(name) && role(access.role)
         };
         let found = self.items.iter().rev().find_map(|item| match item {
             MountItem::ViewProps { id, props } if named(props) => Some(*id),
@@ -986,13 +992,13 @@ impl Mounted {
     }
 
     fn focus(&mut self, shell: &mut Shell, field: &str) {
-        let field = self.node(field, false);
+        let field = self.node(field, |role| role != AccessibilityRole::Tab);
         self.happens(shell, field, EventKind::Focus, &EventPayload::None);
     }
 
     fn types(&mut self, shell: &mut Shell, field: &str, text: &str) {
         self.focus(shell, field);
-        let field = self.node(field, false);
+        let field = self.node(field, |role| role != AccessibilityRole::Tab);
         self.core.input_changed(field, text, 1);
         let typed = EventPayload::Text {
             text: text.into(),
@@ -1004,13 +1010,14 @@ impl Mounted {
     }
 
     fn leaves(&mut self, shell: &mut Shell, field: &str) {
-        let field = self.node(field, false);
+        let field = self.node(field, |role| role != AccessibilityRole::Tab);
         self.happens(shell, field, EventKind::Blur, &EventPayload::None);
     }
 
     /// Goes to a tab of the header or a section of the sidebar.
     fn goes_to(&mut self, shell: &mut Shell, tab: &str) {
-        let (tab, press) = (self.node(tab, true), PressEvent::default());
+        let tab = self.node(tab, |role| role == AccessibilityRole::Tab);
+        let press = PressEvent::default();
         self.happens(shell, tab, EventKind::Press, &EventPayload::Press(press));
     }
 
@@ -1045,11 +1052,11 @@ fn shown(shell: &Shell) -> [&str; 3] {
 #[test]
 fn esc_elsewhere_leaves_settings_drafts_as_they_were() {
     let now = Instant::now();
-    for (window, place) in [false, true]
+    for (host, place) in [Host::Dock, Host::Window]
         .into_iter()
-        .flat_map(|window| ["Chat", "Tasks", "Appearance"].map(|place| (window, place)))
+        .flat_map(|host| ["Chat", "Tasks", "Appearance"].map(|place| (host, place)))
     {
-        let (mut general, mut shell) = Mounted::on(window, now);
+        let (mut general, mut shell) = Mounted::on(host, now);
         general.types(&mut shell, "Kumo’s name", LONG_NAME);
         general.leaves(&mut shell, "Kumo’s name");
         general.types(&mut shell, HELP, "Hola");
@@ -1068,8 +1075,8 @@ fn esc_elsewhere_leaves_settings_drafts_as_they_were() {
         });
         general.goes_to(&mut shell, place);
         general.esc(&mut shell);
-        assert_eq!(general.dismissed(&shell), !window, "{window} {place}");
-        assert_eq!(shown(&shell), [LONG_NAME, "", "Hola"], "{window} {place}");
+        assert_eq!(general.dismissed(&shell), host == Host::Dock, "{place}");
+        assert_eq!(shown(&shell), [LONG_NAME, "", "Hola"], "{host:?} {place}");
     }
 }
 
@@ -1079,16 +1086,16 @@ fn esc_elsewhere_leaves_settings_drafts_as_they_were() {
 #[test]
 fn esc_cancels_only_the_field_the_person_is_in() {
     let now = Instant::now();
-    for window in [false, true] {
-        let (mut general, mut shell) = Mounted::on(window, now);
+    for host in [Host::Dock, Host::Window] {
+        let (mut general, mut shell) = Mounted::on(host, now);
         general.types(&mut shell, "Kumo’s name", LONG_NAME);
         general.leaves(&mut shell, "Kumo’s name");
         general.types(&mut shell, "Your name", "Marlow");
         general.esc(&mut shell);
-        assert_eq!(shown(&shell), [LONG_NAME, "", ""], "window: {window}");
+        assert_eq!(shown(&shell), [LONG_NAME, "", ""], "{host:?}");
         let dismissed = general.dismissed(&shell);
         assert!(!dismissed, "the first Esc only cancels the edit");
-        if window {
+        if host == Host::Window {
             general.esc(&mut shell);
             assert_eq!(shown(&shell), [LONG_NAME, "", ""]);
             general.focus(&mut shell, "Kumo’s name");
@@ -1110,19 +1117,19 @@ fn esc_stops_a_spoken_tail_before_it_cancels_a_settings_edit() {
     use super::tests::escape::{speak, speaker_stops};
 
     let now = Instant::now();
-    for window in [false, true] {
-        let (mut general, mut shell) = Mounted::on(window, now);
+    for host in [Host::Dock, Host::Window] {
+        let (mut general, mut shell) = Mounted::on(host, now);
         general.types(&mut shell, HELP, "Hola");
         speak(&shell, Some((5, Instant::now() + Duration::from_secs(5))));
         shell.native(NativeEvent::Tick, Instant::now());
         general.esc(&mut shell);
-        assert_eq!(speaker_stops(&shell), [(RunId(5), true)], "{window}");
-        assert_eq!(shown(&shell), ["Kumo", "", "Hola"], "{window}");
+        assert_eq!(speaker_stops(&shell), [(RunId(5), true)], "{host:?}");
+        assert_eq!(shown(&shell), ["Kumo", "", "Hola"], "{host:?}");
         speak(&shell, None);
         shell.native(NativeEvent::Tick, Instant::now());
         general.esc(&mut shell);
-        assert_eq!(shown(&shell), ["Kumo", "", ""], "{window}");
-        assert!(!general.dismissed(&shell), "{window}");
+        assert_eq!(shown(&shell), ["Kumo", "", ""], "{host:?}");
+        assert!(!general.dismissed(&shell), "{host:?}");
     }
 }
 

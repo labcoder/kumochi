@@ -927,8 +927,8 @@ impl Mount {
         });
         let (left, in_view) = (press.clone(), std::cell::Cell::new(false));
         effect(move || {
-            let shows = general.get();
-            if in_view.replace(shows) && !shows {
+            let now = general.get();
+            if in_view.replace(now) && !now {
                 left(ViewPress::Settings(SettingsPress::LeftGeneral));
             }
         });
