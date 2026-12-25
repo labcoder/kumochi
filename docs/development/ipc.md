@@ -419,10 +419,11 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
 `ScreenReleaseVisible` (tag 48) appends the same release with a display and a visible path
 instead of the opaque `PointerPath`. Each retained point has one nonzero opacity byte. The path
 is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,613 bytes.
-`display`, after the pointer, is an optional `DisplayId`: an opaque nonzero 64-bit name for the display the
-pointer was on, read with the pointer in one read of the arrangement. The Mac sends Quartz's
-display ID and Windows sends none. The trail's display is only a rectangle, which another display
-can take over. The release pointer and its visible samples must be inside the named display. All lease, model,
+`display`, after the pointer, is an optional `DisplayId`: an opaque nonzero 64-bit name for the
+display the pointer was on, read with the pointer in one read of the arrangement. The Mac sends
+Quartz's display ID and Windows sends none. The trail's display is only a rectangle, which another
+display can take over. The release pointer and its visible samples must be inside that rectangle.
+All lease, model,
 notice and deadline checks are shared. Neither release records its ink; the new variant does
 not change tag 30 or the cross-build bootstrap. NativeShell uses the visible variant even if
 it drew the budget fallback stroke: that receipt records full opacity for every point. A nonempty
