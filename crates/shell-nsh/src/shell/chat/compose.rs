@@ -328,8 +328,9 @@ pub(super) struct Compose {
     pub(super) screen: Option<ScreenCheck>,
     /// The conversation whose message the check was last ticked for.
     pub(super) screen_at: Option<SlotKey>,
-    /// Conversations whose message lost its check, each until its own box ticks, unticks or sends:
-    /// the check can go while no box shows, and the person hears it once back there.
+    /// Conversations whose draft lost its check, each until its own box ticks or unticks, or the
+    /// draft is sent: a press that sends nothing leaves it. The check can go while no box shows, and
+    /// the person hears it once back there.
     pub(super) screen_gone: Vec<SlotKey>,
     /// A test's own switch, in place of the build's.
     #[cfg(test)]
