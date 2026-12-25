@@ -66,6 +66,7 @@ pub(super) enum Stopped {
 /// What a press of Esc goes to, in Esc's order: a pending hold, what is expanded over the chat, the
 /// File issue question, an open question, a playing voice sample, then the panel's own decision,
 /// with the edit open in it, which a press that would dismiss the panel cancels instead.
+#[derive(Clone, Copy)]
 enum EscapeTaker {
     Hold,
     Expanded,

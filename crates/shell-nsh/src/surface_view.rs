@@ -925,10 +925,10 @@ impl Mount {
             let at = navigation.get();
             at.tab() == Tab::Settings && at.section() == Section::General
         });
-        let (left, shown) = (press.clone(), std::cell::Cell::new(false));
+        let (left, in_view) = (press.clone(), std::cell::Cell::new(false));
         effect(move || {
             let shows = general.get();
-            if shown.replace(shows) && !shows {
+            if in_view.replace(shows) && !shows {
                 left(ViewPress::Settings(SettingsPress::LeftGeneral));
             }
         });

@@ -1014,6 +1014,15 @@ impl Mounted {
         self.happens(shell, tab, EventKind::Press, &EventPayload::Press(press));
     }
 
+    /// The host Esc was pressed in is on its way out. The panel hides as its window opens, so only
+    /// the window tells for itself.
+    fn dismissed(&self, shell: &Shell) -> bool {
+        match self.window {
+            Some(window) => !shell.window_admitted(window),
+            None => shell.panel_hiding(),
+        }
+    }
+
     fn esc(&self, shell: &mut Shell) {
         let event = match self.window {
             Some(window) => NativeEvent::Window(WindowEvent::Escape(window)),
@@ -1059,7 +1068,7 @@ fn esc_elsewhere_leaves_settings_drafts_as_they_were() {
         });
         general.goes_to(&mut shell, place);
         general.esc(&mut shell);
-        assert_eq!(shell.panel_hiding(), !window, "{window} {place}");
+        assert_eq!(general.dismissed(&shell), !window, "{window} {place}");
         assert_eq!(shown(&shell), [LONG_NAME, "", "Hola"], "{window} {place}");
     }
 }
@@ -1077,7 +1086,8 @@ fn esc_cancels_only_the_field_the_person_is_in() {
         general.types(&mut shell, "Your name", "Marlow");
         general.esc(&mut shell);
         assert_eq!(shown(&shell), [LONG_NAME, "", ""], "window: {window}");
-        assert!(!shell.panel_hiding(), "the first Esc only cancels the edit");
+        let dismissed = general.dismissed(&shell);
+        assert!(!dismissed, "the first Esc only cancels the edit");
         if window {
             general.esc(&mut shell);
             assert_eq!(shown(&shell), [LONG_NAME, "", ""]);
@@ -1086,7 +1096,8 @@ fn esc_cancels_only_the_field_the_person_is_in() {
             assert_eq!(shown(&shell), ["Kumo", "", ""]);
         } else {
             general.esc(&mut shell);
-            assert!(shell.panel_hiding(), "the next Esc dismisses the panel");
+            let dismissed = general.dismissed(&shell);
+            assert!(dismissed, "the next Esc dismisses the panel");
             assert_eq!(shown(&shell), [LONG_NAME, "", ""]);
         }
     }
@@ -1111,7 +1122,7 @@ fn esc_stops_a_spoken_tail_before_it_cancels_a_settings_edit() {
         shell.native(NativeEvent::Tick, Instant::now());
         general.esc(&mut shell);
         assert_eq!(shown(&shell), ["Kumo", "", ""], "{window}");
-        assert!(!shell.panel_hiding(), "{window}");
+        assert!(!general.dismissed(&shell), "{window}");
     }
 }
 
