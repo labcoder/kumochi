@@ -353,6 +353,11 @@ impl Slot {
         (at == self.generation && self.seen == 0).then_some((back, pictured))
     }
 
+    /// The chat's history is gone, so nothing there says whether words that came back were delivered.
+    pub(super) fn history_cleared(&mut self) {
+        self.given_back = (self.given_back).filter(|(_, back, _)| *back != Back::Unknown);
+    }
+
     /// The brain's reason for turning down the unsent item.
     pub(super) fn held_for(&self) -> Option<ErrorKey> {
         match self.unsent.as_ref()?.back? {

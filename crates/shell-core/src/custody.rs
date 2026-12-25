@@ -1056,6 +1056,7 @@ impl Custody {
                 self.claims.retain(|c| c.slot != SlotKey::Kumo);
                 if let Some(slot) = self.slot_mut(SlotKey::Kumo) {
                     slot.drop_unsent();
+                    slot.history_cleared();
                 }
                 SlotKey::Kumo
             }

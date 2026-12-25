@@ -214,6 +214,76 @@ fn untouched_words_back_from_a_lost_brain_say_their_delivery_is_unknown() {
     }
 }
 
+/// Words that may be delivered say so once restored too, though a lost hold's picture went with words
+/// that joined them behind Restore. Mutation: say only that the picture wasn't kept.
+#[test]
+fn restored_words_that_may_be_delivered_say_so_over_a_lost_picture() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let cleared = chat.sent(field, "hello");
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let told = chat.box_told();
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("the words come back: {told:?}");
+    };
+    let source = Source {
+        edits: 1,
+        ..cleared
+    };
+    let (id, answer) = (write.id, Answer::Declined(source));
+    assert!(chat.boxed(BoxInput::Answered { id, answer }).is_empty());
+    (chat.shell.chat).custody(|custody| custody.picture_lost(SlotKey::Kumo));
+    let field = "typed".into();
+    let told = chat.boxed(BoxInput::Restore { source, field });
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("the item goes into the field: {told:?}");
+    };
+    chat.apply(write);
+    let unknown = Some(Text::TurnDeliveryUnknown.into());
+    assert_eq!(chat.shell.box_says_for_tests(), (unknown, None));
+}
+
+/// Clearing Kumo's chat keeps words a lost brain gave back, but no longer sends the person to check a
+/// history that is gone. A clear the brain refused leaves the line. Mutations: leave the line; take it
+/// at a refusal.
+#[test]
+fn a_cleared_chat_no_longer_says_to_check_its_history() {
+    use kumochi_protocol::message::ClearChatOutcome;
+
+    for (outcome, stays) in [
+        (ClearChatOutcome::Busy, true),
+        (ClearChatOutcome::CleanupPending { last_run: None }, false),
+    ] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let _ = chat.sent(field, "hello");
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        let [BoxTold::Write(write)] = told.as_slice() else {
+            panic!("the words come back: {told:?}");
+        };
+        let source = chat.apply(write);
+        let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+        let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+        let unknown = Some(Text::TurnDeliveryUnknown.into());
+        assert_eq!(chat.shell.box_says_for_tests(), (unknown, None));
+        let asked = chat.shell.chat.runs_mut().confirm_clear_main_chat(|_| true);
+        assert_eq!(asked, Ok(()));
+        let _ = chat.shell.apply(LinkEvent::MainChatCleared {
+            generation: 2,
+            request: 1,
+            thread: ThreadId(1),
+            outcome,
+        });
+        drop(chat.step());
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (unknown.filter(|_| stays), None), "stays {stays}");
+        let words = "hello".into();
+        assert!(chat.boxed(BoxInput::Leave { source, words }).is_empty());
+        assert_eq!(chat.mount(2).1, "hello", "the words stay");
+    }
+}
+
 /// The words `told` writes into a field.
 fn written(told: &[BoxTold]) -> Vec<&str> {
     (told.iter())

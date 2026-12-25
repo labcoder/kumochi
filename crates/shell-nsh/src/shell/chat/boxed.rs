@@ -304,7 +304,6 @@ impl Boxes {
         Some(match self.custody.given_back(slot)? {
             Back::Hold => spoken_says(pictured).into(),
             Back::Restored => Text::PictureNotKept.into(),
-            Back::Unknown if pictured => Text::PictureNotKept.into(),
             Back::Unknown => Text::TurnDeliveryUnknown.into(),
             Back::Turn(Some(reason)) if pictured => Said::ErrorPictured(reason),
             Back::Turn(Some(reason)) => Said::Error(reason),

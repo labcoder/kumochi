@@ -619,7 +619,8 @@ A hold stopped before the brain recognized it has no words to give back.
 `given_back(slot)` says what brought the slot's draft back (`Back`), while the draft is those words, untouched
 as far as custody has heard: such a hold, a turn the brain turned down, with its reason if it gave one, or a
 typed turn a lost brain never answered for (`Back::Unknown`), when the words went back into an untouched box
-or its parked draft. The
+or its parked draft. A lost picture never hides that last one, and a committed clear of Kumo's chat ends it,
+since there is no history left to check. The
 draft still stands at the generation they landed at, with no edits counted. It outlives a leave and a
 takeover. An edit, any other draft and a send end it, as does a `Reminder` for them ("Words for the model on
 this computer"), whatever becomes of the press under it; a press the brain then turns down begins it anew.
