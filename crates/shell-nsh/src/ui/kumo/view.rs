@@ -526,7 +526,7 @@ pub(super) fn cloud(
                     let placed = place.get().unwrap_or_default();
                     // A picture of nothing is the same in every pose, so none redraws it.
                     let pose = if placed.empty() {
-                        words.get_untracked()
+                        super::words(&super::FrameState::IDLE)
                     } else {
                         words.get()
                     };

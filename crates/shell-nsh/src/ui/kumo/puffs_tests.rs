@@ -69,6 +69,9 @@ fn on_sheet([x, y]: [i32; 2]) -> [f64; 2] {
 
 type Act = fn(&KumoPull, Instant);
 
+/// A puff's box: its centre on the sheet, its alpha, and whether it is drawn.
+type Slot = ([f64; 2], f32, bool);
+
 /// The desktop as the renderer has it: which windows are open and where the puffs are drawn.
 struct Desktop {
     core: Core<ApproxTextEngine>,
@@ -274,8 +277,8 @@ impl Desktop {
         puffs
     }
 
-    /// The box of the puff in `slot`: its centre on the sheet, its alpha, and whether it is drawn.
-    fn slot(&self, slot: usize) -> Option<([f64; 2], f32, bool)> {
+    /// The box of the puff in `slot`.
+    fn slot(&self, slot: usize) -> Option<Slot> {
         let layer = *self.slots.get(slot)?;
         let mut at = BOX_POINTS.map(|side| side / 2.0);
         let (mut node, mut drawn) = (Some(layer), true);
@@ -365,6 +368,28 @@ impl Held {
             self.step(PullInput::Move([x, 400]), 4);
         }
         [x, 400]
+    }
+
+    /// How many boxes went to a new puff since the frame before last, whose words are on screen by now
+    /// in the box as it is. `before` is the last two frames.
+    fn boxes_reused(&self, before: &mut [[Option<Slot>; 3]; 2]) -> usize {
+        let now = [0, 1, 2].map(|slot| self.desktop.slot(slot));
+        let mut reused = 0;
+        for (now, before) in now.into_iter().zip(before[0]) {
+            let (Some((at, alpha, drawn)), Some((was, shows, _))) = (now, before) else {
+                continue;
+            };
+            let moved = (at[0] - was[0]).hypot(at[1] - was[1]);
+            if shows > 0.0 && moved > 12.0 {
+                reused += 1;
+                assert!(!drawn, "{shows} moved {moved}");
+            } else if shows > 0.0 {
+                assert!(drawn, "its own picture is late");
+            }
+            assert!(drawn || alpha > 0.0, "hidden with nothing to come");
+        }
+        *before = [before[1], now];
+        reused
     }
 
     fn sheet_shown(&mut self) {
@@ -877,7 +902,7 @@ fn a_new_puff_s_box_never_shows_the_last_one_s_picture() {
         held.desktop.refreshes(hertz, Some(hertz));
         held.sheet_shown();
         held.desktop.run(if between { 144 } else { 6 });
-        let mut before = [[None::<([f64; 2], f32, bool)>; 3]; 2];
+        let mut before = [[None; 3]; 2];
         let mut reused = 0;
         let mut x = -100.0_f32;
         while x < 1400.0 {
@@ -893,29 +918,44 @@ fn a_new_puff_s_box_never_shows_the_last_one_s_picture() {
                 held.desktop.settle();
                 held.desktop.run(1);
             }
-            let now = [0, 1, 2].map(|slot| held.desktop.slot(slot));
-            for slot in 0..3 {
-                let (Some((at, alpha, drawn)), Some((was, shows, _))) =
-                    (now[slot], before[0][slot])
-                else {
-                    continue;
-                };
-                let moved = (at[0] - was[0]).hypot(at[1] - was[1]);
-                if shows > 0.0 && moved > 12.0 {
-                    reused += 1;
-                    assert!(!drawn, "{shows} moved {moved} at {hertz}");
-                } else if shows > 0.0 {
-                    assert!(drawn, "its own picture is late at {hertz}");
-                }
-                assert!(
-                    drawn || alpha > 0.0,
-                    "hidden with nothing to come at {hertz}"
-                );
-            }
-            before = [before[1], now];
+            reused += held.boxes_reused(&mut before);
         }
         assert!(reused > 2, "{reused} reused at {hertz}");
     }
+}
+
+/// With no puff out no frame is asked for, so a step then says nothing about how old a picture is.
+/// Mutation: count such a step as a frame.
+#[test]
+fn a_rest_hides_the_last_puff_s_picture_no_less() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.desktop.refreshes(144.0, Some(144.0));
+    held.sheet_shown();
+    held.desktop.run(144);
+    let mut before = [[None; 3]; 2];
+    let clock = held.desktop.clock.clone();
+    // Only the first move after a rest steps him before the next frame does.
+    let step = |held: &mut Held, x| {
+        clock.advance_to(clock.now() + Duration::from_millis(1));
+        held.step(PullInput::Move([x, 400]), 0);
+        held.desktop.core.run_component_tasks();
+        held.desktop.settle();
+    };
+    step(&mut held, 800);
+    held.desktop.run(6);
+    assert_eq!(held.desktop.puffs().len(), 1);
+    while !held.desktop.puffs().is_empty() {
+        held.desktop.run(1);
+        assert_eq!(held.boxes_reused(&mut before), 0);
+    }
+    step(&mut held, 900);
+    held.desktop.run(1);
+    assert_eq!(held.boxes_reused(&mut before), 1);
+    for _ in 0..6 {
+        held.desktop.run(1);
+        assert_eq!(held.boxes_reused(&mut before), 0);
+    }
+    assert_eq!(held.desktop.puffs().len(), 1);
 }
 
 /// Mutations: earn puffs on the way home; keep the sheet once he is let go and they are gone.

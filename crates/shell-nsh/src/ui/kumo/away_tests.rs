@@ -487,9 +487,10 @@ fn the_peek_s_empty_picture_is_left_alone_while_he_is_away() {
 
 /// A picture is taken to be on screen two frames after its words, in the box as that is by then.
 /// Mutations: send the box home with the words that empty it, or a frame later; leave it where it was;
-/// empty the picture as it was last lifted and again as it is at home.
+/// empty the picture as it was last lifted and again as it is at home; empty it in the pose he has.
 #[test]
 fn the_peek_s_box_goes_home_only_once_its_last_trail_is_off_the_screen() {
+    FACTS.set(Facts::READY);
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     let _time = clock.enter();
     let pulls = KumoPull::enabled();
@@ -518,6 +519,8 @@ fn the_peek_s_box_goes_home_only_once_its_last_trail_is_off_the_screen() {
     desktop.draws = true;
     desktop.run(1);
     assert_eq!(desktop.draws_him(), [false, true]);
+    // Long enough that he blinks as the box goes home.
+    desktop.run(192);
     let mut before = [(stands(&desktop), desktop.trail); 2];
     let mut last = before[0].0;
     for down in 0..60 {

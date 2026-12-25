@@ -108,6 +108,8 @@ struct Behind {
     turns: Turns,
     /// The next frame, asked for once in each while a puff is out. A pose can step this between two.
     next: Option<Answer<Instant>>,
+    /// The frame asked for has begun since the last step.
+    came: bool,
     /// For how many frames each box can still hold the picture of a puff that went, since a box moves
     /// a frame or two before it is shaded. A new puff's box is hidden meanwhile, and its own picture
     /// takes as long. shortcut: a renderer that falls further behind can still show the old one;
@@ -124,10 +126,10 @@ impl Behind {
     /// Takes him as `off` shows him now. Whether a puff still has to fade.
     fn step(&mut self, off: Option<Off>) -> bool {
         let now = now();
-        let framed = self
+        if self
             .framed(&mut Context::from_waker(Waker::noop()))
-            .is_ready();
-        if framed {
+            .is_ready()
+        {
             self.turns
                 .advance(now, turns(self.shown.hertz.get_untracked()));
         }
@@ -172,7 +174,8 @@ impl Behind {
         // Sampled with no sheet too, which is what ages them out.
         let puffs = self.trail.sample(now, self.body, look);
         self.show(now, puffs);
-        if framed {
+        // With none asked for, a step says nothing about a frame.
+        if std::mem::take(&mut self.came) {
             self.stale = self.stale.map(|frames| frames.saturating_sub(1));
         }
         let shows = self.shown.puffs.get_untracked();
@@ -198,12 +201,13 @@ impl Behind {
 
     /// Ready once the frame asked for has begun, or with none asked for.
     fn framed(&mut self, waiting: &mut Context<'_>) -> Poll<()> {
-        if let Some(next) = &mut self.next
-            && Pin::new(next).poll(waiting).is_pending()
-        {
-            return Poll::Pending;
+        if let Some(next) = &mut self.next {
+            if Pin::new(next).poll(waiting).is_pending() {
+                return Poll::Pending;
+            }
+            self.next = None;
+            self.came = true;
         }
-        self.next = None;
         Poll::Ready(())
     }
 
@@ -351,6 +355,7 @@ pub(super) fn behind(
         trail: Trail::default(),
         turns: Turns::default(),
         next: None,
+        came: false,
         stale: [0; 3],
         body: Cloud {
             centre: Vec2::default(),
