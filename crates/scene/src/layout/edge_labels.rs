@@ -255,7 +255,8 @@ impl Space<'_> {
         Ok(Placement { chip, clear: false })
     }
 
-    /// `chip` where it is when it covers no box or label and leaves half of its own line in view.
+    /// `chip` where it is when it covers no box or label, leaves half of its own line in view,
+    /// or three quarters once it has slid far from the middle.
     /// Otherwise the nearest free place beside the line, if there is one.
     fn beside(
         &self,
@@ -271,10 +272,15 @@ impl Space<'_> {
             .iter()
             .chain(&*self.chips)
             .any(|other| bounds.intersects(*other));
-        if free && own.shows(bounds) {
+        let points = line(edge);
+        let middle = points[points.len() / 2];
+        let slid = chip.center() - middle;
+        let slid = slid.x.hypot(slid.y);
+        let reach = if free { REACH * 0.5 } else { REACH };
+        let hidden = own.hidden(bounds);
+        if free && (hidden <= 0.25 || hidden <= 0.5 && slid <= reach) {
             return Ok(chip);
         }
-        let points = line(edge);
         let path = point_bounds(points)?;
         let far = chip.size + Vec2::new(REACH, REACH);
         let near = self.world.bounds(Rect {
@@ -299,9 +305,7 @@ impl Space<'_> {
             })
             .map(|(_, stroke)| stroke)
             .collect();
-        let middle = points[points.len() / 2];
         let half = chip.size * 0.5;
-        let reach = if free { REACH * 0.5 } else { REACH };
         let mut best = (reach + CROSSING, chip);
         let from = points.len() / 2;
         for index in std::iter::once(from).chain((1..from).flat_map(|n| [from - n, from + n])) {
@@ -434,8 +438,8 @@ impl Stroke {
                 .any(|pair| meets(pair[0], pair[1], rect))
     }
 
-    /// Whether at least half the line stays outside `rect`.
-    fn shows(&self, rect: Rect) -> bool {
+    /// The share of the line that `rect` covers.
+    fn hidden(&self, rect: Rect) -> f32 {
         let (mut whole, mut hidden) = (0.0, 0.0);
         for pair in self.points.windows(2) {
             let delta = pair[1] - pair[0];
@@ -443,7 +447,7 @@ impl Stroke {
             whole += length;
             hidden += length * share_inside(pair[0], pair[1], rect);
         }
-        hidden <= whole * 0.5
+        hidden / f32::max(whole, f32::EPSILON)
     }
 }
 

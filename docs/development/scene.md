@@ -2058,7 +2058,7 @@ node or its text; the midpoint remains only when the whole curve runs through no
 text.
 
 A chip placed that way stays if it covers no box or label and leaves at least half of its own
-line in view. Otherwise `Space::beside` looks for the nearest free place above, right of, below or
+line in view, or three quarters if it had to slide more than 60 pixels from the middle. Otherwise `Space::beside` looks for the nearest free place above, right of, below or
 left of the line: off boxes, titles, frames, callouts, other chips and hand-placed things, and off
 its own line. A place counts as farther when another line, a box or a frame border comes between
 the chip and its line, or when the chip would hide another line; a chip that only hides its own
