@@ -1205,6 +1205,32 @@ fn a_silent_turn_leaves_the_conducted_audition_window_open() {
 }
 
 #[test]
+fn preview_admission_follows_the_handoff_even_with_the_bridge_held() {
+    use kumochi_protocol::message::{ControlToBrain, VoicePreviewAction::Play};
+
+    let (shared, _opened) = narrated_shared();
+    let owner = &shared.output;
+    let (bridge, _) = promised_end(owner);
+    let (out, control) = async_channel::bounded(1);
+    let play = ControlToBrain::VoicePreview {
+        request: 1,
+        action: Play,
+    };
+    let submit = || owner.queued_preview(1, 1, Play, || out.try_send(play.clone()).is_ok());
+    assert!(!submit(), "live narration keeps the pair");
+    bridge.run_end(RunId(1));
+    let _held = bridge.hold_state();
+    assert_eq!(owner.try_preview_ready(1), Ok(false));
+    assert!(!submit(), "the unreleased promise still owns narration");
+    assert_eq!(control.try_recv(), Err(async_channel::TryRecvError::Empty));
+
+    bridge.stop(RunId(1));
+    assert_eq!(owner.try_preview_ready(1), Ok(true));
+    assert!(submit(), "an idle conducted pair reserves the audition");
+    assert_eq!(control.try_recv(), Ok(play));
+}
+
+#[test]
 fn a_preview_binds_through_brief_bridge_contention() {
     use super::BindingOrigin;
     use kumochi_protocol::message::VoicePreviewAction::Play;
