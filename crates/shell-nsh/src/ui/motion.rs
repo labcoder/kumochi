@@ -462,6 +462,12 @@ impl Reveal {
         })
     }
 
+    /// How many times its usual text the placed peek has room for.
+    pub(crate) fn text(self) -> f32 {
+        self.geometry
+            .with(|g| g.map_or(1.0, |g| g.area.text.factor()))
+    }
+
     pub(crate) fn visible(self) -> f32 {
         self.picture.get().visible
     }

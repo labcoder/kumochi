@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use kumochi_shell_core::presence::geometry::peek::{CARD_ROOM, CARD_TOP};
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::animation::Easing;
@@ -17,19 +18,18 @@ use crate::platform::shell::PeekCopy;
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
-/// The card's height under its first line's top, less a 4-point margin.
-pub(super) const ROOM: f32 = 61.0;
 const ROLL_MS: f32 = 160.0;
 
-/// How many lines a reply takes on the card, and whether the line under it fits too.
-fn fit(copy: &PeekCopy) -> (f32, bool) {
+/// How many lines a reply takes on a card `grown` times its usual room, and whether the line under
+/// it fits too.
+fn fit(copy: &PeekCopy, grown: f32) -> (f32, bool) {
     if copy.action.is_some() {
         return (1.0, false);
     }
     let line = leading();
     let captions = if copy.notice { 2.0 } else { 1.0 };
     let under = length(Size::LeadingCaption, 16.0) * font_scale() * captions;
-    let fits = |lines: f32, under: f32| lines * line + under <= ROOM;
+    let fits = |lines: f32, under: f32| lines * line + under <= CARD_ROOM * grown;
     if copy.notice && !fits(2.0, under) {
         return (1.0, fits(1.0, under));
     }
@@ -41,10 +41,10 @@ fn leading() -> f32 {
     length(Size::LeadingBody, 20.0) * font_scale()
 }
 
-pub(super) fn lines(copy: Memo<PeekCopy>) -> View {
+pub(super) fn lines(copy: Memo<PeekCopy>, grown: Memo<f32>) -> View {
     let height = signal(0.0_f32);
     let reply = computed(move || copy.with(|copy| copy.reply).unwrap_or_default());
-    let room = computed(move || copy.with(fit).0);
+    let room = computed(move || copy.with(|copy| fit(copy, grown.get())).0);
     // The lines that show, the last of them only once it's whole when nothing may move.
     let full = computed(move || {
         let lines = (height.get() / leading()).round();
@@ -66,7 +66,7 @@ pub(super) fn lines(copy: Memo<PeekCopy>) -> View {
         }
     });
     let under = computed(move || {
-        let (second, fits) = copy.with(|copy| (copy.second.clone(), fit(copy).1));
+        let (second, fits) = copy.with(|copy| (copy.second.clone(), fit(copy, grown.get()).1));
         let more = reply.get().before > 0 || full.get() > room.get();
         let line = if second.is_empty() && more {
             catalog().get(Text::PeekReplyMore)
@@ -98,7 +98,7 @@ pub(super) fn lines(copy: Memo<PeekCopy>) -> View {
     };
     view()
         .absolute()
-        .top(px(27.0))
+        .top(px(CARD_TOP))
         .left(px(12.0))
         .right(px(12.0))
         // A reader hears the reply whole, from its announcement, and finds it here once written.
