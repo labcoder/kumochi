@@ -1748,6 +1748,19 @@ deadline. Carried tracks and earlier objects keep their times. A host calls it o
 it observes the activation's first paint. `first_appearance()` is the earliest instant an
 object the view's own step put appears with something to paint, clipped to the deadline, or
 `None` when it put none.
+`settle(now)` ends all of the view's motion at once by dropping its deadline to zero, which is what
+an at-rest view has: every object is in place at its end values and later samples are the same. A
+spin stays at the angle it showed at `now`. A settled view ignores `delay_entrance` and has no
+`first_appearance()`, and a later step moves only what it puts or changes itself.
+
+**Reduce motion** is applied once, in shell-core's `Presenter`, for every shell that passes the
+system's setting to `set_motion`. While it's on, `consume_ready_into` settles each step's
+view before it is installed. It reads `entrance_end()` first, so the step still ends when its
+entrance would have and the steps after it keep their start times. Turning it on settles each open
+scene where it was last sampled and samples its frame again in place, including one still waiting
+for its first paint; a scene a Stop has frozen stays as it is until its cut. Turning it off touches
+no view, so nothing restarts. The frame loop does no extra work: a settled view asks for no frames.
+NativeShell passes the setting. The GPUI shell doesn't, so its drawings always move.
 
 `travels(t)` is true while a position, scale or rotation track, a glide, or a slide, fly or pop
 entrance can still hold ink outside its resting card, delays included. Opacity, draw, color, fade

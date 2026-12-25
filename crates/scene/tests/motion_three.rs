@@ -343,6 +343,23 @@ fn a_spin_turns_at_its_rate_for_fifteen_seconds_and_holds_its_angle() {
 }
 
 #[test]
+fn a_settled_spin_stays_at_the_angle_it_showed_through_later_steps() {
+    let (mut scene, mut budget, mut view) = fresh();
+    let mut frame = Frame::new();
+    let spinning = json!({"id":"a","put":[{"view3d":{"id":"v","spin":30}}, box_at("s", [0.0; 3])]});
+    activate(&mut scene, &mut budget, &mut view, &mut frame, spinning, 0);
+    view.settle(2000);
+    for now in [2000, 9000] {
+        assert_eq!(yaw(&view, now), 90.0, "still at {now}");
+    }
+    assert!(view.at_rest(2000));
+    let next = json!({"id":"b","put":[box_at("t", [3.0, 0.0, 0.0])]});
+    activate(&mut scene, &mut budget, &mut view, &mut frame, next, 10_000);
+    assert_eq!(yaw(&view, 12_000), 90.0, "a later step doesn't turn it on");
+    assert!(view.at_rest(12_000));
+}
+
+#[test]
 fn a_cut_view_carries_the_latched_yaw_only_into_the_same_view() {
     let (mut scene, mut budget, mut old) = fresh();
     let mut frame = Frame::new();
