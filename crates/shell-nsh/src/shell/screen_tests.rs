@@ -4620,23 +4620,41 @@ fn a_ticked_box_press_over_speech_keeps_its_check_while_it_drains() {
     assert_eq!(typed.turns(), []);
 }
 
+/// What happens to the pointer and the displays around a pictured press that waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Meanwhile {
+    /// The pointer moves to another display.
+    Moved,
+    /// The press couldn't read the pointer, and the send could.
+    ReadLate,
+    /// The displays change, and the new ones are told before the send goes on.
+    Rearranged,
+    /// The displays change, and the pump hasn't heard of the new ones.
+    Unplugged,
+}
+
 /// A pictured press that waits, for speech to end or for its pair's registration, is still for
-/// the display it was pressed on once the pointer has moved to another. One whose press couldn't
-/// read the pointer is refused, not aimed again. Mutations: read the pointer as the send goes on,
-/// for either wait.
+/// the display it was pressed on, stamped as it goes on. One whose press couldn't read the
+/// pointer, or whose displays changed since, is refused and keeps its words. Mutations: read the
+/// pointer as the send goes on, for either wait; keep the press's stamp; ignore the display marker.
 #[test]
 fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
+    use Meanwhile::{Moved, ReadLate, Rearranged, Unplugged};
     use chat::boxed::{BoxInput, BoxTold};
 
-    fn aim(typed: &mut Typed, pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>) {
-        let Scenes::Drawn(drawings) = &mut typed.shell.scenes else {
-            unreachable!("the shell draws");
-        };
-        drawings.pointed = pointed;
-    }
-    for (speech, read) in [(true, true), (false, true), (true, false), (false, false)] {
+    for (speech, meanwhile) in [true, false]
+        .into_iter()
+        .flat_map(|speech| [Moved, ReadLate, Rearranged, Unplugged].map(|then| (speech, then)))
+    {
+        let state = format!("speech {speech}, {meanwhile:?}");
+        COUNTER.set(BASE);
         let now = Instant::now();
         let mut typed = typed_ready(now);
+        let displays = Changed::default();
+        typed
+            .shell
+            .native(NativeEvent::Display(displays.clone()), now);
+        typed.shell.exclusion_turn(now);
         let _ = typed.field(now);
         typed.tick(now);
         let registering = |shell: &Shell, pair| {
@@ -4647,14 +4665,23 @@ fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
         } else {
             registering(&typed.shell, Some(1));
         }
-        if !read {
-            aim(&mut typed, || None);
+        if meanwhile == ReadLate {
+            pointed_by(&mut typed.shell, || None);
         }
         typed.press(WORDS, now);
-        assert!(typed.told_box(now).is_empty(), "the press waits");
-        aim(&mut typed, || {
-            Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6)))
-        });
+        assert!(typed.told_box(now).is_empty(), "{state}: the press waits");
+        COUNTER.set(BASE + 500);
+        if meanwhile == Moved || meanwhile == ReadLate {
+            pointed_by(&mut typed.shell, || {
+                Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6)))
+            });
+        } else {
+            displays.set();
+        }
+        if meanwhile == Rearranged {
+            let next = NativeEvent::Display(Changed::default());
+            typed.shell.native(next, now);
+        }
         let later = now + RECHECK;
         if speech {
             speech_keeps_out(&typed.shell, TurnBlock::Open, now);
@@ -4666,7 +4693,7 @@ fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
             let (Some(chat::compose::Told::Box(BoxTold::Resume(ticket))), []) =
                 (told.pop(), &told[..])
             else {
-                panic!("the pressing box resumes");
+                panic!("{state}: the pressing box resumes");
             };
             let resume = BoxInput::Resume {
                 source: typed.at.expect("the press's source"),
@@ -4675,12 +4702,14 @@ fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
             };
             typed.ask(chat::compose::Input::Box(resume), later);
         }
-        if !read {
-            assert!(refused_with(
-                &typed.told_box(later),
-                Text::TypedScreenFailed
-            ));
-            assert_eq!(typed.turns(), []);
+        if meanwhile != Moved {
+            assert!(!typed.shell.covering(), "{state}: nothing is covered");
+            let told = typed.told_box(later);
+            assert!(
+                refused_with(&told, Text::TypedScreenFailed),
+                "{state}: {told:?}"
+            );
+            assert_eq!(typed.turns(), [], "{state}");
             continue;
         }
         let lease = typed.covered(later);
@@ -4693,14 +4722,48 @@ fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
             },
         ] = &turns[..]
         else {
-            panic!("one pictured turn: {turns:?}");
+            panic!("{state}: one pictured turn: {turns:?}");
         };
         assert_eq!(
-            (release.pointer, release.display),
-            (ReleasePointer(ACROSS), NAMED),
-            "speech {speech}"
+            (release.pointer, release.display, release.t_qpc),
+            (ReleasePointer(ACROSS), NAMED, 1_500),
+            "{state}"
         );
     }
+}
+
+/// A pictured press that doesn't wait is stamped before its pointer is read, however long that
+/// takes, so the brain still refuses a late one. Mutation: stamp it after the pointer.
+#[test]
+fn a_pictured_press_is_stamped_before_its_pointer_is_read() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    pointed_by(&mut typed.shell, || {
+        COUNTER.set(COUNTER.get() + 1_000);
+        Some((ReleasePointer(ACROSS), NAMED))
+    });
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    let turns = typed.turns();
+    let [
+        DataToBrain::TextSubmit {
+            screen: ScreenChoice::Screen(release),
+            ..
+        },
+    ] = &turns[..]
+    else {
+        panic!("one pictured turn: {turns:?}");
+    };
+    assert_eq!(release.t_qpc, u64::try_from(BASE).expect("positive"));
+}
+
+/// The shell reads its pointer as `read` from now on.
+fn pointed_by(shell: &mut Shell, read: fn() -> Option<(ReleasePointer, Option<DisplayId>)>) {
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.pointed = read;
 }
 
 /// Words too long for a pictured frame are refused before anything is covered. Mutation: read

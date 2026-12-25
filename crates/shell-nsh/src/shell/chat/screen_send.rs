@@ -12,6 +12,7 @@ use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin, ThreadId};
 use kumochi_shell_core::custody::{EditorId, SlotKey, Source};
 use kumochi_shell_core::link::Outgoing;
+use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpictured};
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
 use kumochi_shell_core::strings::Text;
@@ -69,8 +70,15 @@ pub(crate) struct ScreenShown {
     pub(crate) gone: Option<Text>,
 }
 
-/// Where a pictured press pointed, and on which display where the system names one.
-pub(super) type Aim = (ReleasePointer, Option<DisplayId>);
+/// What a pictured press pointed at. No `Debug`: it carries where the pointer was.
+pub(super) struct Aim {
+    /// Set once the displays change: the pointer's place may then be another one's.
+    displays: Changed,
+    t_qpc: u64,
+    pointer: ReleasePointer,
+    /// The display the pointer was on, where the system names one.
+    display: Option<DisplayId>,
+}
 
 /// A pictured send from `visit`'s box on `pair`, waiting for its cover and the watch's start.
 /// No `Debug`: it carries the words and where the pointer was.
@@ -85,9 +93,7 @@ pub(super) struct ScreenSend {
     ticked: Ticked,
     /// The check it used: the write goes only while it stands, and Esc gives it back.
     check: ScreenCheck,
-    t_qpc: u64,
-    pointer: ReleasePointer,
-    display: Option<DisplayId>,
+    aim: Aim,
     /// The input counter after the last exclude, once covered.
     excluded_qpc: Option<u64>,
 }
@@ -253,12 +259,31 @@ impl Shell {
         self.chat.0.borrow().compose.covering.is_some()
     }
 
-    /// Where the pointer is now, and on which display; none while it can't be read.
+    /// What a press now points at; none while it can't be read. The stamp comes before the pointer,
+    /// so a slow read can't make an old aim look fresh.
     pub(super) fn aim(&self) -> Option<Aim> {
-        match &self.scenes {
-            Scenes::Drawn(drawings) => (drawings.pointed)(),
-            Scenes::Refused(_) => None,
-        }
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return None;
+        };
+        let displays = self.display.clone()?;
+        let t_qpc = self.input_count()?;
+        let (pointer, display) = (drawings.pointed)()?;
+        Some(Aim {
+            displays,
+            t_qpc,
+            pointer,
+            display,
+        })
+    }
+
+    /// `aim` as its send goes on after a wait, stamped again and never aimed again.
+    pub(super) fn waited(&self, aim: Option<Aim>) -> Option<Aim> {
+        let (aim, t_qpc) = aim.zip(self.input_count())?;
+        Some(Aim { t_qpc, ..aim })
+    }
+
+    fn input_count(&self) -> Option<u64> {
+        self.counter.and_then(|read| u64::try_from(read()).ok())
     }
 
     /// A send custody let go with the check ticked: refused here, or numbered, stamped and covered.
@@ -281,8 +306,9 @@ impl Shell {
             }
         };
         let pair = self.open_session().map(|session| session.generation());
-        let t_qpc = self.counter.and_then(|read| u64::try_from(read()).ok());
-        let (Some(pair), Some(t_qpc), Some((pointer, display))) = (pair, t_qpc, aim) else {
+        // From here on the capture's watch hears a change of displays.
+        let aim = aim.filter(|aim| !aim.displays.is_set());
+        let (Some(pair), Some(aim)) = (pair, aim) else {
             let text = Some(Text::TypedScreenFailed);
             return self.chat.0.borrow_mut().unsent(owed, source.editor, text);
         };
@@ -295,9 +321,7 @@ impl Shell {
             owed,
             ticked,
             check,
-            t_qpc,
-            pointer,
-            display,
+            aim,
             excluded_qpc: None,
         });
         if self
@@ -311,7 +335,7 @@ impl Shell {
     /// Presence is covered for `turn`'s send: the input counter read now, after the last exclude,
     /// stamps it. False, its send refused, when it can't be read; false too once none waits.
     pub(in crate::platform::shell) fn typed_covered(&mut self, turn: u32) -> bool {
-        let read = self.counter.and_then(|read| u64::try_from(read()).ok());
+        let read = self.input_count();
         let mut m = self.chat.0.borrow_mut();
         let Some(send) = (m.compose.covering.as_mut()).filter(|send| send.turn == turn) else {
             return false;
@@ -343,9 +367,7 @@ impl Shell {
             source,
             owed,
             ticked,
-            t_qpc,
-            pointer,
-            display,
+            aim,
             excluded_qpc,
             check,
             ..
@@ -360,7 +382,7 @@ impl Shell {
         else {
             return self.typed_refused(turn, owed, source, lease);
         };
-        let release = ticked.release(lease, t_qpc, excluded_qpc, pointer, display);
+        let release = ticked.release(lease, aim.t_qpc, excluded_qpc, aim.pointer, aim.display);
         let audio = self.link.audio_session();
         let sent = {
             let mut m = self.chat.0.borrow_mut();
