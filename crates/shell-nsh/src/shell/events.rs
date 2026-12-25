@@ -18,7 +18,7 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 use kumochi_shell_core::platform::screen_watch::{Changed, Unstarted};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::kumo::Told;
+use kumochi_shell_core::presence::kumo::{Motion, Told};
 use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::surface::{Receipt, Request, SurfaceId};
 use kumochi_shell_core::presence::wanted::{
@@ -267,6 +267,8 @@ pub(crate) enum NativeEvent {
     Drawable(Backdrop),
     /// The scene palette of the look as shown, Match system resolved.
     Palette(Arc<Theme>),
+    /// How much the system lets drawings move.
+    Motion(Motion),
     /// A drawing's preparation finished off the engine thread.
     Prepared(Box<Completion>),
     /// The wait for this pair's busy narration is over.
@@ -344,6 +346,7 @@ impl fmt::Debug for NativeEvent {
             Self::Woke(_) => "Woke",
             Self::Drawable(_) => "Drawable",
             Self::Palette(_) => "Palette",
+            Self::Motion(_) => "Motion",
             Self::Prepared(_) => "Prepared",
             Self::NarrationRetried(_) => "NarrationRetried",
             Self::KumoApp(..) => "KumoApp",

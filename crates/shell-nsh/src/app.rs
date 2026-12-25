@@ -21,7 +21,7 @@ use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
-use kumochi_shell_core::presence::kumo::Mood;
+use kumochi_shell_core::presence::kumo::{Mood, Motion};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::settings::TaskbarApplication;
@@ -38,7 +38,7 @@ use nsh_core::element::desktop::{
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
     Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
-    run_on_main_thread, signal, spawn, timer, timer_until,
+    reduce_motion, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_core::storage::Storage;
 
@@ -340,6 +340,7 @@ impl Component for EmptyApp {
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
         shown_palette(natives.clone());
+        shown_motion(natives.clone());
         let chat = shell::chat::Chat::new(super::chat_view::local_day);
         let conversation = super::chat_view::Conversation::new(chat.clone());
         let shared_view = surface_view::ViewState::with_chat(
@@ -976,6 +977,19 @@ fn shown_palette(route: Sender<NativeEvent>) {
             Theme::light()
         };
         route.try_send(NativeEvent::Palette(Arc::new(theme))).ok();
+    });
+}
+
+/// Tells the pump how much the system lets drawings move, now and whenever that changes.
+fn shown_motion(route: Sender<NativeEvent>) {
+    let reduced = computed(reduce_motion);
+    effect(move || {
+        let motion = if reduced.get() {
+            Motion::Reduced
+        } else {
+            Motion::Full
+        };
+        route.try_send(NativeEvent::Motion(motion)).ok();
     });
 }
 

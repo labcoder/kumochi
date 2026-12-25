@@ -1137,6 +1137,32 @@ fn onset_installs_once_and_only_accepted_paint_reports_shown() {
 }
 
 #[test]
+fn with_reduce_motion_a_spoken_step_still_waits_for_its_onset_then_appears_finished() {
+    let (mut p, now) = fixture([assignment(LIVE, 0)]);
+    p.set_motion(crate::presenter::Motion::Reduced);
+    begin(&mut p, LIVE, now);
+    let fading = step(
+        r#"{"step":{"id":"s","start":"speech","say":"words","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,10,10],"enter":"fade"}}]}}"#,
+    );
+    let job = only_job(commit_as(&mut p, RUN, LIVE, 0, fading, now).expect("commit"));
+    prepared(&mut p, job, now);
+    let binding = p.conductor_view(now).expect("eligible").binding;
+    let onset = ms(now, 50);
+    let picture = Picture::At(Duration::from_millis(50));
+    owned(&mut p, binding, RouteStamp::Live(7), picture, now);
+    p.advance(GENERATION, ms(now, 49)).expect("before onset");
+    assert_eq!(bound(&p, LIVE), 0);
+    p.advance(GENERATION, onset).expect("onset");
+    assert!(p.sample_at(onset).expect("sample").0.visible);
+    let mut opacity = Vec::new();
+    p.frames.borrow().paint(|frame, _| {
+        opacity.extend(frame.items().iter().map(|item| item.opacity));
+        Ok::<_, ()>(())
+    });
+    assert_eq!(opacity, [1.0]);
+}
+
+#[test]
 fn retirement_clears_onset_and_its_watermark_survives_empty_reads() {
     let (mut p, now) = fixture([assignment(LIVE, 0)]);
     let job = submit(&mut p, LIVE, now);

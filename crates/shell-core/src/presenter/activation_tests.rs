@@ -8,10 +8,11 @@ use std::{
 use kumochi_protocol::message::{ControlToBrain, RunId, SceneFailure, SceneId};
 use kumochi_scene::{Step, limits::MAX_RESIDENT_BYTES, record::Start};
 
-use super::super::{DrawKey, DrawTiming, activation::Shown, scene::Cut};
+use super::super::{DrawKey, DrawTiming, Motion, activation::Shown, scene::Cut};
 use super::{
     GENERATION, LIVE, Presenter, RUN, Shaper, acknowledge, arrive, begin, commit_as, commit_frame,
-    controls, jobs, live, ms, only_admission, only_job, paint_shown, recovering, rect, step,
+    controls, described, jobs, live, ms, only_admission, only_job, paint_shown, recovering, rect,
+    step,
 };
 
 fn prepared(steps: &[(RunId, Step)]) -> (Presenter, Instant) {
@@ -688,6 +689,137 @@ fn recovery_origin_cut_gaps_and_saturated_ends_keep_lifetime_identity() {
     );
     let scene = &presenter.scenes[&LIVE];
     assert_eq!(scene.activation.due(scene.state.view(), 1), Ok(u64::MAX));
+}
+
+/// The live scene's painted items at their last sample: horizontal place, opacity and reveal.
+fn poses(presenter: &Presenter) -> Vec<[f32; 3]> {
+    let mut poses = Vec::new();
+    assert!(!presenter.frames.borrow().paint(|frame, _| {
+        poses.extend(
+            frame
+                .items()
+                .iter()
+                .map(|item| [item.transform.0[4], item.opacity, item.draw]),
+        );
+        Ok::<_, ()>(())
+    }));
+    poses
+}
+
+const DONE: [f32; 3] = [0.0, 1.0, 1.0];
+
+#[test]
+fn reduce_motion_shows_each_step_finished_at_the_start_time_it_has_without_it() {
+    let steps = [
+        r#"{"step":{"id":"lines","put":[{"line":{"id":"a","from":[0,0],"to":[10,0]}},{"line":{"id":"b","from":[0,5],"to":[10,5]}}]}}"#,
+        r#"{"step":{"id":"late","put":[{"shape":{"id":"c","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":400,"delay":100}}]}}"#,
+        r#"{"step":{"id":"after","start":{"after":"late","ms":200},"put":[{"shape":{"id":"d","kind":"rect","box":[0,0,10,10]}}]}}"#,
+    ]
+    .map(|source| (RUN, step(source)));
+    for reduced in [false, true] {
+        let (mut presenter, now) = prepared(&steps);
+        presenter.set_motion(if reduced {
+            Motion::Reduced
+        } else {
+            Motion::Full
+        });
+        // The lines end at 960 ms, then the fade at 1,460, then 200 ms pass.
+        for (index, (start, objects)) in [(0, 2), (960, 3), (1660, 4)].into_iter().enumerate() {
+            let before = u32::try_from(index).expect("index");
+            if let Some(early) = u64::checked_sub(start, 1) {
+                presenter
+                    .advance(GENERATION, ms(now, early))
+                    .expect("early");
+                assert_eq!(bound(&presenter), before, "reduced: {reduced}");
+            }
+            let at = ms(now, start);
+            presenter.advance(GENERATION, at).expect("due");
+            assert_eq!(bound(&presenter), before + 1, "reduced: {reduced}");
+            presenter.sample_at(at).expect("a sample");
+            paint_shown(&mut presenter, at);
+            assert_eq!(poses(&presenter) == vec![DONE; objects], reduced);
+            assert_eq!(presenter.animating(ms(now, start + 150)), !reduced);
+        }
+        assert_eq!(presenter.next_wake(ms(now, 1660)).is_none(), reduced);
+    }
+}
+
+#[test]
+fn turning_reduce_motion_on_finishes_the_drawing_in_place_and_off_moves_only_later_steps() {
+    let moving = step(
+        r#"{"step":{"id":"moving","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":400}},{"anim":{"target":"r","track":"x","ease":"linear","keys":[[0,0],[1000,100]]}}]}}"#,
+    );
+    let next = step(
+        r#"{"step":{"id":"next","put":[{"shape":{"id":"n","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":400}}]}}"#,
+    );
+    let finished = [100.0, 1.0, 1.0];
+    // The first paint comes before the setting changes, or only after it.
+    for painted_first in [true, false] {
+        let (mut presenter, now) = prepared(&[(RUN, moving.clone()), (RUN, next.clone())]);
+        presenter.advance(GENERATION, now).expect("activate");
+        presenter.sample_at(now).expect("a sample");
+        if painted_first {
+            paint_shown(&mut presenter, now);
+        }
+        let changed = ms(now, 100);
+        presenter.sample_at(changed).expect("a sample");
+        assert_ne!(poses(&presenter), [finished]);
+        presenter.set_motion(Motion::Reduced);
+        assert!(presenter.sample_at(changed).expect("a sample").0.changed);
+        assert_eq!(poses(&presenter), [finished], "{painted_first}");
+        assert!(!presenter.animating(changed));
+        // A late first paint moves the next step's start with it, as it does without the setting.
+        paint_shown(&mut presenter, changed);
+        let due = if painted_first { 400 } else { 500 };
+        assert_eq!(presenter.next_wake(changed), Some(ms(now, due)));
+
+        presenter.set_motion(Motion::Full);
+        presenter.sample_at(ms(now, 200)).expect("a sample");
+        assert_eq!(poses(&presenter), [finished], "nothing restarts");
+        presenter.advance(GENERATION, ms(now, due)).expect("next");
+        presenter.sample_at(ms(now, due)).expect("a sample");
+        paint_shown(&mut presenter, ms(now, due));
+        presenter.sample_at(ms(now, due + 200)).expect("a sample");
+        assert_eq!(poses(&presenter), [finished, [0.0, 0.5, 1.0]]);
+    }
+}
+
+#[test]
+fn reduce_motion_outlives_the_connection() {
+    let fading = step(
+        r#"{"step":{"id":"s","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":400}}]}}"#,
+    );
+    let (mut presenter, now) = live();
+    presenter.set_motion(Motion::Reduced);
+    presenter.disconnected();
+    presenter.connected(GENERATION);
+    assert!(described(&mut presenter, &[], now).is_empty());
+    prepare_steps(&mut presenter, now, &[(RUN, fading)]);
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("a sample");
+    assert_eq!(poses(&presenter), [DONE]);
+}
+
+#[test]
+fn reduce_motion_leaves_a_stopped_picture_where_it_stopped() {
+    let moving = step(
+        r#"{"step":{"id":"motion","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,10,10],"enter":"none"}},{"anim":{"target":"r","track":"x","ease":"linear","keys":[[0,0],[1000,100]]}}]}}"#,
+    );
+    let (mut presenter, now) = prepared(&[(RUN, moving)]);
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("a sample");
+    paint_shown(&mut presenter, now);
+    presenter.sample_at(ms(now, 100)).expect("a sample");
+    presenter.stop(RUN, ms(now, 100)).expect("stop");
+    presenter.set_motion(Motion::Reduced);
+    assert!(
+        !presenter
+            .sample_at(ms(now, 200))
+            .expect("a sample")
+            .0
+            .changed
+    );
+    assert_eq!(poses(&presenter), [[10.0, 1.0, 1.0]]);
 }
 
 #[test]

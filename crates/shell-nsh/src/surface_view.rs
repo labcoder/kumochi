@@ -901,11 +901,7 @@ impl Mount {
             visit.is_some_and(|visit| visit.with(Option::is_some))
                 && conversation.is_some_and(Conversation::covered)
         });
-        let room = typing_view::Room::new(
-            &boxed,
-            move || conversation.is_some_and(Conversation::carded),
-            move || tasks.renaming.with(Option::is_some),
-        );
+        let room = typing_view::Room::new(&boxed, move || tasks.renaming.with(Option::is_some));
         let choose = move |tab, intent| {
             if tab == Tab::Tasks && !inactive(Tab::Tasks) {
                 room.show_heading();

@@ -108,11 +108,12 @@ impl Mood {
     }
 }
 
-/// How much Kumo may move: the operating system's reduced-motion setting.
+/// How much Kumo and drawings may move: the operating system's reduced-motion setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
     Full,
-    /// Nothing moves: a mood shows as its static pose, with no blink.
+    /// Nothing moves: a mood shows as its static pose, with no blink, and a drawing's step
+    /// appears finished at its start time.
     Reduced,
 }
 
