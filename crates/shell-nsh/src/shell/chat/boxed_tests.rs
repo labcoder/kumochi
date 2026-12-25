@@ -184,7 +184,7 @@ fn untouched_words_back_from_a_lost_brain_say_their_delivery_is_unknown() {
         let (field, _) = chat.mount(1);
         let cleared = chat.sent(field, "hello");
         if away {
-            let words = String::new();
+            let words = String::new().into();
             let source = cleared;
             assert!(chat.boxed(BoxInput::Leave { source, words }).is_empty());
         }
