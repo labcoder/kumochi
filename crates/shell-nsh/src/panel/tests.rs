@@ -2341,6 +2341,73 @@ fn ctrl_comma_focuses_the_settings_section_from_every_tab() {
     }
 }
 
+/// Fires what `keys` is bound to now, returning what the page does about it.
+fn fire_keys(
+    core: &mut Core<TextEngine>,
+    items: &mut Vec<MountItem>,
+    keys: &str,
+) -> Vec<MountItem> {
+    let stroke = Keystroke::parse(keys, Os::Windows).expect("a shortcut");
+    let binding = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Keymap(map) => Some(map),
+            _ => None,
+        })
+        .and_then(|map| map.find(stroke, false, false).fired())
+        .unwrap_or_else(|| panic!("{keys} is bound"));
+    assert!(core.component_event(
+        ROOT_ID,
+        EventKind::KeyCommand,
+        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+    ));
+    let next = core.commit().map_or_default(|batch| batch.items);
+    items.extend(next.iter().cloned());
+    next
+}
+
+#[test]
+fn ctrl_tab_steps_through_the_settings_sections_and_wraps() {
+    let (mut core, mut items) = mount_panel::<true>();
+    let focused = |next: &[MountItem]| {
+        next.iter().find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        focused(&fire_keys(&mut core, &mut items, "ctrl+tab")),
+        None,
+        "Chat shows"
+    );
+
+    activate_tab(&mut core, tab_node(&items, "Settings"));
+    items.extend(core.commit().expect("Settings").items);
+    for (keys, section) in [
+        ("ctrl+tab", "Connections"),
+        ("ctrl+shift+tab", "Appearance"),
+        ("ctrl+shift+tab", "General"),
+        ("ctrl+shift+tab", "About"),
+        ("ctrl+tab", "General"),
+    ] {
+        let next = fire_keys(&mut core, &mut items, keys);
+        let tab = tab_node(&items, section);
+        assert_eq!(focused(&next), Some(tab), "{keys} to {section}");
+        assert!(
+            next.iter().any(|item| matches!(
+                item,
+                MountItem::ViewProps { id, props }
+                    if *id == tab && props.accessibility.state.selected
+            )),
+            "{section} shows"
+        );
+    }
+}
+
 #[test]
 fn switching_tabs_keeps_the_edited_field_mounted() {
     let (mut core, initial) = mount_panel::<true>();
@@ -5261,7 +5328,7 @@ fn a_custom_bar_position_can_be_replaced_by_its_nearest_named_anchor() {
     }
 }
 
-fn choose_bar_position(
+pub(super) fn choose_bar_position(
     core: &mut Core<TextEngine>,
     items: &mut Vec<MountItem>,
     trigger: NodeId,

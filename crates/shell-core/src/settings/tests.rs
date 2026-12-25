@@ -1078,6 +1078,29 @@ fn a_frame_rate_answer_completes_no_field() {
 }
 
 #[test]
+fn a_refused_frame_rate_cap_is_told_until_one_is_kept() {
+    use kumochi_protocol::message::UserError;
+
+    let mut settings = connected();
+    let rate = MaxFrameRate::cap(60).expect("a cap");
+    assert!(!settings.frame_rate_saving());
+    assert!(settings.send_max_frame_rate(rate, |_| true));
+    assert!(settings.frame_rate_saving());
+    let refused = UserError::from(ErrorKey::SettingsRefused);
+    assert_eq!(settings.error(refused.clone()), None);
+    assert_eq!(settings.frame_rate_error(), Some(&refused));
+    let answer = view("Kumo", Some("Oscar"));
+    assert_eq!(settings.set_view(answer.clone(), Update::Answer), None);
+    assert!(!settings.frame_rate_saving());
+    assert_eq!(settings.frame_rate_error(), Some(&refused), "still unsaved");
+    assert!(settings.send_max_frame_rate(rate, |_| true));
+    let mut kept = answer;
+    kept.max_frame_rate = rate;
+    assert_eq!(settings.set_view(kept, Update::Answer), None);
+    assert_eq!(settings.frame_rate_error(), None);
+}
+
+#[test]
 fn a_second_frame_rate_choice_before_the_answer_is_sent() {
     let mut settings = connected();
     let rate = MaxFrameRate::cap(144).expect("a cap");

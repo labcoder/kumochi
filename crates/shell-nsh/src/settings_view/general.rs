@@ -1,9 +1,11 @@
-//! Settings → General: names, language, position, taskbar and Quit, as Paper lays them out.
+//! Settings → General: names, language, position, taskbar, frame rates and Quit, as Paper lays
+//! them out.
 
 use std::fmt;
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
-use kumochi_protocol::message::{DockPosition, HelpError, MAX_HELP_CHARS, UserError};
+use kumochi_protocol::message::{DockPosition, HelpError, MAX_HELP_CHARS, MaxFrameRate, UserError};
+use kumochi_shell_core::presence::frame_rate;
 use kumochi_shell_core::settings::{DockPositionPicker, Field, Settings as Prefs, TaskbarChoice};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
@@ -22,6 +24,7 @@ use crate::platform::{Login as _, LoginState, LoginWords, Os};
 use crate::ui::button::{Kind, action, action_with_focus};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
+use crate::ui::kumo::view::refresh;
 use crate::ui::setting::{Placement, field_height, row, row_with_placement, saving_notes, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
@@ -39,12 +42,26 @@ pub(crate) struct GeneralDisplay {
     pub(crate) position: Option<usize>,
     pub(crate) nearest_position: Option<Text>,
     pub(crate) position_save: Preference<()>,
+    /// The dock didn't go where it was asked.
+    pub(crate) position_failed: bool,
+    pub(crate) frame_rate: FrameRateDisplay,
     pub(crate) quit_warning: Preference<bool>,
     pub(crate) quit_action: QuitAction,
     pub(crate) login: LoginDisplay,
     pub(crate) taskbar: Option<TaskbarDisplay>,
     /// Why the brain refused Kumo's frame rate.
     pub(crate) rate_error: Option<UserError>,
+}
+
+/// The Max frame rate row: the drawings' cap, not Kumo's rate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FrameRateDisplay {
+    /// The newest choice, queued or saved, as a place in the list; none until it's read.
+    pub(crate) choice: Option<usize>,
+    /// The saved cap, which drawings keep to now.
+    pub(crate) cap: MaxFrameRate,
+    pub(crate) saving: bool,
+    pub(crate) error: Option<UserError>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -185,6 +202,15 @@ impl GeneralDisplay {
                     .and_then(|_| prefs.notice().cloned()),
                 ..Preference::default()
             },
+            position_failed: false,
+            frame_rate: FrameRateDisplay {
+                choice: prefs
+                    .max_frame_rate_choice()
+                    .map(|_| prefs.frame_rate_index()),
+                cap: prefs.view().map_or_default(|view| view.max_frame_rate),
+                saving: prefs.frame_rate_saving(),
+                error: prefs.frame_rate_error().cloned(),
+            },
             quit_action,
             login: LoginDisplay::default(),
             quit_warning: Preference {
@@ -225,6 +251,7 @@ pub(crate) enum GeneralPress {
     Name(Field, NameInput),
     Help(HelpInput),
     Position(DockPosition),
+    FrameRate(MaxFrameRate),
     Taskbar(TaskbarChoice),
     Quit,
     CancelQuit(Ticket),
@@ -270,6 +297,7 @@ impl fmt::Debug for GeneralPress {
             Self::Name(field, NameInput::Save) => write!(f, "Name({field:?}, Save)"),
             Self::Help(input) => write!(f, "Help({input:?})"),
             Self::Position(position) => write!(f, "Position({position:?})"),
+            Self::FrameRate(rate) => write!(f, "FrameRate({rate:?})"),
             Self::Taskbar(choice) => write!(f, "Taskbar({choice:?})"),
             Self::Quit => f.write_str("Quit"),
             Self::CancelQuit(_) => f.write_str("CancelQuit"),
@@ -307,6 +335,7 @@ pub(super) fn content(
     let cancel = strings.get(Text::SettingsCancelQuit);
     let offered = computed(move || screen.with(|s| s.general.quit_action));
     let taskbar_press = press.clone();
+    let rate_press = press.clone();
     view()
         .child(title(strings.get(Text::General)))
         .child(caption(strings.get(Text::SettingsSaveHelp)))
@@ -320,6 +349,7 @@ pub(super) fn content(
             move || taskbar(screen, taskbar_press.clone()),
         ))
         .child(super::frame_rate(screen, appearance, save))
+        .child(max_frame_rate(screen, rate_press))
         .child(when(move || screen.with(|s| s.general.login.offered), {
             let press = press.clone();
             move || open_at_login(screen, press.clone())
@@ -513,13 +543,20 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
         .iter()
         .map(|(_, text)| strings.nearest_dock_preset(*text));
     let longest = hints.max_by_key(String::len).unwrap_or_default();
-    let kept = [help.clone(), longest];
+    let unmoved = strings.get(Text::SettingsPositionUnavailable);
+    let kept = [help.clone(), longest, unmoved.clone()];
     let nearest = computed(move || screen.with(|s| s.general.nearest_position));
     let notes = caption(move || {
         let hint = nearest.get().map(|near| strings.nearest_dock_preset(near));
         hint.unwrap_or_else(|| help.clone())
     });
-    let status = move || screen.with(|s| feedback(&s.general.position_save));
+    let status = move || {
+        screen.with(|s| {
+            let general = &s.general;
+            feedback(&general.position_save)
+                .or_else(|| general.position_failed.then(|| unmoved.clone()))
+        })
+    };
     let notes = saving_notes(notes, status, kept);
     row(label.clone(), notes, move |notes| {
         dropdown(
@@ -535,6 +572,57 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
             move |place| {
                 if let Some((position, _)) = options.get(place) {
                     press(GeneralPress::Position(*position));
+                }
+            },
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
+}
+
+/// The cap on how fast drawings animate, and the rate it comes to on this window's display.
+fn max_frame_rate(
+    screen: Signal<Screen>,
+    press: impl Fn(GeneralPress) + 'static,
+) -> impl IntoElement {
+    let strings = catalog();
+    let label = strings.get(Text::MaxFrameRate);
+    let titles = Prefs::frame_rate_options()
+        .map(|rate| match rate.fps() {
+            Some(fps) => fps.to_string(),
+            None => strings.get(Text::FrameRateAutomatic),
+        })
+        .collect();
+    let help = move || {
+        let assistant = screen.with(|s| s.general.assistant_saved.clone());
+        catalog().with_names(Text::MaxFrameRateHelp, &assistant)
+    };
+    let drawn = computed(move || {
+        let cap = screen.with(|s| s.general.frame_rate.cap);
+        catalog().frame_rate(frame_rate::effective(cap, refresh()))
+    });
+    let notes = view()
+        .child(caption(help))
+        .child(caption(move || drawn.get()));
+    let status = move || {
+        screen.with(|s| {
+            let rate = &s.general.frame_rate;
+            if rate.saving {
+                return Some(catalog().get(Text::SettingsSaving));
+            }
+            rate.error.as_ref().map(|error| catalog().error(error))
+        })
+    };
+    let notes = saving_notes(notes, status, []);
+    row(label.clone(), notes, move |notes| {
+        dropdown(
+            label,
+            titles,
+            None,
+            move || screen.with(|s| s.general.frame_rate.choice),
+            move || screen.with(|s| s.appearance_generation.is_none()),
+            move |place| {
+                if let Some(rate) = Prefs::frame_rate_at(place) {
+                    press(GeneralPress::FrameRate(rate));
                 }
             },
         )

@@ -230,6 +230,36 @@ fn asking_shows_nothing_and_only_a_confirmed_place_says_where() {
 }
 
 #[test]
+fn a_move_that_didn_t_happen_is_told_until_asked_again() {
+    let now = Instant::now();
+    let due = now + ANSWER;
+
+    let (mut binding, mut dock) = bound(now);
+    let a = dock.want(A, &mut binding, now).expect("asked");
+    assert!(!dock.failed(), "asked, not failed");
+    let failed = a.answer(Outcome::Failed(Failure::Os));
+    assert_eq!(dock.receipt(failed, &mut binding, now), None);
+    assert!(dock.failed());
+    let again = dock.want(B, &mut binding, now).expect("asked again");
+    assert!(!dock.failed(), "a new ask");
+    assert_eq!(dock.receipt(again.answer(DONE), &mut binding, now), None);
+    assert!(!dock.failed());
+
+    dock.want(A, &mut binding, now).expect("asked");
+    let hide = dock.overdue(&mut binding, due).expect("a hide behind it");
+    assert!(dock.failed(), "unanswered");
+    assert_eq!(dock.receipt(hide.answer(DONE), &mut binding, due), None);
+    assert!(dock.failed(), "hiding it isn't moving it");
+
+    let (mut binding, mut dock) = bound(now);
+    let a = dock.want(A, &mut binding, now).expect("asked");
+    let gone = a.answer(Outcome::Failed(Failure::Gone));
+    assert_eq!(dock.receipt(gone, &mut binding, now), None);
+    assert_eq!(dock.want(B, &mut binding, now), None, "stopped");
+    assert!(dock.failed(), "it never moves again");
+}
+
+#[test]
 fn a_failed_hide_leaves_the_dock_uncertain_and_asked_again() {
     let now = Instant::now();
     let (mut binding, mut dock) = bound(now);

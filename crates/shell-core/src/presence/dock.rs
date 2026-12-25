@@ -28,6 +28,8 @@ pub struct Dock {
     /// The one request out, and when it's due: a `Hide`, an undo, is never due.
     out: Option<(Request, Option<Instant>)>,
     shown: Shown,
+    /// The newest place asked for failed or went unanswered.
+    failed: bool,
     /// The surface refused or went, or the shell quits: nothing more is asked.
     stopped: bool,
     /// A pull of Kumo holds the dock where it is: the newest want waits for its end.
@@ -41,6 +43,7 @@ impl Dock {
             want: None,
             out: None,
             shown: Shown::Hidden,
+            failed: false,
             stopped: false,
             held: false,
         }
@@ -65,6 +68,8 @@ impl Dock {
         now: Instant,
     ) -> Option<Request> {
         self.want = Some(Op::Place(position));
+        // A stopped dock never moves again, so what failed stays said.
+        self.failed &= self.stopped;
         self.send(binding, now)
     }
 
@@ -85,6 +90,9 @@ impl Dock {
             && request.surface == receipt.surface
         {
             self.out = None;
+            if let Op::Place(_) = request.op {
+                self.failed = receipt.outcome != Outcome::Done;
+            }
             self.shown = match (receipt.outcome, request.op) {
                 (Outcome::Done, Op::Place(position)) => Shown::At(position),
                 (Outcome::Done, _) => Shown::Hidden,
@@ -107,6 +115,7 @@ impl Dock {
             return None;
         }
         self.out = None;
+        self.failed = true;
         self.shown = Shown::Uncertain;
         self.want.get_or_insert(Op::Hide);
         self.send(binding, now)
@@ -127,6 +136,11 @@ impl Dock {
 
     pub fn shown(&self) -> Shown {
         self.shown
+    }
+
+    /// Whether the dock didn't go where it was last asked, until it's asked again or gets there.
+    pub fn failed(&self) -> bool {
+        self.failed
     }
 
     /// A release from the saved place is current only while no newer placement owns it.

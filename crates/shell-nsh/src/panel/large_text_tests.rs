@@ -10,8 +10,8 @@ use kumochi_protocol::message::{
     AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
     DataToShell, DeliveryProof, DockEdge, DockPosition, Effort, ErrorKey, EventId, GitHubView,
     HelpInstructions, HistoryFailure, HistoryFailureCause, KeyView, LocalModelId, LocalServer,
-    LoopbackAddress, MicrophoneId, ModelName, PageEvent, PageEventKind, PageOf, Permille,
-    SettingsView, SttUnload, ThreadId, UserError, UserName,
+    LoopbackAddress, MaxFrameRate, MicrophoneId, ModelName, PageEvent, PageEventKind, PageOf,
+    Permille, SettingsView, SttUnload, ThreadId, UserError, UserName,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
@@ -29,6 +29,7 @@ use kumochi_shell_core::settings::{
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{Group, List, Pending};
 use nsh_core::element::AnyElement;
+use nsh_core::keymap::Keystroke;
 
 use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowKind, WindowOptions};
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
@@ -36,18 +37,19 @@ use nsh_core::tailwind::state;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     Accessibility, AccessibilityRole, Bounds, Checked, Command, Core, EdgeInsets, EventKind,
-    EventPayload, MountItem, NodeId, Points, Size, ViewKind,
+    EventPayload, MountItem, NodeId, PayloadValue, Points, ROOT_ID, Size, ViewKind,
 };
 
-use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
+use super::tests::{activate_tab, choose_bar_position, path_from_root, ring_fault, tab_node};
 use super::*;
 use crate::platform::chat_view::Conversation;
 use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::quit_question::QuitQuestion;
 use crate::platform::settings_view::{
-    AboutDisplay, Document, GeneralDisplay, LoginBusy, LoginDisplay, NameDisplay, Preference,
-    PrivacyDisplay, TaskbarDisplay, TaskbarSaveNotice, VoiceDisplay,
+    AboutDisplay, Document, FrameRateDisplay, GeneralDisplay, GeneralPress, LoginBusy,
+    LoginDisplay, NameDisplay, Preference, PrivacyDisplay, TaskbarDisplay, TaskbarSaveNotice,
+    VoiceDisplay,
 };
 use crate::platform::shell::SettingsPress;
 use crate::platform::shell::chat::compose::{Asking, Composer};
@@ -134,6 +136,14 @@ fn opened(state: ViewState, to: impl FnOnce(&mut Navigation) -> Focus) -> impl I
     bodies
 }
 
+/// A frame rate cap as read: Automatic.
+fn rate_read() -> FrameRateDisplay {
+    FrameRateDisplay {
+        choice: Some(0),
+        ..FrameRateDisplay::default()
+    }
+}
+
 fn settings() -> Settings {
     const BYTES: [u64; 2] = [670_478_772, 65_051_089];
     let (_, other) = SHOWN.get();
@@ -180,6 +190,7 @@ fn settings() -> Settings {
             user: name("Sam"),
             assistant_saved: "Kumo".to_owned(),
             position: Some(0),
+            frame_rate: rate_read(),
             quit_warning: on(),
             login: LoginDisplay {
                 offered: true,
@@ -1868,6 +1879,101 @@ fn a_control_is_described_by_its_status_alone() {
     assert_eq!(page.description(&microphone), Some(whole));
 }
 
+/// Max frame rate says what it limits and what that comes to, apart from Kumo's own rate, and a
+/// pick by keyboard asks for that cap.
+#[test]
+fn max_frame_rate_says_it_limits_drawings_and_takes_a_pick_by_keyboard() {
+    const HELP: &str = "Limits how fast drawings on your screen animate. Kumo has his own setting.";
+    let mut page = Saving::open(Section::General, 920.0, 1.0);
+    let label = catalog().get(Text::MaxFrameRate);
+    for words in [
+        label.as_str(),
+        HELP,
+        "Drawing at 60 frames a second on this display.",
+        &catalog().get(Text::AppearanceKumoRate),
+    ] {
+        page.says(words);
+    }
+    assert_eq!(page.faults, [""; 0]);
+    let said = page.description(&label).expect("described");
+    assert!(said.contains(HELP), "{said}");
+
+    let sent = SENT.take().expect("a mounted panel");
+    while sent.try_recv().is_ok() {}
+    let (trigger, _) = page.named(AccessibilityRole::Combobox, &label);
+    assert!(page.page.takes_focus(trigger));
+    let mut items = std::mem::take(&mut page.page.items);
+    choose_bar_position(
+        &mut page.page.core,
+        &mut items,
+        trigger,
+        nsh_core::platform::Os::Windows,
+        &["down", "down", "enter"],
+    );
+    page.page.items = items;
+    page.page.settle();
+    let presses: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+        .filter_map(|event| match event {
+            NativeEvent::Typing(TypingEvent::Settings(_, SettingsPress::General { press, .. })) => {
+                Some(press)
+            }
+            _ => None,
+        })
+        .collect();
+    let thirty = MaxFrameRate::cap(30).expect("a cap");
+    assert_eq!(presses, [GeneralPress::FrameRate(thirty)]);
+}
+
+/// A dock that didn't move is said under Bar position, whole at any size.
+#[test]
+fn bar_position_says_the_dock_didn_t_move() {
+    let words = catalog().get(Text::SettingsPositionUnavailable);
+    for (width, scale) in [(426.0, 2.25), (520.0, 2.25), (520.0, 1.0)] {
+        let mut page = Saving::open(Section::General, width, scale);
+        page.show(|s| Arc::make_mut(&mut s.general).position_failed = true);
+        page.says(&words);
+        let bar = catalog().get(Text::SettingsBarPosition);
+        assert_eq!(page.description(&bar).as_deref(), Some(words.as_str()));
+        assert_eq!(page.faults, [""; 0]);
+    }
+}
+
+/// Behind a question, Ctrl+Tab leaves Settings where it is.
+#[test]
+fn ctrl_tab_changes_nothing_behind_a_question() {
+    let mut page = Page::mount((Section::Privacy, false), 520.0, 1.0, false);
+    page.press("Clear…");
+    page.question("Clear Kumo’s chat?");
+    let privacy = tab_node(&page.items, "Privacy");
+    let keys = page.items.iter().rev().find_map(|item| match item {
+        MountItem::Keymap(map) => Some(Arc::clone(map)),
+        _ => None,
+    });
+    let stroke = Keystroke::parse("ctrl+tab", nsh_core::platform::Os::Windows).expect("a key");
+    let binding = keys
+        .and_then(|map| map.find_at(ROOT_ID, stroke, false, true, false).fired())
+        .expect("bound");
+    let before = page.items.len();
+    assert!(page.core.component_event(
+        ROOT_ID,
+        EventKind::KeyCommand,
+        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+    ));
+    page.settle();
+    assert!(
+        !page.items[before..].iter().any(|item| matches!(
+            item,
+            MountItem::Command {
+                command: Command::Focus,
+                ..
+            }
+        )),
+        "nothing behind it takes the focus"
+    );
+    assert_eq!(tab_node(&page.items, "Privacy"), privacy);
+    page.question("Clear Kumo’s chat?");
+}
+
 /// What the taskbar last did stays said until the next save shows, so its row doesn't change
 /// height for a save's first moments.
 #[test]
@@ -1945,7 +2051,7 @@ fn no_row_keeps_an_empty_line_at_rest() {
                 }
             }
             let expected = match section {
-                Section::General => 8,
+                Section::General => 9,
                 Section::Voice => 4,
                 _ => 1,
             };

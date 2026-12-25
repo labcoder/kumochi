@@ -14,8 +14,8 @@ use nsh_core::LiveRegion;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
-    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
-    scroll, view, when,
+    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, on_key,
+    px, scroll, view, when,
 };
 use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
@@ -57,7 +57,7 @@ use crate::words::catalog;
 pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
 #[cfg(test)]
-pub(crate) use general::NameDisplay;
+pub(crate) use general::{FrameRateDisplay, NameDisplay};
 pub(crate) use general::{
     GeneralDisplay, GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput, TaskbarDisplay,
     TaskbarSaveNotice,
@@ -192,6 +192,19 @@ pub(super) fn content(
         control.focus();
         row.set(None);
     });
+    // Ctrl+Tab and Ctrl+Shift+Tab step through the sections, wrapping, to the one then focused.
+    for (keys, step) in [("ctrl+tab", 1), ("ctrl+shift+tab", SECTIONS.len() - 1)] {
+        let select = select.clone();
+        on_key(keys, move |_| {
+            if !visible() {
+                return;
+            }
+            let at = SECTIONS.iter().position(|(shown, _)| *shown == section());
+            let (next, _) = SECTIONS[(at.unwrap_or_default() + step) % SECTIONS.len()];
+            select(next);
+            focus_section(refs, next);
+        });
+    }
     let Settings {
         screen,
         appearance,

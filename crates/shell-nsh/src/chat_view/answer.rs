@@ -54,7 +54,7 @@ const PROSE: [TextViewPart; 2] = [TextViewPart::Paragraph, TextViewPart::Heading
 
 /// What an answer says about the last press in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Note {
+pub(crate) enum Note {
     Copied,
     CopyFailed,
     LinkRefused,
@@ -64,14 +64,14 @@ pub(super) enum Note {
 /// A note, how many have shown, so an older note's timer can't clear a newer one, and how long
 /// each lasts.
 #[derive(Clone, Copy)]
-pub(super) struct Notes(Signal<(u64, Option<Note>)>, Duration);
+pub(crate) struct Notes(Signal<(u64, Option<Note>)>, Duration);
 
 impl Notes {
-    pub(super) fn new(lasts: Duration) -> Self {
+    pub(crate) fn new(lasts: Duration) -> Self {
         Self(signal((0, None)), lasts)
     }
 
-    pub(super) fn note(self) -> Option<Note> {
+    pub(crate) fn note(self) -> Option<Note> {
         self.0.with(|(_, note)| *note)
     }
 
@@ -829,7 +829,7 @@ fn open(url: &str, notes: Notes) {
     }));
 }
 
-pub(super) fn copy(words: String, notes: Notes) {
+pub(crate) fn copy(words: String, notes: Notes) {
     let written = set_clipboard_text(words);
     drop(spawn(async move {
         notes.show(match written.await {

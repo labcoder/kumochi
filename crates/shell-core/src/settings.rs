@@ -264,7 +264,8 @@ pub struct Settings {
     view_generation: Option<u64>,
     notice: Option<UserError>,
     notice_slot: Option<Slot>,
-    /// Why the microphone's and each appearance setting's last save was refused, until one is kept.
+    /// Why the last save of the microphone, the frame rate cap and each appearance setting was
+    /// refused, until one is kept.
     refusals: Vec<(Slot, UserError)>,
     taskbar_refusal: Option<TaskbarRefusal>,
     assistant: FieldState,
@@ -865,6 +866,16 @@ impl Settings {
         queued.or(self.view.as_ref().map(|view| view.max_frame_rate))
     }
 
+    pub fn frame_rate_saving(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.slot, Slot::FrameRate(_)))
+    }
+
+    pub fn frame_rate_error(&self) -> Option<&UserError> {
+        self.refusal(|slot| matches!(slot, Slot::FrameRate(_)))
+    }
+
     /// Sends a new frame rate cap unless it's the newest one, queued or saved. It shows once the
     /// brain answers.
     pub fn send_max_frame_rate(
@@ -1176,7 +1187,10 @@ impl Settings {
         self.notice = Some(error.clone());
         self.notice_slot = failed;
         let slot = failed?;
-        if matches!(slot, Slot::Microphone | Slot::Appearance(_)) {
+        if matches!(
+            slot,
+            Slot::Microphone | Slot::FrameRate(_) | Slot::Appearance(_)
+        ) {
             self.forget_refusal(slot);
             self.refusals.push((slot, error.clone()));
         }

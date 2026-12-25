@@ -835,6 +835,7 @@ texts! {
     TaskbarRemoveFailed => "taskbar-remove-failed",
     TaskbarUnconfirmed => "taskbar-unconfirmed",
     MaxFrameRate => "settings-max-frame-rate",
+    MaxFrameRateHelp => "settings-max-frame-rate-help",
     FrameRateAutomatic => "settings-frame-rate-automatic",
     DefaultModel => "settings-default-model",
     ModelOnConnection => "settings-model-on-connection",

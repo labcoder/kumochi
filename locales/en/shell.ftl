@@ -908,6 +908,7 @@ taskbar-add-failed = Couldn't add to the taskbar.
 taskbar-remove-failed = Couldn't remove the taskbar button.
 taskbar-unconfirmed = Couldn't confirm the taskbar change.
 settings-max-frame-rate = Max frame rate
+settings-max-frame-rate-help = Limits how fast drawings on your screen animate. { $assistant } has his own setting.
 settings-frame-rate-automatic = Automatic
 settings-frame-rate-now = Drawing at { $fps } frames a second on this display.
 settings-default-model = Model

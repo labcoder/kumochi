@@ -44,9 +44,10 @@ mod answer;
 mod card;
 #[path = "chat_view/clip.rs"]
 mod clip;
-pub(crate) use answer::{LINK_SCHEMES, plain};
+pub(crate) use answer::{LINK_SCHEMES, Note, Notes, copy, plain};
 pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
+pub(crate) use row::COPIED_FOR;
 pub(crate) use row::under_newest;
 #[path = "chat_view/lightbox.rs"]
 mod lightbox;

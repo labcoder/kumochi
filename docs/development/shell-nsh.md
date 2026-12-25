@@ -689,7 +689,8 @@ opened it (`Shell::settings_picker`), and is dropped once that settings host is 
 admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
 its setting (OSC-1539). About (`settings_view::about`) shows a large Kumo who smiles, blinks and
-hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, and links: Help and Source
+hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, the build id (`BUILD_ID`) with the chat's
+Copy button, and links: Help and Source
 code open their web addresses from the constants file. Under them, Licenses and notices
 (`ui::disclosure`, the activity row's line too) opens a list of the packaged files in
 `constants::DOCUMENTS`: Kumochi's license, the generated `third-party.txt`, and the license of each
@@ -708,8 +709,14 @@ shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and t
 order (stop, clear, then dismiss); the help box, which saves on leaving it, holds its own draft
 in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
 `MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
-alone; Bar position, which takes the tray's position path and so moves the dock; and Quit, the
-tray's quit with its working-task question. The shared Settings picker projection separates exact named positions from custom
+alone; Bar position, which takes the tray's position path and so moves the dock, and says so when
+the dock didn't get there (`presence::dock::Dock::failed`: a placement failed or unanswered); Kumo's
+frame rate and, apart from it, Max frame rate, which paces only the drawings and shows the rate
+that comes to on the window's display; and Quit, the
+tray's quit with its working-task question.
+Ctrl+Tab and Ctrl+Shift+Tab step through the sections from either Settings host. Each of
+Settings' own questions binds them too (`ui::question::hold_section_keys`), so the page behind it
+stays. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's

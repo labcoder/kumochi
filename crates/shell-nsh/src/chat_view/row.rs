@@ -45,7 +45,7 @@ mod writing;
 /// The group a message's row makes, so its Copy shows under the pointer anywhere on the row.
 const MESSAGE: &str = "message";
 /// How long Copy reads what the clipboard did.
-const COPIED_FOR: Duration = Duration::from_millis(1400);
+pub(crate) const COPIED_FOR: Duration = Duration::from_millis(1400);
 /// A failed bubble's fill, as a share of a sent one's; its words keep their full contrast.
 const FAILED_FILL: f32 = 0.5;
 

@@ -4,7 +4,8 @@
 use nsh_base::{dialog, theme};
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, ParentElement,
-    Styled, View, after_render, element_ref, px, relative, scroll, signal, view, watch_scroll,
+    Styled, View, after_render, element_ref, on_key, px, relative, scroll, signal, view,
+    watch_scroll,
 };
 
 use super::button::{Kind, action};
@@ -12,6 +13,14 @@ use super::control::{RING_REACH, focus_ring};
 use super::setting::large_text;
 use super::text::heading;
 use super::theme::{Size, length};
+
+/// Keeps Ctrl+Tab from stepping Settings' sections behind one of its own questions, for as long
+/// as the caller's owner lives: the newest binding of a key wins. Only Settings' questions call
+/// it, as another surface's may stay mounted while hidden.
+pub(crate) fn hold_section_keys() {
+    on_key("ctrl+tab", |_| {});
+    on_key("ctrl+shift+tab", |_| {});
+}
 
 /// Asks `title` with `body` under it. Escape and Cancel call `close`; the backdrop takes presses
 /// and does nothing with them. `answer` is the destructive button's label, disabled while
