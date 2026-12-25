@@ -158,7 +158,9 @@ for a scene outside that set, including one whose begin the brain dropped unwrit
 it never falls back and never paints, and a commit without a promise there reserves nothing.
 A run stopped
 by Esc or by the brain's revoke releases its narration at its exact `RunEnd` without waiting
-for a UI pass.
+for a UI pass. Its steps have no sentence left to wait for, so the stop wakes the presenter and
+each takes its authored timing at once, unless its drawing was stopped too or the data reader saw
+its scene go.
 An explicitly stopped run's commit, after Esc or the brain's revoke alike, can still reach the
 reader after the next run has been named or stopped. The commit goes to the stopped scene mirror; a matching
 announcement returns credit once without binding or sending a speech decision. The

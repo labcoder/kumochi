@@ -106,7 +106,7 @@ pub(super) fn section(
                 view()
                     .gap(px(4.0))
                     .child(caption(catalog().get(Text::LocalSwitching)))
-                    .child(caption(catalog().get(Text::LocalUse)))
+                    .child(caption(catalog().with_app(Text::LocalUse)))
                     .children(offered.then(|| pictures(screen, server, screenshots.clone())))
             })
         }))
