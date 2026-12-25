@@ -77,6 +77,8 @@ pub(super) struct Pointer {
     lease: RefCell<Option<Hold>>,
     /// The keys' kept Esc was noted: once, though their proxy may outlive the note.
     noted: Cell<bool>,
+    /// How many steps are running, one inside another: letting go of capture sends its loss at once.
+    steps: Cell<u32>,
 }
 
 impl Pointer {
@@ -99,7 +101,20 @@ impl Pointer {
             rules: PeekPointer::default(),
             lease: RefCell::default(),
             noted: Cell::new(false),
+            steps: Cell::new(0),
         }
+    }
+
+    /// Runs one `step` of the pointer, and fits the dock once the outermost has delivered what it
+    /// had: a click or a drop counts only on the dock it was made on.
+    fn step<T>(&self, step: impl FnOnce() -> T) -> T {
+        self.steps.set(self.steps.get() + 1);
+        let done = step();
+        self.steps.set(self.steps.get() - 1);
+        if self.steps.get() == 0 {
+            self.fit();
+        }
+        done
     }
 
     pub(super) fn set(&self, geometry: Option<DockGeometry>) {
@@ -218,7 +233,7 @@ impl Pointer {
     }
 
     /// Fits the dock to its sizes if they changed while the pointer held it and it has let go.
-    pub(super) fn fit(&self) {
+    fn fit(&self) {
         if self.geometry.get().is_some_and(|g| self.area(g) != g.area) {
             super::place_again();
         }
@@ -234,12 +249,10 @@ impl Pointer {
 
     /// Ends Kumo's pull, or a press that still waits for its grant: whether there was one.
     pub(super) fn cancel_pull(&self) -> bool {
-        let Some(ended) = self.rules.pulled(Event::SourceClosed) else {
-            return false;
-        };
-        self.end_pull(ended);
-        self.fit();
-        true
+        self.step(|| {
+            let ended = self.rules.pulled(Event::SourceClosed);
+            ended.map(|ended| self.end_pull(ended)).is_some()
+        })
     }
 
     /// Tells how the pull ended and gives the pointer and Esc back. A release can drop him, so it
@@ -380,6 +393,10 @@ impl Pointer {
     /// The pump admitted the press `stamp` on Kumo: takes the pointer and plain Esc for it if it
     /// still waits and nothing queued ends it, else aborts it. A stale grant does nothing.
     pub(super) fn grant_pull(&self, hwnd: HWND, stamp: u64) {
+        self.step(|| self.granted(hwnd, stamp));
+    }
+
+    fn granted(&self, hwnd: HWND, stamp: u64) {
         if !self.rules.asked(stamp) {
             return;
         }
@@ -566,6 +583,10 @@ impl Pointer {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
+        self.step(|| self.dispatch(hwnd, msg, wparam, lparam))
+    }
+
+    fn dispatch(&self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         let stamp = self.rules.held_stamp();
         let held = stamp.is_some();
         let escape = self.keys.plain_escape(msg, wparam);
@@ -881,6 +902,8 @@ pub(super) mod native {
         pub(in crate::platform::windows::dock) static TIMER: Cell<Option<usize>> = const { Cell::new(None) };
         pub(in crate::platform::windows::dock) static SAMPLE: Cell<Option<bool>> = const { Cell::new(Some(true)) };
         pub(in crate::platform::windows::dock) static REAL_MOUSE: Cell<bool> = const { Cell::new(true) };
+        /// Letting go of capture sends the window its loss at once, as Windows does.
+        pub(in crate::platform::windows::dock) static TELL_LOSS: Cell<bool> = const { Cell::new(false) };
         pub(in crate::platform::windows::dock) static REFUSE_RELEASE: Cell<bool> = const { Cell::new(false) };
         pub(in crate::platform::windows::dock) static REFUSE_ESCAPE_RELEASE: Cell<bool> = const { Cell::new(false) };
     }
@@ -916,7 +939,26 @@ pub(super) mod native {
         OWNER.set(hwnd);
     }
     pub(super) fn release() -> bool {
-        !REFUSE_RELEASE.replace(false) && !OWNER.take().is_invalid()
+        if REFUSE_RELEASE.replace(false) {
+            return false;
+        }
+        let owner = OWNER.take();
+        if TELL_LOSS.get() {
+            tell_loss(owner);
+        }
+        !owner.is_invalid()
+    }
+    #[expect(unsafe_code, reason = "sends the test's own proxy its capture loss")]
+    fn tell_loss(owner: HWND) {
+        // SAFETY: an integer-only message to this thread's hidden test proxy.
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                owner,
+                super::WM_CAPTURECHANGED,
+                None,
+                None,
+            )
+        };
     }
     pub(super) fn escape_trusted(keys: &Keys) -> bool {
         keys.escape_trusted() && !REFUSE_ESCAPE_RELEASE.replace(false)

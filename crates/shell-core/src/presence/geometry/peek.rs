@@ -230,6 +230,18 @@ impl DockArea {
         }
     }
 
+    /// The card and the panel grown with the text, before the work area limits them. Whole points, as
+    /// they are at 100% text.
+    fn grown(self) -> ([f64; 2], [f64; 2]) {
+        let text = f64::from(self.text.0) / 100.0;
+        let grown = |usual: f64| (usual * text).round();
+        let [card, panel] =
+            [self.widths.peek, self.widths.panel].map(|usual| grown(f64::from(usual)));
+        let foot = f64::from(CARD_TOP + CARD_FOOT) + f64::from(CARD_ROOM) * text;
+        let card_height = foot.round() + f64::from(self.taller);
+        ([card, card_height], [panel, grown(600.0)])
+    }
+
     pub fn envelope_bounds(self, position: Position) -> [i32; 4] {
         self.edge(position.edge_place().0)
     }
@@ -264,13 +276,7 @@ impl Position {
         let right = x.checked_add(width)?;
         y.checked_add(height)?;
         let (edge, permille) = self.edge_place();
-        let text = f64::from(area.text.0) / 100.0;
-        // Whole points, as the shapes are at 100% text.
-        let grown = |usual: f64| (usual * text).round();
-        let [card_width, panel_width] =
-            [area.widths.peek, area.widths.panel].map(|usual| grown(f64::from(usual)));
-        let card_height = (f64::from(CARD_TOP + CARD_FOOT) + f64::from(CARD_ROOM) * text).round()
-            + f64::from(area.taller);
+        let ([card_width, card_height], [panel_width, panel_height]) = area.grown();
         let (span, depth, card_span, card_depth, card_inset) = match edge {
             DockEdge::Top => (width, height, card_width, card_height, 64.0),
             DockEdge::Bottom => (width, height, card_width, card_height, 30.0),
@@ -306,7 +312,7 @@ impl Position {
             return None;
         }
         let panel_inset = px(24.0).checked_sub(rise.min(0))?;
-        let panel_height = px(grown(600.0)).min(height - px(48.0));
+        let panel_height = px(panel_height).min(height - px(48.0));
         let panel_width = px(panel_width).min(whole(width / 2).max(px(520.0)));
         let (panel_span, panel_depth) = match edge {
             DockEdge::Top | DockEdge::Bottom => (panel_width, panel_height),
