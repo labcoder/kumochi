@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
 use objc2::runtime::{AnyClass, Sel};
 
 use crate::screen::{Acquired, Capturer, Deadline, Failure, RawFrame, Refusal, byte_len};
@@ -71,14 +71,15 @@ struct ScreenCaptureKit<S> {
 }
 
 impl<S: Sck> Capturer for ScreenCaptureKit<S> {
-    /// The order the design fixed: the stamp's zero check, the layout and the size, the shell's
-    /// identity, then the deadline and the grant, with the last deadline check inside the query's
+    /// The order the design fixed: the stamp's zero check, the layout, where the display under the
+    /// point must be the one the shell named, and the size, the shell's identity, then the deadline and the grant, with the last deadline check inside the query's
     /// submission. The callback checks again and matches the display's frame, the result is
     /// checked against the deadline on receipt, the same display must still be under the point,
     /// unmoved, and the deadline is checked once more right before the image is drawn.
     fn capture_display(
         &mut self,
         point: PhysicalPoint,
+        named: Option<DisplayId>,
         shell: u32,
         excluded: u64,
         deadline: Deadline,
@@ -91,7 +92,7 @@ impl<S: Sck> Capturer for ScreenCaptureKit<S> {
             if excluded == 0 {
                 return Err(Refusal::Expired.into());
             }
-            let display = layout::display_at(&self.sck.displays()?, point)?;
+            let display = layout::display_at(&self.sck.displays()?, point, named)?;
             let size = display.bounds.size;
             byte_len(size).ok_or(Refusal::Invalid)?;
             if shell == 0 {
@@ -112,7 +113,7 @@ impl<S: Sck> Capturer for ScreenCaptureKit<S> {
             };
             let image = chain::run(&self.sck, deadline, request, self.clock)?;
             let arrived = Instant::now();
-            if layout::display_at(&self.sck.displays()?, point) != Ok(display) {
+            if layout::display_at(&self.sck.displays()?, point, named) != Ok(display) {
                 return Err(Refusal::DisplayChanged.into());
             }
             let buffer = frame.begin(size[0], size[1])?;

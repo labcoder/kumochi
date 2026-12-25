@@ -30,6 +30,7 @@ fn screen() -> ScreenChoice {
         t_qpc: 5,
         excluded_qpc: 6,
         pointer: ReleasePointer(PhysicalPoint([7, 8])),
+        display: None,
         notice: NoticeRevision::FIRST,
     }))
 }
@@ -174,7 +175,7 @@ async fn a_screen_turn_fills_the_last_pending_place_and_one_more_ends_the_pair()
 #[tokio::test]
 async fn a_malformed_or_truncated_screen_submit_is_never_taken() {
     let whole = submit(2, screen());
-    let notice = HEADER_LEN + 8;
+    let notice = HEADER_LEN + 9;
     assert_eq!(whole[notice], 1, "the offer revision's byte");
     let mut zero = whole.clone();
     zero[notice] = 0;

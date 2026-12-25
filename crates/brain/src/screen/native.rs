@@ -3,7 +3,7 @@
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::Instant;
 
-use kumochi_protocol::geometry::PhysicalPoint;
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint};
 
 use super::actor::Key;
 use super::capture::{Acquired, Capturer, Deadline, Failure, Shown};
@@ -11,13 +11,15 @@ use super::elements::Wake;
 use super::frame::RawFrame;
 use super::wire::Refusal;
 
-/// One hold's capture: one frame of the monitor nearest `point`, with Kumochi kept out as
+/// One hold's capture: one frame of the monitor nearest `point`, which the shell named
+/// `display`, with Kumochi kept out as
 /// [`Capturer::capture_display`] requires on each platform. `excluded` is the shell's exclusion
 /// stamp and `shell` the connected shell's process.
 pub(super) struct Job {
     pub(super) key: Key,
     pub(super) frame: RawFrame,
     pub(super) point: PhysicalPoint,
+    pub(super) display: Option<DisplayId>,
     pub(super) shell: u32,
     pub(super) excluded: u64,
     pub(super) deadline: Deadline,
@@ -60,6 +62,7 @@ impl CaptureThread {
                             capturer
                                 .capture_display(
                                     job.point,
+                                    job.display,
                                     job.shell,
                                     job.excluded,
                                     deadline,

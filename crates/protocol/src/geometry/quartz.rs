@@ -13,7 +13,7 @@
 // zone is measured across two, when the hold starts off the line's display; measure on one
 // display's own scale if anything ever draws across two.
 
-use super::PhysicalRect;
+use super::{DisplayId, PhysicalRect};
 
 /// The DPI the screen code reads as one physical pixel per point.
 const POINT_DPI: u32 = 96;
@@ -49,6 +49,12 @@ pub struct Display {
 }
 
 impl Display {
+    /// Its name in a release, which no display that takes its place shares.
+    #[must_use]
+    pub fn name(&self) -> Option<DisplayId> {
+        DisplayId::new(self.id.into())
+    }
+
     /// Its DPI, 96 for each pixel per point; a mapped display's always fits.
     #[must_use]
     pub fn dpi(&self) -> u32 {
