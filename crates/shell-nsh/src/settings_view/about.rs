@@ -1,19 +1,23 @@
-//! Settings → About: a large Kumo, the name and version, where to read more, and the licenses.
+//! Settings → About: a large Kumo, the name, version and build, where to read more, and the
+//! licenses.
 
 use std::path::PathBuf;
 
+use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL};
+use kumochi_shell_core::button;
 use kumochi_shell_core::strings::Text;
 use nsh_base::collapsible;
 use nsh_core::element::{
-    Accessible, Element as _, IntoElement, ParentElement, Signal, Styled, computed, element_ref,
-    open_url, px, reduce_motion, signal, spawn, view, when,
+    Accessible, Element as _, IntoElement, ParentElement, SharedString, Signal, Styled, computed,
+    element_ref, open_url, px, reduce_motion, signal, spawn, view, when,
 };
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 
 use super::super::erase::Screen;
+use crate::platform::chat_view::{COPIED_FOR, Note, Notes, copy};
 use crate::platform::{Aids as _, Os};
-use crate::ui::button::{Kind, action};
+use crate::ui::button::{Kind, action, compact_link_with_confirmation, growing};
 use crate::ui::disclosure::trigger;
 use crate::ui::setting::large_text;
 use crate::ui::text::{caption, heading, muted};
@@ -134,6 +138,7 @@ pub(super) fn content(
             Size::LeadingHeading,
         ))
         .child(muted(strings.about_version(env!("CARGO_PKG_VERSION"))))
+        .child(build())
         .child(
             view()
                 .w_full()
@@ -156,6 +161,54 @@ pub(super) fn content(
                     move || caption(strings.get(Text::AboutOpenFailed)),
                 )),
         )
+}
+
+/// [`BUILD_ID`] with places a line may break, so large text wraps it whole in a narrow panel.
+fn wrappable_build_id() -> String {
+    BUILD_ID.split_once('+').map_or_else(
+        || BUILD_ID.to_owned(),
+        |(version, commit)| {
+            let (head, tail) = commit.split_at(commit.len() / 2);
+            format!("{version}+\u{200B}{head}\u{200B}{tail}")
+        },
+    )
+}
+
+/// Which build this is, both halves' own id, and a button that copies it.
+fn build() -> impl IntoElement {
+    let notes = Notes::new(COPIED_FOR);
+    let copied = move || notes.note() == Some(Note::Copied);
+    let word = move || {
+        SharedString::from(catalog().get(match notes.note() {
+            Some(Note::Copied) => Text::ChatCopied,
+            Some(Note::CopyFailed) => Text::ChatCopyFailed,
+            _ => Text::ChatCopy,
+        }))
+    };
+    let copy_button =
+        compact_link_with_confirmation(word, copied, catalog().get(Text::ChatCopied).into())
+            .accessibility_label(move || {
+                Some(if notes.note().is_some() {
+                    word()
+                } else {
+                    catalog().get(Text::SettingsCopyBuild).into()
+                })
+            })
+            .on_press(move || copy(BUILD_ID.to_owned(), notes));
+    // One line at the usual text size, stacked at larger text so each part wraps whole.
+    view()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .style_when(
+            || !large_text(),
+            |style| style.flex_row().flex_wrap().gap(px(8.0)),
+        )
+        .child(muted(catalog().get(Text::SettingsVersion)))
+        // A screen reader hears the id without its break points.
+        .child(muted(wrappable_build_id()).label(BUILD_ID))
+        .child(growing(copy_button, button::Size::Compact))
 }
 
 /// The licenses and notices the platform `found`, closed until asked for. Each Settings visit

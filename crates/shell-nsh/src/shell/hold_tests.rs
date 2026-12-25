@@ -543,6 +543,7 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
         released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: false,
     };
@@ -595,6 +596,7 @@ fn a_refused_newer_hold_leaves_the_older_hold_s_tail() {
         released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };
@@ -764,6 +766,7 @@ pub(in crate::platform::shell) fn released_on(
         released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };
@@ -812,6 +815,7 @@ pub(in crate::platform::shell) fn keys_up(shell: &mut Shell, now: Instant) {
             released_at: now,
             qpc: 3,
             pointer: None,
+            display: None,
             held: TalkHeld::default(),
             continuous: true,
         },
@@ -1197,6 +1201,7 @@ fn no_debug_output_carries_a_hold_s_pointer() {
         released_at: Instant::now(),
         qpc: 3,
         pointer,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };
@@ -1262,6 +1267,7 @@ fn a_listening_hold_is_cancelled_once_when_its_conversation_is_left() {
         released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };

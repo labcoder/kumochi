@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -142,6 +142,7 @@ impl Capturer for Pattern {
     fn capture_display(
         &mut self,
         point: PhysicalPoint,
+        _: Option<DisplayId>,
         _: u32,
         excluded: u64,
         deadline: Deadline,
@@ -571,6 +572,7 @@ impl Capturer for Wgc {
     fn capture_display(
         &mut self,
         point: PhysicalPoint,
+        _: Option<DisplayId>,
         _: u32,
         excluded: u64,
         deadline: Deadline,

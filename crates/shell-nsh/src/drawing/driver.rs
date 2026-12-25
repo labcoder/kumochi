@@ -8,7 +8,7 @@ use kumochi_scene::deferred::Deferred;
 use kumochi_scene::display::TextMeasure;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::link::policy::{self, Sent};
-use kumochi_shell_core::link::{LinkHandle, Session};
+use kumochi_shell_core::link::{LinkHandle, NarrationWake, Session};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presenter::owner::{self, Port, WakeKind};
 use kumochi_shell_core::presenter::{Completion, Presenter, PreviewRefused, Sample};
@@ -18,7 +18,7 @@ use kumochi_shell_core::threads::StoredDrawing;
 
 use super::cover::HostDriver;
 use super::{Drawings, Watchdog};
-use crate::platform::shell::Act;
+use crate::platform::shell::{Act, NarrationRetry};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SavedDrawingNotice {
@@ -50,8 +50,10 @@ impl Driver<'_> {
     /// last one reaches it, and the host follows what is left to draw.
     pub(crate) fn connected(&mut self) {
         self.drawings.painter.reconnect();
-        if let Some(generation) = self.generation() {
-            self.drawings.presenter.connected(generation);
+        if let Some(session) = self.session.as_ref() {
+            self.drawings.presenter.connected(session.generation());
+            // The presenter drops the last pair's narration there, so each pair attaches its own.
+            session.attach_narration(&mut self.drawings.presenter);
         }
         // Recovered drawings start on a cleared screen, so none keeps the last session's stage.
         self.drawings.placed = None;
@@ -136,6 +138,22 @@ impl Driver<'_> {
     /// A worker's preparation is done.
     pub(crate) fn prepared(&mut self, done: Completion) {
         let Ok(()) = owner::completed(self, done);
+    }
+
+    /// The open pair's narration has news for the presenter; another pair's wake does nothing.
+    pub(crate) fn narration_ready(&mut self, wake: NarrationWake) {
+        let session = self.session.as_ref();
+        if session.is_some_and(|session| session.accepts_narration(wake)) {
+            owner::scene_effects(self, Ok(Vec::new()));
+        }
+    }
+
+    /// The wait for a busy narration is over: only the pair that asked for it resumes.
+    pub(crate) fn narration_retried(&mut self, waiting: &Session) {
+        let session = self.session.as_ref();
+        if session.is_some_and(|session| session.resumes_narration(waiting)) {
+            owner::scene_effects(self, Ok(Vec::new()));
+        }
     }
 
     /// Replays a stored drawing from history, shown once nothing live owns the host.
@@ -264,12 +282,24 @@ impl Port for Driver<'_> {
 
     fn publish_plain_escape(&mut self) {}
 
-    /// This shell asks for plain narration, so there is none to update.
-    fn narration_refused(&mut self, _now: Instant) -> bool {
-        false
+    /// A closed pair isn't refused again: its end is already on its way.
+    fn narration_refused(&mut self, now: Instant) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            session.open()
+                && !session.update_narration(self.link, &mut self.drawings.presenter, now)
+        })
     }
 
-    fn retry_narration(&mut self) {}
+    fn retry_narration(&mut self) {
+        if let Some(session) = self.session.as_ref()
+            && let Some(retry) = session.retry_narration()
+        {
+            self.drawings.acts.push(Act::RetryNarration(
+                session.clone(),
+                NarrationRetry(Box::new(retry)),
+            ));
+        }
+    }
 
     fn follow_drawn(&mut self) {}
 
@@ -299,6 +329,8 @@ impl Port for Driver<'_> {
 
     fn end_connection(&mut self) {
         if let Some(session) = self.session.clone() {
+            // Sealed here, so its other holders see it closed before the blocking pool ends it.
+            session.close();
             self.end(session);
         }
     }

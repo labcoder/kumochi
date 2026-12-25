@@ -5112,3 +5112,6 @@ fn a_scene_control_refused_on_a_closed_pair_still_gives_the_held_words_back() {
     let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
     assert_eq!(says, Some(Text::HoldLostRestored));
 }
+
+#[path = "shell_narration_tests.rs"]
+mod narration;

@@ -79,6 +79,7 @@ async fn each_capture_gets_a_fresh_key_and_a_higher_ticket_and_names_its_worker(
                     .display(
                         owner(gesture),
                         PhysicalPoint([5, 6]),
+                        None,
                         1,
                         kumochi_protocol::geometry::PointerPath(Vec::new()),
                         CaptureDeadline::after(Duration::from_secs(5)),
@@ -133,6 +134,7 @@ async fn hold_capture_ids_stop_at_exhaustion_without_wrapping_the_ticket() {
                 .display(
                     owner(7),
                     POINT,
+                    None,
                     1,
                     kumochi_protocol::geometry::PointerPath(Vec::new()),
                     CaptureDeadline::after(Duration::from_secs(5)),
@@ -157,6 +159,7 @@ async fn hold_capture_ids_stop_at_exhaustion_without_wrapping_the_ticket() {
             .display(
                 owner(8),
                 POINT,
+                None,
                 1,
                 kumochi_protocol::geometry::PointerPath(Vec::new()),
                 CaptureDeadline::after(Duration::from_secs(5))
@@ -193,6 +196,7 @@ async fn a_retired_typed_owner_never_stales_a_hold() {
                 .display(
                     owner(7),
                     PhysicalPoint([1, 1]),
+                    None,
                     1,
                     kumochi_protocol::geometry::PointerPath(Vec::new()),
                     CaptureDeadline::after(Duration::from_secs(5)),
@@ -224,6 +228,7 @@ async fn a_retired_hold_never_reaches_the_worker_again_and_a_later_one_does() {
             .display(
                 owner(gesture),
                 PhysicalPoint([1, 1]),
+                None,
                 1,
                 kumochi_protocol::geometry::PointerPath(Vec::new()),
                 CaptureDeadline::after(Duration::from_secs(5)),
@@ -241,6 +246,7 @@ async fn a_retired_hold_never_reaches_the_worker_again_and_a_later_one_does() {
                 .display(
                     owner(8),
                     PhysicalPoint([1, 1]),
+                    None,
                     1,
                     kumochi_protocol::geometry::PointerPath(Vec::new()),
                     CaptureDeadline::after(Duration::from_secs(5)),
@@ -349,6 +355,7 @@ async fn a_ticket_runs_out_at_a_sooner_deadline() {
                 .display(
                     owner(7),
                     PhysicalPoint([1, 1]),
+                    None,
                     1,
                     kumochi_protocol::geometry::PointerPath(Vec::new()),
                     deadline,
@@ -393,6 +400,7 @@ async fn a_replacement_that_answers_anything_but_the_release_is_left_running() {
                 .display(
                     owner(8),
                     PhysicalPoint([5, 6]),
+                    None,
                     1,
                     kumochi_protocol::geometry::PointerPath(Vec::new()),
                     CaptureDeadline::after(Duration::from_secs(5)),

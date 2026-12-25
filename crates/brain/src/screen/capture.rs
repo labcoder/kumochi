@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
 
 use super::context::ScreenContext;
 use super::elements::{
@@ -48,9 +48,11 @@ pub(crate) trait Capturer {
     /// Fills `frame` through [`RawFrame::begin`] with one frame of the monitor nearest `point`,
     /// pointer included, and returns the monitor's physical bounds. Check `deadline` before
     /// sampling and while waiting; a wake clock that pauses during sleep cannot stand in for its
-    /// stamp. `excluded` is the stamp the shell took once Kumochi's windows
-    /// were kept out of capture, and `shell` is the connected shell's process. How a platform
-    /// keeps Kumochi out of the frame differs:
+    /// stamp. `display` is the monitor the shell read under `point`: macOS refuses unless it is the
+    /// one there, and a release that names none; Windows is sent none.
+    /// `excluded` is the stamp the shell took once Kumochi's windows were kept out of capture, and
+    /// `shell` is the connected shell's process. How a platform keeps Kumochi out of the frame
+    /// differs:
     ///
     /// - Windows: the frame must be drawn at least one compositor redraw after `excluded`, a
     ///   performance-counter stamp. `shell` is ignored.
@@ -65,10 +67,12 @@ pub(crate) trait Capturer {
     /// # Errors
     /// `Expired` for a zero exclusion stamp or, on Windows, when no frame drawn late enough
     /// arrived in time; `Excluded` on macOS as above; `DisplayChanged` when the monitor's
-    /// geometry moved; a numeric fault; or `Retire` when it can't show its capture stopped.
+    /// geometry moved or, on macOS, isn't the one named; `Mirrored` on macOS for a mirrored
+    /// one; a numeric fault; or `Retire` when it can't show its capture stopped.
     fn capture_display(
         &mut self,
         _point: PhysicalPoint,
+        _display: Option<DisplayId>,
         _shell: u32,
         _excluded: u64,
         _deadline: Deadline,
