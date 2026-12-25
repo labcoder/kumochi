@@ -184,7 +184,8 @@ fn a_press_over_speech_pauses_a_video_at_its_key_down_and_warms_nothing() {
 
 /// Esc in Kumochi's own window or another app ends a hold that waits for speech to stop, as it ends
 /// one that listens: a video enlarged over the chat stays for the next press, and the hold never
-/// goes on. Mutation: ask only the owner, which hasn't heard of it, whether a hold takes Esc.
+/// goes on, though the speech it cut hasn't stopped yet. Mutations: ask only the owner, which hasn't
+/// heard of it, whether a hold takes Esc; let another app's press only stop that speech.
 #[test]
 fn esc_ends_a_waiting_hold_before_it_closes_an_enlarged_video() {
     use kumochi_shell_core::escape::SpeechEscapeOwner::{Outside, Panel};
@@ -193,6 +194,9 @@ fn esc_ends_a_waiting_hold_before_it_closes_an_enlarged_video() {
         let mut speaking = Speaking::new();
         speaking.shell.chat.expand(Some(1));
         let (due, _) = speaking.hold();
+        let speaks = Some((1, R7, due + RECHECK));
+        (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = speaks);
+        speaking.tick(due);
         speaking.shell.key_escape(owner, due);
         assert_eq!(speaking.shell.chat.expanded(), Some(1), "{owner:?}");
         let status = speaking.shell.hold.state.status;
