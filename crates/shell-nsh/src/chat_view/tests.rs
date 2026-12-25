@@ -2750,55 +2750,72 @@ fn a_text_size_change_keeps_the_message_being_read_in_view() {
 }
 
 /// A message shorter than the list, read partway while a panel takes a new text size and the width
-/// that goes with it in two layouts, whichever is first, or a new width alone: the same share of it
-/// is over the list's top. Large text wraps it in the narrow panel and not in the wide one.
-/// Mutations: follow only a new text size, not the width after it; keep the depth of a message
-/// that unwraps.
+/// that goes with it in two layouts, whichever is first: the same share of it is over the list's
+/// top after both. Large text wraps it in the narrow panel.
+/// Mutation: follow only a new text size, not the width after it.
 #[test]
 fn a_short_message_keeps_its_place_when_its_width_and_text_size_change_in_turn() {
-    let said = "You: Row 999 with";
-    let share = |m: &Mounted| {
-        let p = m.position();
-        (p.index, p.offset.0 / m.row_height(said))
-    };
     let (small, large) = ((1.0, 480.0), (2.25, 1080.0));
-    let (wrapped, spare) = ((2.25, 480.0), (1.0, 1080.0));
-    for (from, turns) in [
-        (small, [wrapped, large]),
-        (small, [spare, large]),
-        (large, [wrapped, small]),
-        (large, [spare, small]),
-        (wrapped, [large, wrapped]),
-    ] {
-        let mut m = Mounted::ending_at(1, 1000);
-        let place = |m: &mut Mounted, (text, width)| {
-            resize_text(m, text, Size::new(Points(width), Points(240.0)));
-        };
-        place(&mut m, from);
-        m.scroll(m.end() - m.position().offset.0 - 12.0 * from.0);
-        m.reading(INSIDE);
-        let on = 0.8 * m.row_height(said) - m.position().offset.0;
-        m.scroll(m.physical_sample().offset.y.0 + on);
-        assert_eq!(m.reading(INSIDE).event, EventId(999));
-        let (index, before) = share(&m);
-        assert!((before - 0.8).abs() <= 0.01, "fixture at {before}");
-        let depth = m.position().offset.0;
-        for (turn, at) in turns.into_iter().enumerate() {
-            place(&mut m, at);
-            let (now, after) = share(&m);
-            assert_eq!(now, index, "{from:?} to {turns:?}, {turn}: another message");
-            if from == wrapped && turn == 0 {
-                assert!(depth > m.row_height(said), "it must unwrap");
+    for (from, to) in [(small, large), (large, small)] {
+        for between in [(to.0, from.1), (from.0, to.1)] {
+            let mut m = reading_a_short_message(from);
+            let (index, before) = short_message_past(&m);
+            for (text, width) in [between, to] {
+                resize_text(&mut m, text, Size::new(Points(width), Points(240.0)));
+                let (now, _) = short_message_past(&m);
+                assert_eq!(now, index, "{from:?} by {between:?}: another message");
             }
-            // A new width alone keeps the depth instead, while the message reaches there.
-            if turn == 1 || at.0 != from.0 || from == wrapped {
-                assert!(
-                    (after - before).abs() <= 0.03,
-                    "{from:?} to {turns:?}, {turn}: {after} of it is past, not {before}"
-                );
-            }
+            let (_, after) = short_message_past(&m);
+            assert!(
+                (after - before).abs() <= 0.03,
+                "{from:?} by {between:?}: {after} of it is past, not {before}"
+            );
         }
     }
+}
+
+/// A message shorter than the list, read near its end, takes fewer lines at a new width and would
+/// end over the list's top at the depth it was read at.
+/// Mutation: keep every short message's depth at a new width.
+#[test]
+fn a_short_message_that_unwraps_at_a_new_width_stays_in_view() {
+    let mut m = reading_a_short_message((2.25, 480.0));
+    let (index, before) = short_message_past(&m);
+    let depth = m.position().offset.0;
+    for width in [1080.0, 480.0] {
+        m.core.set_viewport(Size::new(Points(width), Points(240.0)));
+        m.settle();
+        let unwrapped = m.row_height(SHORT_ROW) < depth;
+        assert_eq!(unwrapped, width > 480.0, "fixture at {width}");
+        let (now, after) = short_message_past(&m);
+        assert_eq!(now, index, "{width} wide: another message");
+        assert!(
+            (after - before).abs() <= 0.03,
+            "{width} wide: {after} of it is past, not {before}"
+        );
+    }
+}
+
+const SHORT_ROW: &str = "You: Row 999 with";
+
+/// A list at a text size and width, read to four fifths of the message before its last.
+fn reading_a_short_message((text, width): (f32, f32)) -> Mounted {
+    let mut m = Mounted::ending_at(1, 1000);
+    resize_text(&mut m, text, Size::new(Points(width), Points(240.0)));
+    m.scroll(m.end() - m.position().offset.0 - 12.0 * text);
+    m.reading(INSIDE);
+    let on = 0.8 * m.row_height(SHORT_ROW) - m.position().offset.0;
+    m.scroll(m.physical_sample().offset.y.0 + on);
+    assert_eq!(m.reading(INSIDE).event, EventId(999), "the short message");
+    let (_, past) = short_message_past(&m);
+    assert!((past - 0.8).abs() <= 0.01, "fixture at {past}");
+    m
+}
+
+/// The row at the list's top, and the share of the short message over it.
+fn short_message_past(m: &Mounted) -> (u32, f32) {
+    let p = m.position();
+    (p.index, p.offset.0 / m.row_height(SHORT_ROW))
 }
 
 fn resize_text(m: &mut Mounted, font_scale: f32, extent: Size<Points>) {
