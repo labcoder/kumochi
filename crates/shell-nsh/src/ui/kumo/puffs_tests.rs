@@ -33,6 +33,8 @@ thread_local! {
     static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
     /// Whether the system refuses to move it.
     static REFUSED: Cell<bool> = const { Cell::new(false) };
+    /// How many frames were asked for to fade what is out.
+    pub(super) static ASKED: Cell<usize> = const { Cell::new(0) };
     /// The input the next step hands the pull.
     static INPUT: Cell<Option<PullInput>> = const { Cell::new(None) };
 }
@@ -742,6 +744,56 @@ fn a_step_between_two_frames_goes_by_the_turn_of_the_first() {
             [Some(0), Some(1), Some(2)],
             "{late:?} after the first"
         );
+    }
+}
+
+/// Mutations: ask for a frame in each step; ask for one with no puff out; let the wait end with the
+/// pose that steps him.
+#[test]
+fn the_fade_asks_for_each_frame_once_however_often_he_is_stepped() {
+    for hertz in [60.0, 144.0] {
+        let mut held = Held::new(Motion::Full, &[DISPLAY]);
+        held.desktop.refreshes(hertz, Some(hertz));
+        held.sheet_shown();
+        held.desktop.run(144);
+        let [mut x, y] = held.carry(300);
+        let mut nudge = |held: &mut Held| {
+            x += 1;
+            held.step(PullInput::Move([x, y]), 0);
+            held.desktop.core.run_component_tasks();
+        };
+        let clock = held.desktop.clock.clone();
+        let mut slots = [0; 3];
+        for _ in 0..3 {
+            let next = clock.now() + held.desktop.frame;
+            ASKED.set(0);
+            for _ in 0..3 {
+                clock.advance_to(clock.now() + Duration::from_millis(1));
+                nudge(&mut held);
+                held.desktop.settle();
+            }
+            assert_eq!(ASKED.get(), 0, "between two frames at {hertz}");
+            // The frame begins with a pose waiting, which steps him before the fade's own wait ends.
+            nudge(&mut held);
+            clock.advance_to(next);
+            held.desktop.changed = [false; 3];
+            held.desktop.core.run_frame(next);
+            held.desktop.settle();
+            held.desktop.core.run_component_tasks();
+            held.desktop.settle();
+            assert_eq!(ASKED.get(), 1, "in a frame at {hertz}");
+            for (slot, changed) in slots.iter_mut().zip(held.desktop.changed) {
+                *slot += usize::from(changed);
+            }
+        }
+        let each = if hertz > 60.0 { 1 } else { 3 };
+        assert_eq!(slots, [each; 3], "at {hertz}");
+        held.desktop.run(144);
+        assert_eq!(held.desktop.puffs(), [], "the fade went on at {hertz}");
+        ASKED.set(0);
+        nudge(&mut held);
+        held.desktop.run(3);
+        assert_eq!(ASKED.get(), 0, "with nothing out at {hertz}");
     }
 }
 

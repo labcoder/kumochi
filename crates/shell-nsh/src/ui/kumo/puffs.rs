@@ -4,9 +4,10 @@
 //! puff trail".
 
 use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
@@ -103,7 +104,7 @@ struct Behind {
     shown: Shown,
     trail: Trail,
     turns: Turns,
-    /// The frame after the last one a step found, asked for while the puffs take turns.
+    /// The next frame, asked for once in each while a puff is out. A pose can step this between two.
     next: Option<Answer<Instant>>,
     /// The cloud he was last shown as, in the sheet's points, which covers a puff.
     body: Cloud,
@@ -116,6 +117,13 @@ impl Behind {
     /// Takes him as `off` shows him now. Whether a puff still has to fade.
     fn step(&mut self, off: Option<Off>) -> bool {
         let now = now();
+        if self
+            .framed(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+        {
+            self.turns
+                .advance(now, turns(self.shown.hertz.get_untracked()));
+        }
         let motion = self.picture.drawn.get() && !reduce_motion();
         self.trail.set_motion(if motion {
             Motion::Full
@@ -160,22 +168,28 @@ impl Behind {
         if !held && !self.trail.has_puffs() {
             self.close();
         }
-        self.trail.has_puffs()
+        let out = self.trail.has_puffs();
+        if out {
+            self.next.get_or_insert_with(|| {
+                #[cfg(test)]
+                tests::ASKED.set(tests::ASKED.get() + 1);
+                next_frame()
+            });
+        } else {
+            self.next = None;
+        }
+        out
     }
 
-    /// Whether a frame has begun since this last found one. A pose can come between two as well, and
-    /// what steps this for it ends the wait of the task that steps it otherwise.
-    fn framed(&mut self) -> bool {
-        let mut waiting = Context::from_waker(Waker::noop());
+    /// Ready once the frame asked for has begun, or with none asked for.
+    fn framed(&mut self, waiting: &mut Context<'_>) -> Poll<()> {
         if let Some(next) = &mut self.next
-            && Pin::new(next).poll(&mut waiting).is_pending()
+            && Pin::new(next).poll(waiting).is_pending()
         {
-            return false;
+            return Poll::Pending;
         }
-        // Let go of first, so that asking again takes its place and nothing new.
         self.next = None;
-        self.next = Some(next_frame());
-        true
+        Poll::Ready(())
     }
 
     /// Takes the sheet to the display `body` is on. What is already out was left in the other's
@@ -258,20 +272,9 @@ impl Behind {
         let was = self.shown.puffs.get_untracked();
         let light = self.picture.words.get_untracked();
         let mut puffs = was;
-        let turns = turns(self.shown.hertz.get_untracked());
-        // With nothing out, nothing asks for a frame.
-        let due = if turns > 1 && self.trail.has_puffs() {
-            // A step between two frames goes by the first one's turn.
-            if self.framed() {
-                self.turns.advance(now, turns);
-            }
-            self.turns.due
-        } else {
-            [true; 3]
-        };
         for (i, words) in self.shown.words.into_iter().enumerate() {
             // Its first and last pictures wait for no turn: one would show late, the other stay.
-            if !due[i] && next[i].is_some() == was[i].is_some() {
+            if !self.turns.due[i] && next[i].is_some() == was[i].is_some() {
                 continue;
             }
             self.turns.changed[i] = Some(now);
@@ -346,7 +349,7 @@ pub(super) fn behind(
         // Ends at the effect's next run, which takes the fade on from there.
         spawn(async move {
             loop {
-                next_frame().await;
+                poll_fn(|waiting| behind.borrow_mut().framed(waiting)).await;
                 if !behind.borrow_mut().step(lifted.get_untracked()) {
                     return;
                 }
