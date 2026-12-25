@@ -6,7 +6,8 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    AudioSession, ControlToBrain, DataToShell, Phase, RunId, RunOrigin, ThreadId,
+    AudioSession, ControlToBrain, DataToShell, GestureId, Phase, RunId, RunOrigin, TaskResult,
+    ThreadId,
 };
 
 use super::output::Denied;
@@ -51,6 +52,77 @@ impl LinkEvent {
             | Self::CaptureFailed { generation, .. } => current != Some(*generation),
             _ => false,
         }
+    }
+
+    /// Whether this shows that `pair`'s brain stored `run`'s turn. The brain asks the model nothing before
+    /// that, so what a run puts out shows it, as do its move to the model on this computer and a history
+    /// page naming it. The run's end and what a hold's screen carried don't: they come for a turn never
+    /// stored too. Its receipts and phases are heard for themselves. A `hold`'s receipt goes ahead of its
+    /// run's output on the data pipe, so only a control frame can outrun it.
+    pub fn shows_stored(&self, pair: u64, run: RunId, hold: Option<GestureId>) -> bool {
+        match self {
+            Self::MovedToLocal {
+                generation,
+                run: of,
+                ..
+            }
+            | Self::LocalSlow {
+                generation,
+                run: of,
+            }
+            | Self::DrawingNotice {
+                generation,
+                run: of,
+                ..
+            } => (*generation, *of) == (pair, run),
+            Self::Data {
+                generation,
+                message,
+                ..
+            } => *generation == pair && hold.is_none() && puts_out(message, run),
+            Self::SceneData {
+                generation, frame, ..
+            } => *generation == pair && hold.is_none() && puts_out(frame, run),
+            _ => false,
+        }
+    }
+
+    /// Whether this lists `thread` from `pair`'s store, which has a task once the message that made it is
+    /// stored.
+    pub fn lists(&self, pair: u64, thread: ThreadId) -> bool {
+        match self {
+            Self::TaskAttention {
+                generation,
+                task,
+                completed,
+            } => {
+                let mut rows = [task, completed].into_iter().flatten();
+                *generation == pair && rows.any(|row| row.id == thread)
+            }
+            Self::Data {
+                generation,
+                message:
+                    DataToShell::ThreadList { threads: rows, .. }
+                    | DataToShell::TaskPage {
+                        result: TaskResult::Window { tasks: rows, .. },
+                        ..
+                    },
+                ..
+            } => *generation == pair && rows.iter().any(|row| row.id == thread),
+            _ => false,
+        }
+    }
+}
+
+/// Whether `message` is something `run` put out, or a history page naming it.
+fn puts_out(message: &DataToShell, run: RunId) -> bool {
+    match message {
+        DataToShell::AssistantText { run: of, .. }
+        | DataToShell::Work { run: of, .. }
+        | DataToShell::StepCommit { run: of, .. }
+        | DataToShell::SceneStepCommit { run: of, .. } => *of == run,
+        DataToShell::Page { events, .. } => events.iter().any(|event| event.run == Some(run)),
+        _ => false,
     }
 }
 

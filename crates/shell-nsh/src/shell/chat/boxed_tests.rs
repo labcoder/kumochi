@@ -2681,6 +2681,11 @@ fn a_runs_output_queued_behind_the_pairs_close_proves_its_turn_was_stored() {
     ];
     for spoken in [true, false] {
         for (name, event, stored) in events {
+            let event = event();
+            // A hold's receipt goes ahead of its run's data on the same pipe.
+            if spoken && stored && matches!(event, LinkEvent::Data { .. }) {
+                continue;
+            }
             let case = format!("{name}, spoken {spoken}");
             let mut chat = chat_open();
             let (field, _) = chat.mount(1);
@@ -2702,7 +2707,7 @@ fn a_runs_output_queued_behind_the_pairs_close_proves_its_turn_was_stored() {
                 error: None,
                 origin: Some(origin),
             });
-            let _ = chat.shell.apply(event());
+            let _ = chat.shell.apply(event);
             let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
             let told = chat.box_told();
             assert_eq!(times_back(&told), usize::from(!stored), "{case}: {told:?}");

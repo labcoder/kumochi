@@ -301,6 +301,11 @@ impl Custody {
             .find_map(|c| c.spoken.as_ref().map(|spoken| spoken.gesture))
     }
 
+    /// Whether the words of a hold still out on `pair` are here; none once they are settled.
+    pub fn hears(&self, gesture: GestureId, pair: u64) -> Option<bool> {
+        (self.spoke(gesture, pair)).map(|at| self.claims[at].has_words())
+    }
+
     /// Whether losing the brain now brings a hold's words back to the box, and if so, whether that
     /// hold asked for a picture. Said once.
     pub fn spoken_lost(&mut self) -> Option<bool> {

@@ -835,6 +835,18 @@ impl Model {
         }
         let covers = self.unanswered();
         while let Some((told, reason)) = self.compose.boxes.custody.decided(&covers) {
+            // A pictured send's check went with it, and its words come back without one.
+            for home in &told {
+                if let custody::Told::Home {
+                    slot,
+                    kind: Kind::Pictured,
+                    ..
+                } = *home
+                    && (self.compose.screen.is_none() || self.compose.screen_at != Some(slot))
+                {
+                    self.compose.screen_gone.push(slot);
+                }
+            }
             self.box_turned(told, reason);
         }
         let (told, retired) = self.compose.boxes.custody.paired(pair);

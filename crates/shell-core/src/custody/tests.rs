@@ -886,6 +886,30 @@ fn turned_down_words_wait_for_the_clear_or_erase_that_covers_them() {
     assert_eq!(c.decided(|_| false), None, "once");
 }
 
+/// A task the brain lists proves the turn that made it, and no later one sent there; what a run put out
+/// proves its own. Another pair's proves nothing. Mutations: end every turn of a listed task; roll a
+/// listed task back at the loss.
+#[test]
+fn a_listed_task_proves_only_the_turn_that_made_it() {
+    let mut c = Custody::default();
+    let new = c.new_draft();
+    show(&mut c, Shown::Detail(new));
+    let field = typed(boxed(&mut c, 1, new), 1);
+    let cleared = send(&mut c, field, 1);
+    assert_eq!(c.heard(named(1, 5, T)), [moved(new, SlotKey::Task(T))]);
+    let _ = send(&mut c, typed(cleared, 1), 2);
+    let _ = c.heard(named(2, 6, T));
+    let lists = |of| move |pair, thread| (pair, thread) == (of, T);
+    assert_eq!(c.shown_stored(|_, _, _| false, lists(PAIR + 1)), []);
+    let made = [(PAIR, RunId(5), None)];
+    assert_eq!(c.shown_stored(|_, _, _| false, lists(PAIR)), made);
+    assert_eq!(c.shown_stored(|_, _, _| false, lists(PAIR)), [], "once");
+    let ran = |pair, run, _| (pair, run) == (PAIR, RunId(6));
+    let second = [(PAIR, RunId(6), None)];
+    assert_eq!(c.shown_stored(ran, |_, _| false), second);
+    assert_eq!(c.lost(PAIR).0, NOTHING);
+}
+
 /// Deleting a task takes the words of its stopped or replaced turn too, and of no other task's, whether
 /// the brain then says it never kept them or is lost first. Mutation: spare a stopped turn's words.
 #[test]

@@ -81,6 +81,11 @@ impl Claim {
         self.slot == slot && self.over.is_none()
     }
 
+    /// The hold it is for, if any.
+    pub(super) fn gesture(&self) -> Option<GestureId> {
+        self.spoken.as_ref().map(|spoken| spoken.gesture)
+    }
+
     /// Whether its words are here to come home. A hold's may never come.
     pub(super) fn has_words(&self) -> bool {
         self.spoken.is_none() || !self.sent.words.is_empty()

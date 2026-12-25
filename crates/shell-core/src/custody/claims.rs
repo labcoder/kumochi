@@ -1,7 +1,7 @@
 //! The claims ledger: where each sent turn's words come home, how a run's name and end move a
 //! New draft to its task and back, and what a lost pair returns.
 
-use kumochi_protocol::message::{ErrorKey, RunId, ThreadId};
+use kumochi_protocol::message::{ErrorKey, GestureId, RunId, ThreadId};
 
 use super::slot::{Claim, Slot};
 use super::{
@@ -185,6 +185,40 @@ impl Custody {
         if let Some(thread) = target {
             self.made(pair, thread);
         }
+    }
+
+    /// Ends each claim whose turn the brain showed it stored, as [`Heard::Kept`] does: one whose run it
+    /// `stored`, or whose turn made a task it `lists`. Returns their pairs, runs and holds.
+    pub fn shown_stored(
+        &mut self,
+        stored: impl Fn(u64, RunId, Option<GestureId>) -> bool,
+        lists: impl Fn(u64, ThreadId) -> bool,
+    ) -> Vec<(u64, RunId, Option<GestureId>)> {
+        let mut shown = Vec::new();
+        while let Some((at, run)) = self.claims.iter().enumerate().find_map(|(at, c)| {
+            let run = c.run?;
+            let listed = || {
+                self.makes(c, run)
+                    .is_some_and(|thread| lists(c.pair, thread))
+            };
+            (stored(c.pair, run, c.gesture()) || listed()).then_some((at, run))
+        }) {
+            let claim = &self.claims[at];
+            shown.push((claim.pair, run, claim.gesture()));
+            self.kept(at);
+        }
+        shown
+    }
+
+    /// The task `claim`'s turn, answered by `run`, makes once it is stored: the one its New draft was
+    /// named, unless an earlier turn there would have made it.
+    fn makes(&self, claim: &Claim, run: RunId) -> Option<ThreadId> {
+        let thread = claim.target?;
+        let here = |pair, of| (pair, of) == (claim.pair, Some(thread));
+        let new = matches!(claim.slot, SlotKey::New(_))
+            || (self.provisional.iter()).any(|p| here(p.pair, Some(p.thread)) && !p.unstored);
+        let earlier = |c: &Claim| here(c.pair, c.target) && c.run.is_some_and(|of| of < run);
+        (new && !self.claims.iter().any(earlier)).then_some(thread)
     }
 
     /// The brain stored a turn in `thread`, so the task a promotion moved a New draft to is real.
