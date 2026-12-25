@@ -556,6 +556,7 @@ registers its own components under them in `Host::run`.
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start(route)`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
+| | `MONITORS() -> Option<Vec<Monitor>>`, where the system's displays take too long to name as the keys come up | blocking pool |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
 | | `POPOUT_CAN_REOPEN`, whether it ever can; where it can't, the window-open record is neither kept nor read | const |
@@ -1391,7 +1392,10 @@ flowchart LR
   display under key-up, never the nearest one; its bounds and scale are checked through cover
   and watch. A stable secondary receives a picture without the primary trail. If a primary frame
   is still out at key-up, the pump stops sampling but keeps the gesture until the renderer
-  answers. Only a successful paint decision before the same deadline can start cover. Losing the
+  answers. Only a successful paint decision before the same deadline can start cover. Where the
+  platform has `Watch::MONITORS`, a screen hold lists the monitors as it starts (`Next::Monitors`)
+  and its picture waits for them before cover, up to 250 ms, to name the one under the pointer
+  ([screen.md](screen.md#display-under-a-point)). Losing the
   host or receiving a new display notification invalidates the trail even at the same bounds.
   A matching capture completion thaws the line so it continues fading without adding a point.
   If the mask exceeds the renderer's budget (as on a 7680×4320 primary), the confirmed
