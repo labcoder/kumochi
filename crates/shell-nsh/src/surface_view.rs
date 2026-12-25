@@ -881,6 +881,10 @@ impl Mount {
         ));
         let dismiss: Rc<dyn Fn()> = Rc::new(dismiss);
         provide_context(focus::Escape(Rc::clone(&dismiss)));
+        let fields = press.clone();
+        provide_context(settings_view::FieldEscape(Rc::new(move |field| {
+            fields(ViewPress::Settings(SettingsPress::Escape(field)));
+        })));
         let stays = Owner::current();
         let carry = overview.clone();
         let open_connections = move || {
@@ -920,18 +924,6 @@ impl Mount {
                 )
             })
             .unzip();
-        // Esc cancels only an edit on screen, so the pump hears when General's fields go from it.
-        let general = computed(move || {
-            let at = navigation.get();
-            at.tab() == Tab::Settings && at.section() == Section::General
-        });
-        let (left, in_view) = (press.clone(), std::cell::Cell::new(false));
-        effect(move || {
-            let now = general.get();
-            if in_view.replace(now) && !now {
-                left(ViewPress::Settings(SettingsPress::LeftGeneral));
-            }
-        });
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);

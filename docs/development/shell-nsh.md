@@ -703,13 +703,14 @@ UI thread. Missing documents aren't offered, so a loose build with no packaged d
 such list; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
-shell-core's `Field` drafts as Welcome's do, with no Esc of their own: the
-pump keeps the one field the person is in and the host it's on (`Shell::editing`), so an Esc there
-that would dismiss cancels that field's unsaved text, and the next follows the order (stop, clear,
-then dismiss). `LeftGeneral` ends that when General goes from view, and a draft that never saved
-waits there untouched by an Esc elsewhere; the help box, which saves on leaving it, holds its own draft
-in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
-`MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
+shell-core's `Field` drafts as Welcome's do. NativeShell gives a focused field's keys to that field
+alone, so each reports its own Esc (`SettingsPress::Escape`): one that would dismiss cancels that
+field's unsaved text, and the next follows the order (stop, clear, then dismiss). No other Esc
+cancels a draft, so one that never saved waits there. The engine takes the focus as it reports the
+key; that doesn't save, and text the press left unsaved gets the focus back. The help box, which
+saves on leaving it, holds its own draft in shell-core's `Settings` (not a `Field`) with the same
+Esc cancel, refuses text over `MAX_HELP_CHARS` at the field, and shows a live count and the save's
+status. The rest are Language, English
 alone; Bar position, which takes the tray's position path and so moves the dock; and Quit, the
 tray's quit with its working-task question. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without

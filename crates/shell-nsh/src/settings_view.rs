@@ -59,8 +59,8 @@ use connections_view::Mode;
 #[cfg(test)]
 pub(crate) use general::NameDisplay;
 pub(crate) use general::{
-    GeneralDisplay, GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput, TaskbarDisplay,
-    TaskbarSaveNotice, TextField,
+    FieldEscape, GeneralDisplay, GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput,
+    TaskbarDisplay, TaskbarSaveNotice, TextField,
 };
 pub(crate) use privacy::{PrivacyDisplay, PrivacyPress};
 #[cfg(test)]

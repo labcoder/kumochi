@@ -120,7 +120,7 @@ struct Check {
     action: Action,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum SettingsHost {
     Panel(u64),
     Window(Generation),

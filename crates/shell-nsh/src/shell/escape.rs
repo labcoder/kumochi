@@ -17,8 +17,7 @@ use kumochi_shell_core::presenter::owner::{self, Port};
 
 use super::pointer::PullInput;
 use super::pull::Origin;
-use super::voice_settings::SettingsHost;
-use super::{EscapeAsk, KeyEffect, Next, Owed, Request, Scenes, Shell, TypingEvent};
+use super::{EscapeAsk, KeyEffect, Next, Owed, Request, Scenes, Shell};
 use crate::platform::EscapeSource;
 use crate::platform::erase::Page;
 use crate::platform::settings_view::TextField;
@@ -76,7 +75,18 @@ enum EscapeTaker {
     Panel(Option<Edit>),
 }
 
-/// The one edit on screen where a press of Esc landed.
+/// Where a press of Esc came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EscapeFrom {
+    /// This field of General, which had the focus.
+    Field(TextField),
+    /// Anywhere else in the host.
+    Host,
+    /// Another app, where nobody is in an edit of Kumochi's.
+    Outside,
+}
+
+/// The one edit a press of Esc can cancel.
 #[derive(Clone, Copy)]
 enum Edit {
     Settings(TextField),
@@ -88,7 +98,12 @@ impl Shell {
     /// (`Panel::Closed`). A pending hold, an open question or a playing voice sample takes it
     /// first. True when the press dismisses the panel.
     pub(super) fn escape(&mut self, panel: Panel, now: Instant) -> bool {
-        let taker = self.escape_taker(panel);
+        self.escape_from(panel, EscapeFrom::Host, now)
+    }
+
+    /// [`Self::escape`] for a press from a part of the panel, or from another app.
+    pub(super) fn escape_from(&mut self, panel: Panel, from: EscapeFrom, now: Instant) -> bool {
+        let taker = self.escape_taker(panel, from);
         // The host says what's moving and what counts as a drawing; the edit open in it is the
         // layer a press that would dismiss reaches first.
         let decision = match (taker, self.escape_decision(panel, now)) {
@@ -157,7 +172,7 @@ impl Shell {
     }
 
     /// What a press of Esc from `panel` goes to.
-    fn escape_taker(&self, panel: Panel) -> EscapeTaker {
+    fn escape_taker(&self, panel: Panel, from: EscapeFrom) -> EscapeTaker {
         if self.hold.state.escape_owner().is_some() {
             EscapeTaker::Hold
         } else if self.chat.expanded_takes_escape() {
@@ -168,9 +183,9 @@ impl Shell {
             EscapeTaker::Question
         } else if self.sample_view().active {
             EscapeTaker::Sample
-        } else if let Some(field) = self.settings_edit(panel) {
+        } else if let Some(field) = self.settings_edit(panel, from) {
             EscapeTaker::Panel(Some(Edit::Settings(field)))
-        } else if self.chat.renaming().is_some() {
+        } else if from != EscapeFrom::Outside && self.chat.renaming().is_some() {
             // The Tasks visit's open rename is a layer of its own: the press reaches it whatever
             // holds the focus, since the field lets a press blur it, but only while Tasks shows.
             EscapeTaker::Panel(Some(Edit::Rename))
@@ -179,24 +194,14 @@ impl Shell {
         }
     }
 
-    /// The unsaved text a press from `panel` can cancel: the field the person is in, on the host the
-    /// press landed on. A draft out of view stays for them, and one already saving can't be
-    /// cancelled.
-    fn settings_edit(&self, panel: Panel) -> Option<TextField> {
-        let field = if let (Panel::Onboarding, Page::Welcome(step)) = (panel, self.page) {
-            TextField::Name(step.field()?)
-        } else {
-            let (host, field) = self.editing?;
-            let here = match host {
-                SettingsHost::Panel(id) => {
-                    panel == Panel::Open && self.panel().is_some_and(|p| p.opening.id() == id)
-                }
-                SettingsHost::Window(window) => {
-                    panel == Panel::Closed && self.window_admitted(window)
-                }
-                SettingsHost::Welcome(_) => false,
-            };
-            here.then_some(field)?
+    /// The unsaved text a press from `panel` can cancel: that of the field the person is in, which a
+    /// press in General names and Welcome's step has one of. Any other draft stays for them, and one
+    /// already saving can't be cancelled.
+    fn settings_edit(&self, panel: Panel, from: EscapeFrom) -> Option<TextField> {
+        let field = match (panel, self.page, from) {
+            (Panel::Onboarding, Page::Welcome(step), _) => TextField::Name(step.field()?),
+            (_, _, EscapeFrom::Field(field)) => field,
+            _ => return None,
         };
         let unsaved = match field {
             TextField::Name(name) => self.prefs.editing(name) && !self.prefs.field(name).saving,
@@ -221,14 +226,14 @@ impl Shell {
                 SpeechRoute::Current => {}
             }
         }
-        match self.panel().filter(|_| owner == SpeechEscapeOwner::Panel) {
-            Some(panel) => {
-                let placed = self.typed(TypingEvent::Escape(panel.opening.id()), now);
-                debug_assert!(placed.is_none(), "an Escape never places the dock");
-            }
-            None => {
-                self.escape(Panel::Closed, now);
-            }
+        let from = match owner {
+            SpeechEscapeOwner::Outside => EscapeFrom::Outside,
+            SpeechEscapeOwner::Panel => EscapeFrom::Host,
+        };
+        if let Some(panel) = self.panel().filter(|_| from == EscapeFrom::Host) {
+            self.panel_escape(panel.opening.id(), from, now);
+        } else {
+            self.escape_from(Panel::Closed, from, now);
         }
     }
 
@@ -511,7 +516,7 @@ impl Shell {
         {
             return None;
         }
-        let EscapeTaker::Panel(_) = self.escape_taker(Panel::Closed) else {
+        let EscapeTaker::Panel(_) = self.escape_taker(Panel::Closed, EscapeFrom::Host) else {
             return None;
         };
         Some(self.escape_decision(Panel::Closed, now))

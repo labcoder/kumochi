@@ -11,7 +11,7 @@ use super::tray::{Decision, Reply};
 use super::voice_settings::{Admission, SettingsHost};
 use super::{Next, Owed, Pick, Request, Shell};
 use crate::platform::settings_view::{
-    GeneralPress, HelpInput, LoginBusy, NameInput, TaskbarDisplay, TaskbarSaveNotice, TextField,
+    GeneralPress, HelpInput, LoginBusy, NameInput, TaskbarDisplay, TaskbarSaveNotice,
 };
 use crate::platform::{LoginChange, LoginState, SetTaskbar};
 
@@ -75,16 +75,13 @@ impl Shell {
             return None;
         }
         match press {
-            GeneralPress::Focused(field) => self.editing = Some((host, field)),
             GeneralPress::Name(field, NameInput::Change(name)) => {
-                self.editing = Some((host, TextField::Name(field)));
                 if !self.prefs.field(field).saving {
                     self.prefs.change(field, &name);
                 }
             }
             GeneralPress::Name(field, NameInput::Save) => self.save_name(field),
             GeneralPress::Help(HelpInput::Change(text)) => {
-                self.editing = Some((host, TextField::Help));
                 if !self.prefs.help_saving() {
                     self.prefs.change_help(&text);
                 }

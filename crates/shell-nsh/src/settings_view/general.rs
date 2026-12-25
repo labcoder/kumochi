@@ -1,6 +1,7 @@
 //! Settings → General: names, language, position, taskbar and Quit, as Paper lays them out.
 
 use std::fmt;
+use std::rc::Rc;
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_protocol::message::{DockPosition, HelpError, MAX_HELP_CHARS, UserError};
@@ -9,8 +10,9 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, ElementTarget, Interactive, IntoElement, Memo, ParentElement, Signal, Styled,
-    computed, dynamic, effect, input_modality, px, signal, stored, view, when,
+    Accessible, Element, ElementTarget, Input, Interactive, IntoElement, Memo, ParentElement,
+    Signal, Styled, computed, dynamic, effect, element_ref, input_modality, px,
+    request_animation_frame, signal, stored, use_context, view, when,
 };
 use nsh_core::platform::InputModality;
 
@@ -227,10 +229,12 @@ pub(crate) enum TextField {
     Help,
 }
 
+/// The host's Esc for a focused field of General, provided where the host mounts its bodies.
+#[derive(Clone)]
+pub(crate) struct FieldEscape(pub(crate) Rc<dyn Fn(TextField)>);
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum GeneralPress {
-    /// The person is in this field, whose edit is now the one Esc cancels.
-    Focused(TextField),
     Name(Field, NameInput),
     Help(HelpInput),
     Position(DockPosition),
@@ -273,7 +277,6 @@ pub(crate) enum NameInput {
 impl fmt::Debug for GeneralPress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Focused(field) => write!(f, "Focused({field:?})"),
             Self::Name(field, NameInput::Change(text)) => {
                 write!(f, "Name({field:?}, Change(len {}))", text.len())
             }
@@ -382,9 +385,10 @@ fn name(
         .child(saved_line(shown, visible));
     let kept = [strings.get(Text::RenameNameTooLong)];
     let notes = saving_notes(notes, move || shown.get().status, kept);
-    let (focus, change, submit) = (press.clone(), press.clone(), press.clone());
+    let (change, submit) = (press.clone(), press.clone());
     row(label.clone(), notes, move |notes| {
-        text_input()
+        let save = move || press(GeneralPress::Name(field, NameInput::Save));
+        drafted(TextField::Name(field), shown, save)
             .label(label)
             .readonly(move || offline() || shown.get().saving)
             .value(move || shown.get().value)
@@ -395,8 +399,6 @@ fn name(
                 ));
             })
             .on_submit(move |_: &str| submit(GeneralPress::Name(field, NameInput::Save)))
-            .on_focus(move || focus(GeneralPress::Focused(TextField::Name(field))))
-            .on_blur(move || press(GeneralPress::Name(field, NameInput::Save)))
             .accessibility_described_by(move || Some(notes))
             .w(px(150.0))
             .h(field_height)
@@ -406,6 +408,36 @@ fn name(
             .border_color(|| theme().input)
             .focus_visible(focus_ring)
     })
+}
+
+/// The input of `field`, whose draft saves as the person leaves it. The engine gives a focused
+/// field's keys to that field alone, so it reports its Esc to the host itself; the system then takes
+/// the focus from it. That isn't leaving: the draft doesn't save, and one that Esc's order left
+/// unsaved, as when the press stopped Kumo, takes the focus back.
+fn drafted(field: TextField, shown: Memo<NameDisplay>, save: impl Fn() + 'static) -> Input {
+    let (input, escaped) = (element_ref(), stored(false));
+    let escape = use_context::<FieldEscape>();
+    text_input()
+        .element_ref(&input)
+        .on_key_press(move |key: &str| {
+            let Some(FieldEscape(escape)) = escape.as_ref().filter(|_| key == "Escape") else {
+                return;
+            };
+            escaped.replace(true);
+            escape(field);
+            drop(request_animation_frame(move |_| {
+                escaped.replace(false);
+                let unsaved = Some(Text::SettingsFieldUnsaved);
+                if shown.with_untracked(|shown| shown.state == unsaved && !shown.saving) {
+                    input.focus();
+                }
+            }));
+        })
+        .on_blur(move || {
+            if !escaped.get() {
+                save();
+            }
+        })
 }
 
 /// Saved or Unsaved under a field. Once an edit made here is saved, a check and the text's own
@@ -472,9 +504,10 @@ fn help(
     let kept = [HelpError::Empty, HelpError::TooLong, HelpError::Control];
     let kept = kept.map(|error| catalog().help_error(error));
     let notes = saving_notes(notes, move || shown.get().status, kept);
-    let (focus, change, submit) = (press.clone(), press.clone(), press);
+    let change = press.clone();
     row_with_placement(label, notes, Placement::Filling, move |notes| {
-        text_input()
+        let save = move || press(GeneralPress::Help(HelpInput::Save));
+        drafted(TextField::Help, shown, save)
             .label(label)
             .multiline(true)
             .max_length(u32::try_from(MAX_HELP_CHARS).expect("the bound fits u32"))
@@ -483,8 +516,6 @@ fn help(
             .on_change(move |text: &str| {
                 change(GeneralPress::Help(HelpInput::Change(text.to_owned())));
             })
-            .on_focus(move || focus(GeneralPress::Focused(TextField::Help)))
-            .on_blur(move || submit(GeneralPress::Help(HelpInput::Save)))
             .accessibility_described_by(move || Some(notes))
             .flex_1()
             .h(px(88.0))

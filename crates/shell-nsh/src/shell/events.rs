@@ -430,8 +430,8 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::GeneralPress,
     },
-    /// General went from view on this host, for another section or tab.
-    LeftGeneral,
+    /// Esc in this focused field of General, which alone hears the key.
+    Escape(crate::platform::settings_view::TextField),
     Privacy {
         generation: u64,
         press: crate::platform::settings_view::PrivacyPress,
