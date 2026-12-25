@@ -241,10 +241,15 @@ pub fn moving_run(runs: &Runs, presenter: &Presenter, now: Instant) -> Option<Ru
         })
 }
 
-/// The written run whose voice was stopped here, while a drawing has work left for Esc to end.
+/// The written run whose voice was stopped here, while its own drawing has work left for Esc to
+/// end.
 fn quieted_run(runs: &Runs, presenter: &Presenter, now: Instant) -> Option<RunId> {
+    let drawn = presenter
+        .stoppable_run()
+        .filter(|_| presenter.live_work(now));
     runs.stoppable()
-        .filter(|_| runs.moving().is_none() && presenter.live_work(now))
+        .filter(|_| runs.moving().is_none())
+        .filter(|&run| drawn == Some(run))
 }
 
 fn drawing_stop_target(presenter: &Presenter, run: RunId, now: Instant) -> Option<RunId> {
@@ -755,6 +760,30 @@ mod tests {
         assert!(matches!(
             stop_moving(&mut runs, &presenter, now).0,
             MovingStop::Idle
+        ));
+        assert!(!runs.output_fenced(ANSWER));
+    }
+
+    /// With an older answer's drawing still moving, the next Esc ends that drawing and leaves the
+    /// quieted answer, which drew nothing, to end done. Mutation: fence a quieted run while any
+    /// drawing has work left.
+    #[test]
+    fn an_older_drawing_does_not_make_a_quieted_answer_count_as_stopped() {
+        let (mut presenter, now) = live();
+        let older = RunId(ANSWER.0 - 1);
+        begin(&mut presenter, MARKED, now);
+        commit_as(&mut presenter, older, MARKED, 0, rect("target"), now).expect("an older drawing");
+        let mut runs = Runs::default();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        runs.apply_data(DataToShell::ReplyWritten { run: ANSWER }, 1);
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Voice(ControlToBrain::StopSpeech { run: ANSWER })
+        ));
+        assert_eq!(moving_run(&runs, &presenter, now), Some(older));
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Drawing
         ));
         assert!(!runs.output_fenced(ANSWER));
     }

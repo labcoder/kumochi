@@ -396,6 +396,167 @@ fn placement_is_installed_for_live_steps_and_kept_after_stop() {
     assert_eq!(transform(&presenter), expected);
 }
 
+/// Receives and prepares step `index` of the live drawing: one 100 by 100 box at `x`.
+fn receive_box(presenter: &mut Presenter, index: u32, x: u16, now: std::time::Instant) {
+    let object = format!(
+        r#"{{"shape":{{"id":"b{index}","kind":"rect","box":[{x},0,100,100],"enter":"none"}}}}"#
+    );
+    receive_object(presenter, index, &object, now);
+}
+
+/// Receives and prepares step `index` of the live drawing, which draws `object`.
+fn receive_object(presenter: &mut Presenter, index: u32, object: &str, now: std::time::Instant) {
+    let source = format!(r#"{{"step":{{"id":"s{index}","put":[{object}]}}}}"#);
+    let effects = commit(presenter, LIVE, index, step(&source), now).expect("commit");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+}
+
+/// Shows step `index`: the first box's place then, and the drawing's card.
+fn show_box(presenter: &mut Presenter, index: u32, now: std::time::Instant) -> (Affine, Rect) {
+    presenter
+        .consume_ready(LIVE, index, now, 0, 0)
+        .expect("activate");
+    presenter.sample(60_000);
+    let card = presenter.scenes[&LIVE].view.card().expect("a card");
+    (painted(presenter)[0].0, card.0)
+}
+
+/// Twice its size, at `x` on the 2000 by 1000 stage.
+const fn doubled(x: f32) -> Affine {
+    Affine([2.0, 0.0, 0.0, 2.0, x, 400.0])
+}
+
+/// A drawing that states no size is placed by every step already prepared: the first keeps its
+/// scale and place as each later one shows, inside a card that grows only with what is drawn, and
+/// a Stop between two steps doesn't move it either. Mutations: place by the steps shown; give the
+/// waiting places the card; forget them at a Stop.
+#[test]
+fn a_shown_step_keeps_its_place_while_prepared_ones_show() {
+    for stop_after in [None, Some(0), Some(1)] {
+        let (mut presenter, now) = live();
+        assert!(presenter.set_stage(at(0.0, 0.0, 2000.0, 1000.0)));
+        begin(&mut presenter, LIVE, now);
+        for (index, x) in (0..).zip([0, 200, 400]) {
+            receive_box(&mut presenter, index, x, now);
+        }
+        // 500 by 100 with 24 round it fits at twice its size: 1096 by 296 round the stage's middle.
+        for (index, width) in (0..).zip([336.0, 736.0, 1136.0]) {
+            let shown = show_box(&mut presenter, index, now);
+            let card = at(432.0, 332.0, width, 336.0);
+            assert_eq!(shown, (doubled(500.0), card), "step {index}");
+            if stop_after == Some(index) {
+                presenter.stop(RUN, now).expect("stop");
+                let scene = &presenter.scenes[&LIVE];
+                let (revision, cut) = (scene.state.view().revision(), scene.cut_now());
+                acknowledge(&mut presenter, LIVE, revision, cut, now).expect("cut");
+                presenter.sample(60_000);
+                let kept = painted(&presenter)[0].0;
+                assert_eq!(kept, doubled(500.0), "stopped after step {index}");
+                break;
+            }
+        }
+    }
+}
+
+/// A step that arrives with the drawing on screen moves nothing while it fits at that scale. One
+/// that doesn't moves the drawing once, to the middle of every step received by then, and later
+/// ones leave it there. Mutations: center again at each step; center on the step shown alone.
+#[test]
+fn a_late_step_moves_the_drawing_only_when_it_does_not_fit_and_then_once() {
+    let (mut presenter, now) = live();
+    assert!(presenter.set_stage(at(0.0, 0.0, 2000.0, 1000.0)));
+    begin(&mut presenter, LIVE, now);
+    receive_box(&mut presenter, 0, 0, now);
+    let alone = at(832.0, 332.0, 336.0, 336.0);
+    assert_eq!(show_box(&mut presenter, 0, now), (doubled(900.0), alone));
+
+    receive_box(&mut presenter, 1, 200, now);
+    let grown = at(832.0, 332.0, 736.0, 336.0);
+    assert_eq!(show_box(&mut presenter, 1, now), (doubled(900.0), grown));
+
+    receive_box(&mut presenter, 2, 500, now);
+    receive_box(&mut presenter, 3, 600, now);
+    let moved = at(232.0, 332.0, 1336.0, 336.0);
+    assert_eq!(show_box(&mut presenter, 2, now), (doubled(300.0), moved));
+    for (index, width) in [(3, 1536.0), (4, 1736.0)] {
+        if index == 4 {
+            receive_box(&mut presenter, 4, 700, now);
+        }
+        let held = at(232.0, 332.0, width, 336.0);
+        assert_eq!(
+            show_box(&mut presenter, index, now),
+            (doubled(300.0), held),
+            "step {index}"
+        );
+    }
+}
+
+/// A flat line has no area, so the default canvas places it, and a step inside that canvas moves
+/// nothing. With the box here first, both are placed by what is drawn, and the line's card stays
+/// inside the reserved one. A line right of the canvas keeps the card's whole width.
+/// Mutations: hold the line's own bounds; give the line the canvas's card; let a card turn inside out.
+#[test]
+fn a_flat_line_keeps_its_place_when_a_box_shows() {
+    let (line, square) = (
+        r#"{"path":{"id":"line","d":"M0 0 L100 0","enter":"none"}}"#,
+        r#"{"shape":{"id":"box","kind":"rect","box":[100,50,100,100],"enter":"none"}}"#,
+    );
+    // The 1920 by 1080 canvas at its own size, or 248 by 198 at twice its size.
+    let by_canvas = (
+        Affine::pose(1.0, 0.0, Vec2::new(40.0, 20.0)),
+        at(20.0, 0.0, 164.0, 64.0),
+        at(20.0, 0.0, 264.0, 214.0),
+    );
+    let by_both = (
+        Affine::pose(2.0, 0.0, Vec2::new(800.0, 410.0)),
+        at(732.0, 342.0, 336.0, 136.0),
+        at(732.0, 342.0, 536.0, 436.0),
+    );
+    for (late, (place, alone, both)) in [(true, by_canvas), (false, by_both)] {
+        let (mut presenter, now) = live();
+        assert!(presenter.set_stage(at(0.0, 0.0, 2000.0, 1120.0)));
+        begin(&mut presenter, LIVE, now);
+        receive_object(&mut presenter, 0, line, now);
+        if !late {
+            receive_object(&mut presenter, 1, square, now);
+        }
+        let first = show_box(&mut presenter, 0, now);
+        if late {
+            receive_object(&mut presenter, 1, square, now);
+        }
+        let second = show_box(&mut presenter, 1, now);
+        assert_eq!([first, second], [(place, alone), (place, both)], "{late}");
+    }
+
+    let (mut presenter, now) = live();
+    assert!(presenter.set_stage(at(0.0, 0.0, 2000.0, 1120.0)));
+    begin(&mut presenter, LIVE, now);
+    let outside = r#"{"path":{"id":"line","d":"M3000 0 L3100 0","enter":"none"}}"#;
+    receive_object(&mut presenter, 0, outside, now);
+    let wide = at(20.0, 0.0, 1960.0, 64.0);
+    assert_eq!(show_box(&mut presenter, 0, now), (by_canvas.0, wide));
+}
+
+/// Other drawings keep clear of where a finished drawing's waiting step will show, off center.
+/// Mutation: keep them clear of the centered place.
+#[test]
+fn a_waiting_step_reserves_the_place_it_will_show_at() {
+    let (mut presenter, now) = live();
+    assert!(presenter.set_stage(at(0.0, 0.0, 2000.0, 1000.0)));
+    begin(&mut presenter, LIVE, now);
+    receive_box(&mut presenter, 0, 0, now);
+    show_box(&mut presenter, 0, now);
+    receive_box(&mut presenter, 1, 200, now);
+    end(&mut presenter, LIVE, now);
+    let occupied = |presenter: &Presenter| presenter.scenes[&LIVE].occupied().expect("a card");
+    let waiting = occupied(&presenter);
+    assert_eq!(waiting[1].0, CardRect(at(832.0, 332.0, 736.0, 336.0)));
+    show_box(&mut presenter, 1, now);
+    assert_eq!(occupied(&presenter), waiting);
+}
+
 #[test]
 fn the_placement_count_rises_for_each_pose_placed_again_and_for_nothing_else() {
     let placements = |presenter: &Presenter| presenter.frames().borrow().placements();
