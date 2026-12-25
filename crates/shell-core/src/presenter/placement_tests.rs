@@ -456,8 +456,7 @@ fn a_shown_step_keeps_its_place_while_prepared_ones_show() {
 
 /// A step that arrives with the drawing on screen moves nothing while it fits at that scale. One
 /// that doesn't moves the drawing once, to the middle of every step received by then, and later
-/// ones leave it there. Mutations: center again at each step; center on the step shown alone;
-/// tell the other drawings of the centered place.
+/// ones leave it there. Mutations: center again at each step; center on the step shown alone.
 #[test]
 fn a_late_step_moves_the_drawing_only_when_it_does_not_fit_and_then_once() {
     let (mut presenter, now) = live();
@@ -468,11 +467,8 @@ fn a_late_step_moves_the_drawing_only_when_it_does_not_fit_and_then_once() {
     assert_eq!(show_box(&mut presenter, 0, now), (doubled(900.0), alone));
 
     receive_box(&mut presenter, 1, 200, now);
-    let awaited = presenter.scenes[&LIVE].occupied().expect("a card");
     let grown = at(832.0, 332.0, 736.0, 336.0);
     assert_eq!(show_box(&mut presenter, 1, now), (doubled(900.0), grown));
-    let occupied = presenter.scenes[&LIVE].occupied();
-    assert_eq!(occupied, Some(awaited), "a second drawing kept clear of it");
 
     receive_box(&mut presenter, 2, 500, now);
     receive_box(&mut presenter, 3, 600, now);
@@ -489,6 +485,24 @@ fn a_late_step_moves_the_drawing_only_when_it_does_not_fit_and_then_once() {
             "step {index}"
         );
     }
+}
+
+/// Other drawings keep clear of where a finished drawing's waiting step will show, off center.
+/// Mutation: keep them clear of the centered place.
+#[test]
+fn a_waiting_step_reserves_the_place_it_will_show_at() {
+    let (mut presenter, now) = live();
+    assert!(presenter.set_stage(at(0.0, 0.0, 2000.0, 1000.0)));
+    begin(&mut presenter, LIVE, now);
+    receive_box(&mut presenter, 0, 0, now);
+    show_box(&mut presenter, 0, now);
+    receive_box(&mut presenter, 1, 200, now);
+    end(&mut presenter, LIVE, now);
+    let occupied = |presenter: &Presenter| presenter.scenes[&LIVE].occupied().expect("a card");
+    let waiting = occupied(&presenter);
+    assert_eq!(waiting[1].0, CardRect(at(832.0, 332.0, 736.0, 336.0)));
+    show_box(&mut presenter, 1, now);
+    assert_eq!(occupied(&presenter), waiting);
 }
 
 #[test]

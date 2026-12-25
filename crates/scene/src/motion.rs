@@ -902,7 +902,7 @@ impl SceneView {
             tracks,
             view,
             generation: Arc::new(()),
-            placement: self.placement.for_layout(&step.after),
+            placement: self.placement.for_layout(&step.after, None),
         };
         let bytes =
             view.attributed_bytes() + retired_bytes(&superseded) + crate::layout::heap::ARC_HEADER;

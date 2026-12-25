@@ -3,7 +3,7 @@ use super::{PreparedActivation, SceneView};
 use crate::{
     Begin,
     geom::{Affine, Rect},
-    layout::{CardBand, CardRect, LayoutState},
+    layout::{CardBand, CardRect, LayoutState, Room},
     record::{ScreenDisplay, Surface},
     screen,
     text::Finite,
@@ -33,12 +33,12 @@ enum Fit {
 }
 
 impl Placement {
-    fn staged(layout: &LayoutState, stage: CardBand, band: CardBand) -> Self {
-        let (placed, edges, fits) = layout.project_in_band(stage, band);
+    fn staged(layout: &LayoutState, room: Option<Room>, stage: CardBand, band: CardBand) -> Self {
+        let (placed, edges, fits) = layout.project_in_band(room, stage, band);
         let (placed, edges) = if fits {
             (placed, edges)
         } else {
-            let (placed, edges, _) = layout.project_in_band(band, band);
+            let (placed, edges, _) = layout.project_in_band(room, band, band);
             (placed, edges)
         };
         Self {
@@ -52,38 +52,38 @@ impl Placement {
         }
     }
 
-    pub(super) fn for_layout(self, layout: &LayoutState) -> Self {
+    pub(super) fn for_layout(self, layout: &LayoutState, room: Option<Room>) -> Self {
         match self.fit {
-            Fit::Stage { stage, band, .. } => Self::staged(layout, stage, band),
+            Fit::Stage { stage, band, .. } => Self::staged(layout, room, stage, band),
             Fit::Free | Fit::Screen { .. } => self,
         }
     }
 }
 
 impl SceneView {
-    /// `layout`, a later step of this view, placed with every step up to `last` in mind: where this
-    /// view is while they all fit there at its scale, else centered on them. A declared canvas
-    /// already holds its place.
-    fn placed_for(&self, layout: &mut LayoutState, last: &LayoutState) -> Placement {
-        if let Some((own, last)) = layout.fit_room().zip(last.fit_room()) {
-            let room = own.joined(last);
-            if let Some(held) = self.layout.fit_room() {
-                layout.room = Some(held.spread(room));
-                let placement = self.placement.for_layout(layout);
-                // Rounding alone can shrink the scale by a few bits.
-                if placement.transform.0[0] >= self.placement.transform.0[0] * (1.0 - 1e-6) {
-                    return placement;
-                }
-            }
-            layout.room = Some(room);
-        }
-        self.placement.for_layout(layout)
+    /// The room `layout`, a later step of this view, holds with every step up to `last` prepared,
+    /// and its place: where this view is while they all fit there at its scale, else centered on
+    /// them. A declared canvas already holds its place.
+    fn placed_for(&self, layout: &LayoutState, last: &LayoutState) -> (Option<Room>, Placement) {
+        let at = |room| (room, self.placement.for_layout(layout, room));
+        let Some((own, last)) = layout.fit_room().zip(last.fit_room()) else {
+            return at(None);
+        };
+        let room = own.joined(last);
+        // Rounding alone can shrink the scale by a few bits.
+        let least = self.placement.transform.0[0] * (1.0 - 1e-6);
+        let held = self
+            .layout
+            .fit_room()
+            .map(|held| at(Some(held.spread(room))));
+        held.filter(|(_, placement)| placement.transform.0[0] >= least)
+            .unwrap_or_else(|| at(Some(room)))
     }
 
     /// Keeps the place `shown` had, which this view replaces at a Stop.
     pub fn keep_place_of(&mut self, shown: &Self) {
         self.layout.room = shown.layout.fit_room();
-        self.placement = self.placement.for_layout(&self.layout);
+        self.placement = self.placement.for_layout(&self.layout, self.layout.room);
     }
 
     /// The host box this view fits into, if it isn't free or screen-positioned.
@@ -98,7 +98,7 @@ impl SceneView {
     pub fn card(&self) -> Option<CardRect> {
         let scale = self.placement.transform.0[0];
         self.card_geometry()
-            .map(|(card, _)| self.layout.drawn_card(card, scale))
+            .map(|(card, _)| self.layout.drawn_card(self.layout.room, card, scale))
     }
 
     /// What [`Self::card_geometry`] and [`Self::card`] will be once a later step leaves this view
@@ -108,12 +108,11 @@ impl SceneView {
         layout: &LayoutState,
         last: &LayoutState,
     ) -> Option<[(CardRect, CardBand); 2]> {
-        let layout = &mut layout.clone();
-        let placement = self.placed_for(layout, last);
+        let (room, placement) = self.placed_for(layout, last);
         let Fit::Stage { card, edges, .. } = placement.fit else {
             return None;
         };
-        let shown = layout.drawn_card(card, placement.transform.0[0]);
+        let shown = layout.drawn_card(room, card, placement.transform.0[0]);
         Some([(card, edges), (shown, shown.0.into())])
     }
 
@@ -136,7 +135,7 @@ impl SceneView {
         if matches!(self.placement.fit, Fit::Screen { .. }) {
             return false;
         }
-        let placement = Placement::staged(&self.layout, stage.into(), band);
+        let placement = Placement::staged(&self.layout, self.layout.room, stage.into(), band);
         if self.placement == placement {
             return false;
         }
@@ -195,7 +194,7 @@ impl PreparedActivation {
     /// Places the candidate of the view `shown` with every step up to `last` in mind.
     pub fn place_after(&mut self, shown: &SceneView, last: &LayoutState) {
         let (view, ..) = &mut *self.0;
-        view.placement = shown.placed_for(&mut view.layout, last);
+        (view.layout.room, view.placement) = shown.placed_for(&view.layout, last);
     }
 
     /// Places the candidate before installation, without changing its source view.
