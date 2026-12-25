@@ -908,6 +908,9 @@ it and whenever the root reports a change of the look as shown, so a drawing beg
 window catches up still takes the system's palette. For a Gate preset's look the owner takes the
 palette of the look as shown, which the root sends at start and on each change. A drawing already
 shown keeps its palette, and the next one takes the new palette.
+Drawings follow the system's reduced motion too. The root sends `reduce_motion()` to the pump at
+start and on each change (`app::shown_motion`), and `Driver::reduce_motion` passes it to the shared
+presenter, which holds [the rule](scene.md), and draws what turning it on finished.
 The same confirmed snapshot controls Kumo's frame rate. The mounted stage updates its pacing
 without remounting, restarting the animation, or waking a settled pose.
 

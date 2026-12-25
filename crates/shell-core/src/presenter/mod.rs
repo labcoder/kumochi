@@ -168,6 +168,8 @@ pub struct Presenter {
     drawing_stage: Option<kumochi_scene::geom::Rect>,
     selected_cards: [Option<SceneId>; MAX_VISIBLE_SCENES],
     theme: Arc<Theme>,
+    /// The system asks for less motion: a step's view settles as it starts.
+    reduce_motion: bool,
     generation: Option<u64>,
     phase: Phase,
     assembler: Assembler,
@@ -231,6 +233,7 @@ impl Presenter {
             drawing_stage: None,
             selected_cards: [None; MAX_VISIBLE_SCENES],
             theme,
+            reduce_motion: false,
             generation: None,
             phase: Phase::Offline,
             assembler: Assembler::default(),
@@ -278,6 +281,28 @@ impl Presenter {
     /// The palette scenes begun or recovered from now on take; a shown scene keeps its own.
     pub fn set_theme(&mut self, theme: Arc<Theme>) {
         self.theme = theme;
+    }
+
+    /// The system's Reduce motion setting, kept across connections. While it's on, each step
+    /// appears finished at its start time. Turning it on finishes what still moves, in place;
+    /// turning it off changes only the steps that start later. The caller draws the change.
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
+        if !on {
+            return;
+        }
+        let mut frames = self.frames.borrow_mut();
+        for (id, scene) in &mut self.scenes {
+            if scene.cut == Cut::Open && !scene.skipping {
+                scene.view.settle(scene.sampled_ms.unwrap_or(0));
+                frames.reposition(
+                    *id,
+                    &scene.view,
+                    &scene.theme,
+                    self.watch.dismissed_marks(*id),
+                );
+            }
+        }
     }
 
     /// A new connection preserves clear intent because stored scene ids survive brain restarts.

@@ -267,6 +267,8 @@ pub(crate) enum NativeEvent {
     Drawable(Backdrop),
     /// The scene palette of the look as shown, Match system resolved.
     Palette(Arc<Theme>),
+    /// Whether the system asks for less motion.
+    ReduceMotion(bool),
     /// A drawing's preparation finished off the engine thread.
     Prepared(Box<Completion>),
     /// The wait for this pair's busy narration is over.
@@ -344,6 +346,7 @@ impl fmt::Debug for NativeEvent {
             Self::Woke(_) => "Woke",
             Self::Drawable(_) => "Drawable",
             Self::Palette(_) => "Palette",
+            Self::ReduceMotion(_) => "ReduceMotion",
             Self::Prepared(_) => "Prepared",
             Self::NarrationRetried(_) => "NarrationRetried",
             Self::KumoApp(..) => "KumoApp",

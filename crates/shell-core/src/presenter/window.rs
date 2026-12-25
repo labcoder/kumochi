@@ -159,6 +159,10 @@ impl Presenter {
             .view()
             .entrance_end()
             .map_or(0, |end| end.saturating_sub(scene_time));
+        // After its entrance is measured, so the steps that follow keep their start times.
+        if self.reduce_motion {
+            activation.settle(scene_time);
+        }
         let cache = self.stage.stage(activation.view());
         let cache_bytes = cache.bytes();
         let bytes = head.step.attribution();

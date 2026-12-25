@@ -1405,6 +1405,53 @@ fn welcome_kumo_settles_once_per_visit_and_reduced_motion_finishes_it() {
     assert!(!animator.animating(), "don't replay on preference changes");
 }
 
+thread_local! {
+    static MOTION_ROUTE: Cell<Option<Sender<NativeEvent>>> = const { Cell::new(None) };
+}
+
+struct MotionRoute;
+
+impl Component for MotionRoute {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        shown_motion(MOTION_ROUTE.take().expect("the pump's route"));
+        view()
+    }
+}
+
+#[test]
+fn the_pump_hears_reduce_motion_at_start_and_when_it_changes() {
+    use nsh_core::element::Environment;
+
+    let (route, heard) = async_channel::unbounded();
+    MOTION_ROUTE.set(Some(route));
+    let size = Size::new(Points(360.0), Points(320.0));
+    let mut core = Core::new(nsh_core::ApproxTextEngine, size);
+    let environment = |reduce_motion, font_scale| Environment {
+        reduce_motion,
+        font_scale,
+        ..Environment::default()
+    };
+    core.set_environment(environment(true, 1.0));
+    core.mount_root(&Root::new::<MotionRoute>(|| ()));
+    let mut told = |on, scale| {
+        core.set_environment(environment(on, scale));
+        drop(core.commit());
+        core.run_component_tasks();
+        std::iter::from_fn(|| heard.try_recv().ok())
+            .map(|event| match event {
+                NativeEvent::ReduceMotion(on) => on,
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(true, 1.0), [true], "the setting at launch");
+    assert!(told(true, 1.5).is_empty(), "another setting");
+    assert_eq!(told(false, 1.5), [false]);
+}
+
 #[test]
 fn welcome_greeting_material_keeps_a_clear_day_edge() {
     use nsh_core::element::Environment;

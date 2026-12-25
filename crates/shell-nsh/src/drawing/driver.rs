@@ -61,6 +61,15 @@ impl Driver<'_> {
         owner::draw_changed(self);
     }
 
+    /// The system's Reduce motion setting, at start and on each change. What it finishes is drawn
+    /// now; turning it off changes nothing on screen.
+    pub(crate) fn reduce_motion(&mut self, on: bool) {
+        self.drawings.presenter.set_reduce_motion(on);
+        if on {
+            owner::draw_changed(self);
+        }
+    }
+
     /// A task was deleted: a drawing kept for its replacement goes, since none will come.
     pub(crate) fn thread_deleted(&mut self) {
         self.drawings.presenter.discard_replacement();

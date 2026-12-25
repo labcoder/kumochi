@@ -684,6 +684,11 @@ impl PreparedActivation {
         let (view, ..) = &*self.0;
         view
     }
+    /// [Settles](SceneView::settle) the candidate at `now`, so its step appears finished.
+    pub fn settle(&mut self, now: u64) {
+        let (view, ..) = &mut *self.0;
+        view.settle(now);
+    }
     /// Requested bytes the installed view owns: its [`SceneView::resident_bytes`].
     pub fn resident_bytes(&self) -> usize {
         let (view, ..) = &*self.0;
@@ -943,8 +948,11 @@ impl SceneView {
     /// Starts what this view's step put `by` ms later than it was staged: its objects' appearances
     /// and entrances, its tracks and glides, a newly put view's spin and the motion deadline. A
     /// host that painted the activation late begins it there. Carried tracks and earlier objects
-    /// keep their times.
+    /// keep their times, and a view at rest or [settled](Self::settle) has nothing to delay.
     pub fn delay_entrance(&mut self, by: u64) {
+        if self.deadline == 0 {
+            return;
+        }
         for node in self.nodes.iter_mut().filter(|node| node.fresh) {
             node.timing.start = node.timing.start.saturating_add(by);
             node.timing.end = node.timing.end.saturating_add(by);
@@ -956,6 +964,17 @@ impl SceneView {
             view.delay(by);
         }
         self.deadline = self.deadline.saturating_add(by);
+    }
+
+    /// Finishes everything this view still owes, a rest from then on: each object in place at its
+    /// end values, entrances, tracks, glides and flows done, and a spin still at the angle it
+    /// showed at `now`. Nothing later delays or restarts it.
+    pub fn settle(&mut self, now: u64) {
+        if let Some(view) = &mut self.view {
+            view.yaw = view.degrees(now, self.deadline);
+            view.spin = None;
+        }
+        self.deadline = 0;
     }
 
     /// The earliest instant an object this view's step put appears with something to paint,
