@@ -1032,7 +1032,13 @@ fn a_hold_binds_through_brief_bridge_contention() {
         .and_then(|q| q.narrated.clone());
     let bridge = bridge.expect("a narrated pair");
     let (out, _control) = async_channel::bounded(8);
-    let _held = bridge.hold_state();
+    let (held, holding) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _state = bridge.hold_state();
+        held.send(()).expect("the test waits");
+        std::thread::sleep(Duration::from_millis(200));
+    });
+    holding.recv().expect("the bridge is held");
     let origin = RunOrigin::Hold {
         gesture: GestureId(1),
     };
@@ -1040,8 +1046,9 @@ fn a_hold_binds_through_brief_bridge_contention() {
         shared
             .output
             .bind_queued(1, RunId(1), origin, &out, |_| {}, Arc::downgrade(&shared)),
-        "an idle bridge admits the bind even while its state is locked"
+        "a busy bridge delays the bind instead of refusing it"
     );
+    holder.join().expect("the holder finished");
 }
 
 /// A run bound with talk-back off says no sound is coming from the start, so no reader waits on its
@@ -1237,7 +1244,13 @@ fn a_preview_binds_through_brief_bridge_contention() {
         .as_ref()
         .and_then(|queued| queued.narrated.clone())
         .expect("a narrated pair");
-    let _held = bridge.hold_state();
+    let (held, holding) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _state = bridge.hold_state();
+        held.send(()).expect("the test waits");
+        std::thread::sleep(Duration::from_millis(200));
+    });
+    holding.recv().expect("the bridge is held");
     let (out, _control) = async_channel::bounded(8);
     assert!(
         owner.bind_queued(
@@ -1248,8 +1261,9 @@ fn a_preview_binds_through_brief_bridge_contention() {
             |_| {},
             Arc::downgrade(&shared)
         ),
-        "an idle bridge admits the preview bind even while its state is locked"
+        "a busy bridge delays the preview bind instead of refusing it"
     );
+    holder.join().expect("the holder finished");
 }
 
 /// A preview stopped before its `Started` still arms the absolute deadline at bind.
