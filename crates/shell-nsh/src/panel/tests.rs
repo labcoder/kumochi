@@ -3300,7 +3300,7 @@ fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
     }
 }
 
-/// Mutation: give Latest a slot of its own in a tight page as it comes.
+/// Mutations: give Latest a slot of its own in a tight page as it comes; clip it at every size.
 #[test]
 fn latest_comes_without_moving_the_words_in_a_short_dock() {
     let title = "Focus check task";
@@ -3331,7 +3331,15 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
             items.extend(next_frame(&mut core));
             follow_scrolls(&mut core, &mut items, from);
             assert_eq!(visible_frame(&core, list), words, "{case}: the words stay");
-            let latest = visible_frame(&core, pressable(&items, "Latest ↓"));
+            let pill = pressable(&items, "Latest ↓");
+            let clips = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == pill => Some(style.overflow_hidden),
+                _ => None,
+            });
+            // Whole, it isn't clipped, which would cut its shadow.
+            let cut = (height, scale) == (264.0, 2.25);
+            assert_eq!(clips, Some(cut), "{case}: whether Latest is clipped");
+            let latest = visible_frame(&core, pill);
             let view = visible_frame(&core, page.0);
             if !card || height < 600.0 {
                 assert!(

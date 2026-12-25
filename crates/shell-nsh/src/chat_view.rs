@@ -1229,11 +1229,13 @@ pub(crate) fn content(
 /// height to spare for a slot has all of it `over` the list, and Latest still moves nothing.
 fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl IntoElement {
     let conversation = list.conversation;
+    let over = computed(over);
+    let cramped = move || over.get() > px(0.0) && list.height.get() < compact_height();
     let shown = computed(move || conversation.shows_latest());
     // All of it over the list, it is as tall as the blank there, which holds a taller label.
     let slot = view()
         .style_with(move |s| {
-            let over = over();
+            let over = over.get();
             if over > px(0.0) {
                 // A list with less room than that gives Latest all of it, so none of it is cut.
                 let room = list.height.get();
@@ -1275,7 +1277,8 @@ fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl I
             floating(label, Kind::Secondary)
                 .max_h(relative(1.0))
                 // Its label's line, taller than that, would lengthen the page and move the words.
-                .overflow_hidden()
+                // Anywhere else a clip would only cut its shadow.
+                .style_when(cramped, Styled::overflow_hidden)
                 .on_press(move || {
                     if list.accepts(visit) {
                         list.latest();
