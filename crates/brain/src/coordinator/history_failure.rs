@@ -44,12 +44,19 @@ fn compacting(run: &Run) -> Option<DeliveryProof> {
     (rewrite && run.progress.first_grant.is_none()).then_some(DeliveryProof::NotSent)
 }
 
-/// The cause saved for a turn that was never sent, when [`cause`] has none.
+/// The cause saved for a turn that was never sent, or that a whole 4xx turned down, when [`cause`]
+/// has none. A server's own error stays generic, though a whole one lets the turn fall back.
 fn uncaused(failure: &EngineFailure, proof: Option<DeliveryProof>) -> Option<HistoryFailureCause> {
-    (proof == Some(DeliveryProof::NotSent)).then(|| match failure {
-        EngineFailure::Access(Some(notice)) => refused(notice.key()),
-        _ => HistoryFailureCause::Refused,
-    })
+    match (proof?, failure) {
+        (DeliveryProof::NotSent, EngineFailure::Access(Some(notice))) => {
+            Some(refused(notice.key()))
+        }
+        (DeliveryProof::NotSent, _) => Some(HistoryFailureCause::Refused),
+        (DeliveryProof::NotAccepted, _) => refusal(failure)
+            .filter(|(status, _)| (400..500).contains(status))
+            .map(|_| HistoryFailureCause::Refused),
+        _ => None,
+    }
 }
 
 /// What history keeps for a 4xx that answered the whole upload but isn't a proven refusal: its

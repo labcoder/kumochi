@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::config::DefaultIntent;
-use crate::connections::model::error::Failure as Responses;
+use crate::connections::model::error::{Failure as Responses, ProviderError, RejectionOrigin};
 use crate::coordinator::LeaseId;
 use crate::engines::{EngineFailure, Finish};
 use crate::runtime::{Schedule, StoreThread};
@@ -37,6 +37,7 @@ enum Event {
     SignedOut,
     NoAccess,
     Unreachable,
+    RefusedWhole,
     Crash,
     LinkLost,
     Stalled,
@@ -222,6 +223,12 @@ impl Sweep {
             Event::Unreachable if moment == Moment::Sent => {
                 self.fails(EngineFailure::Stream(Responses::Unreachable));
             }
+            Event::RefusedWhole if moment == Moment::Sent => {
+                self.fails(EngineFailure::Stream(Responses::Provider(ProviderError {
+                    origin: RejectionOrigin::Whole,
+                    ..ProviderError::answered(429, b"")
+                })));
+            }
             Event::Crash => self.queued.clear(),
             Event::LinkLost => self.input(Input::ShellLost),
             Event::Stalled if live => self.input(Input::Stalled { run: R }),
@@ -271,6 +278,7 @@ fn sweep(send: fn(&mut Coordinator) -> Vec<Effect>) {
         SignedOut,
         NoAccess,
         Unreachable,
+        RefusedWhole,
         Crash,
         LinkLost,
         Stalled,
@@ -322,6 +330,7 @@ fn sweep(send: fn(&mut Coordinator) -> Vec<Effect>) {
             let proven = match event {
                 Stop | SignedOut if moment < Sent => Some(DeliveryProof::NotSent),
                 NoAccess | Unreachable => Some(DeliveryProof::NotSent),
+                RefusedWhole => Some(DeliveryProof::NotAccepted),
                 SignedOut if moment == Answering => Some(DeliveryProof::PartialAnswer),
                 _ => None,
             };

@@ -769,8 +769,8 @@ fn is_mine(kind: &PageEventKind) -> bool {
     )
 }
 
-/// What the newest message's page offers: one that never left is tried again, and one that may
-/// have been read is asked again. A repeat carries no screenshot, whatever its hold held.
+/// What the newest message's page offers: one that never left, or was refused with no cause to fix,
+/// is tried again, and one that may have been read is asked again. A repeat carries no screenshot, whatever its hold held.
 fn repeat(kind: &PageEventKind) -> Option<RepeatHow> {
     let failure = match kind {
         PageEventKind::ConnectionFailed { failure, .. } => Some(*failure),
@@ -783,7 +783,9 @@ fn repeat(kind: &PageEventKind) -> Option<RepeatHow> {
         Some(DeliveryProof::PartialAnswer | DeliveryProof::Unproven) | None => {
             Some(RepeatHow::AskAgain)
         }
-        Some(DeliveryProof::NotAccepted) => None,
+        Some(DeliveryProof::NotAccepted) => failure
+            .filter(|failure| failure.cause == HistoryFailureCause::Refused)
+            .map(|_| RepeatHow::TryAgain),
     }
 }
 
