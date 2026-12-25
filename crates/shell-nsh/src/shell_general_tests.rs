@@ -1,6 +1,6 @@
 //! Settings → General's presses, from the active panel.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
     AssistantName, ControlToBrain, DockPosition, EraseState, ErrorKey, HelpInstructions,
@@ -8,16 +8,26 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::link::{LinkEvent, LinkState, Session};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
+use kumochi_shell_core::presence::wanted::{Generation, Tab, WindowReport};
 use kumochi_shell_core::runs::{EraseStatus, Models};
 use kumochi_shell_core::settings::{Field, Save, TaskbarApplication, TaskbarChoice, Update};
 use kumochi_shell_core::strings::Strings;
+use nsh_core::keymap::Keystroke;
+use nsh_core::{
+    AccessibilityRole, ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId,
+    PayloadValue, PressEvent, ROOT_ID,
+};
 
 use super::erase_tests::{placed_with_a_profile, sent};
 use super::tests::settings_at;
+use super::tray_tests::{general_presses, mounted_general};
 use super::{
     NativeEvent, Next, Op, Owed, SettingsPress, Shell, TaskbarAttempt, TaskbarRefresh, TypingEvent,
+    WindowEvent,
 };
-use crate::platform::settings_view::{GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput};
+use crate::platform::settings_view::{
+    GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput, TextField,
+};
 use crate::platform::{LoginChange, LoginState};
 
 fn panel_press(shell: &mut Shell, generation: u64, press: GeneralPress, now: Instant) -> bool {
@@ -41,6 +51,13 @@ fn rename(shell: &mut Shell, generation: u64, name: &str, now: Instant) {
         GeneralPress::Name(Field::Assistant, NameInput::Save),
         now,
     );
+}
+
+/// Esc in the panel's `field`, which reports it.
+fn panel_escape(shell: &mut Shell, field: TextField, now: Instant) {
+    let press = SettingsPress::Escape(field);
+    shell.native(NativeEvent::Typing(TypingEvent::Settings(1, press)), now);
+    shell.erase_screen();
 }
 
 pub(super) fn active_panel(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
@@ -182,8 +199,7 @@ fn general_saves_the_help_box_and_a_refusal_keeps_the_draft_to_retry() {
     shell.erase_screen();
     assert_eq!(shell.screen.general.help.value, "Hola");
 
-    shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
-    shell.erase_screen();
+    panel_escape(&mut shell, TextField::Help, now);
     assert_eq!(
         shell.screen.general.help.value, "Answer in Spanish.",
         "Esc restores the saved text"
@@ -205,8 +221,7 @@ fn one_esc_cancels_a_name_edit_and_the_next_dismisses_the_panel() {
     );
     assert_eq!(shell.screen.general.assistant.value, "Momo");
 
-    shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
-    shell.erase_screen();
+    panel_escape(&mut shell, TextField::Name(Field::Assistant), now);
     assert_eq!(shell.screen.general.assistant.value, "Kumo");
     assert!(!shell.panel_hiding(), "the first Esc only cancels the edit");
     panel_press(
@@ -975,6 +990,387 @@ fn esc_while_a_name_saves_dismisses_the_panel() {
     assert_eq!(sent(&heard).len(), 1, "the save is in flight");
     shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
     assert!(shell.panel_hiding());
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Host {
+    Dock,
+    Window,
+}
+
+/// General mounted on the host that is up, whose presses reach the pump as that host's, as an Esc
+/// there does.
+struct Mounted {
+    core: Core<ApproxTextEngine>,
+    items: Vec<MountItem>,
+    screens: async_channel::Sender<super::Screen>,
+    /// What the brain heard.
+    heard: async_channel::Receiver<ControlToBrain>,
+    window: Option<Generation>,
+    /// The text field with the focus, which alone hears its keys.
+    within: Option<NodeId>,
+}
+
+const LONG_NAME: &str = "A name of more than 24 characters";
+const HELP: &str = "How Kumo should help";
+
+impl Mounted {
+    /// The dock's panel, or the window it was opened as.
+    fn on(host: Host, now: Instant) -> (Self, Shell) {
+        let (mut shell, heard) = active_panel(now);
+        let window = (host == Host::Window).then(|| {
+            shell.window_event(WindowEvent::Open(1, Tab::Settings), now);
+            let opened = shell.popout().expect("the window was asked").generation;
+            shell.window_event(WindowEvent::Report(opened, WindowReport::Shown), now);
+            assert!(shell.window_admitted(opened));
+            opened
+        });
+        let (mut core, screens) = mounted_general(&mut shell);
+        let items = core.commit().expect("mounted General").items;
+        drop(general_presses());
+        let mounted = Self {
+            core,
+            items,
+            screens,
+            heard,
+            window,
+            within: None,
+        };
+        (mounted, shell)
+    }
+
+    fn node(&self, name: &str, role: fn(AccessibilityRole) -> bool) -> NodeId {
+        let named = |props: &nsh_core::ViewProps| {
+            let access = &props.accessibility;
+            access.label.as_deref() == Some(name) && role(access.role)
+        };
+        let found = self.items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if named(props) => Some(*id),
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("nothing is named {name}"))
+    }
+
+    /// The pump hears what the view sent for these events, all of them queued before it looks, and
+    /// the view draws its answer.
+    fn happens(&mut self, shell: &mut Shell, node: NodeId, events: &[(EventKind, EventPayload)]) {
+        for (event, with) in events {
+            self.core.component_event(node, *event, with);
+        }
+        self.core.run_component_tasks();
+        for press in general_presses() {
+            let event = match self.window {
+                Some(window) => NativeEvent::Window(WindowEvent::Settings(window, press)),
+                None => NativeEvent::Typing(TypingEvent::Settings(1, press)),
+            };
+            shell.native(event, Instant::now());
+        }
+        shell.erase_screen();
+        let heard = self.screens.try_send(shell.screen.clone());
+        heard.expect("General is mounted");
+        self.core.run_component_tasks();
+        let batch = self.core.commit().map_or_else(Vec::new, |b| b.items);
+        self.items.extend(batch);
+    }
+
+    fn focus(&mut self, shell: &mut Shell, field: &str) {
+        let field = self.node(field, |role| role != AccessibilityRole::Tab);
+        if let Some(left) = self.within.replace(field).filter(|left| *left != field) {
+            self.happens(shell, left, &[(EventKind::Blur, EventPayload::None)]);
+        }
+        self.happens(shell, field, &[(EventKind::Focus, EventPayload::None)]);
+    }
+
+    fn types(&mut self, shell: &mut Shell, field: &str, text: &str) {
+        self.focus(shell, field);
+        let field = self.node(field, |role| role != AccessibilityRole::Tab);
+        self.core.input_changed(field, text, 1);
+        let typed = EventPayload::Text {
+            text: text.into(),
+            count: 1,
+            stamp: self.core.input_stamp(field),
+            splice: None,
+        };
+        self.happens(shell, field, &[(EventKind::ChangeText, typed)]);
+    }
+
+    /// The focus goes from the field to something that isn't one.
+    fn leaves(&mut self, shell: &mut Shell, field: &str) {
+        let field = self.node(field, |role| role != AccessibilityRole::Tab);
+        self.within = None;
+        self.happens(shell, field, &[(EventKind::Blur, EventPayload::None)]);
+    }
+
+    /// Goes to a tab of the header or a section of the sidebar.
+    fn goes_to(&mut self, shell: &mut Shell, tab: &str) {
+        let tab = self.node(tab, |role| role == AccessibilityRole::Tab);
+        let press = PressEvent::default();
+        self.happens(
+            shell,
+            tab,
+            &[(EventKind::Press, EventPayload::Press(press))],
+        );
+        // A field elsewhere hands its Esc to the host.
+        self.within = None;
+    }
+
+    /// The host Esc was pressed in is on its way out. The panel hides as its window opens, so only
+    /// the window tells for itself.
+    fn dismissed(&self, shell: &Shell) -> bool {
+        match self.window {
+            Some(window) => !shell.window_admitted(window),
+            None => shell.panel_hiding(),
+        }
+    }
+
+    /// Presses `keys` where the focus is, when a binding of the window takes them.
+    fn bound(&mut self, shell: &mut Shell, keys: &str) -> bool {
+        let map = self.items.iter().rev().find_map(|item| match item {
+            MountItem::Keymap(map) => Some(map),
+            _ => None,
+        });
+        let stroke = Keystroke::parse(keys, nsh_core::platform::Os::Windows).expect("a key");
+        let editing = self.within.is_some();
+        let Some(id) = map.and_then(|map| {
+            let found = map.find_at(ROOT_ID, stroke, editing, !editing, false);
+            found.fired()
+        }) else {
+            return false;
+        };
+        let id = EventPayload::Value(PayloadValue::Number(f64::from(id)));
+        self.happens(shell, ROOT_ID, &[(EventKind::KeyCommand, id)]);
+        true
+    }
+
+    /// Esc where the focus is, as the engine routes it: a binding that takes it comes first. Without
+    /// one a field alone hears it and loses the focus, before the pump hears either; anywhere else
+    /// the host hears it.
+    fn esc(&mut self, shell: &mut Shell) {
+        if self.bound(shell, "escape") {
+            return;
+        }
+        if let Some(field) = self.within.take() {
+            let key = EventPayload::Map(vec![("key", PayloadValue::Str("Escape".into()))]);
+            let blur = (EventKind::Blur, EventPayload::None);
+            self.happens(shell, field, &[(EventKind::KeyPress, key), blur]);
+            return;
+        }
+        let event = match self.window {
+            Some(window) => NativeEvent::Window(WindowEvent::Escape(window)),
+            None => NativeEvent::Typing(TypingEvent::Escape(1)),
+        };
+        shell.native(event, Instant::now());
+        shell.erase_screen();
+    }
+}
+
+/// Kumo's name, the user's and the help text as General shows them.
+fn shown(shell: &Shell) -> [&str; 3] {
+    let general = &shell.screen.general;
+    [&general.assistant, &general.user, &general.help].map(|field| field.value.as_str())
+}
+
+/// Text General couldn't save waits there, whatever Esc does elsewhere: on another tab or another
+/// section Esc dismisses the dock's panel, and leaves the window, as if there were no draft.
+/// Mutation: ask only whether a draft is unsaved.
+#[test]
+fn esc_elsewhere_leaves_settings_drafts_as_they_were() {
+    let now = Instant::now();
+    for (host, place) in [Host::Dock, Host::Window]
+        .into_iter()
+        .flat_map(|host| ["Chat", "Tasks", "Appearance"].map(|place| (host, place)))
+    {
+        let (mut general, mut shell) = Mounted::on(host, now);
+        general.types(&mut shell, "Kumo’s name", LONG_NAME);
+        general.leaves(&mut shell, "Kumo’s name");
+        general.types(&mut shell, HELP, "Hola");
+        general.leaves(&mut shell, HELP);
+        shell.apply(LinkEvent::Error {
+            generation: 1,
+            error: UserError::from(ErrorKey::SettingsRefused),
+        });
+        let LinkEvent::Settings { view, .. } = settings_at(1, DockPosition::Center) else {
+            unreachable!("settings_at makes a settings event")
+        };
+        shell.apply(LinkEvent::Settings {
+            generation: 1,
+            view,
+            answer: true,
+        });
+        general.goes_to(&mut shell, place);
+        general.esc(&mut shell);
+        assert_eq!(general.dismissed(&shell), host == Host::Dock, "{place}");
+        assert_eq!(shown(&shell), [LONG_NAME, "", "Hola"], "{host:?} {place}");
+    }
+}
+
+/// Esc cancels the text of the field the person is in, and the next press follows the order. A draft
+/// they left, for a button as for another field, stays until they're back in it. Mutations: cancel
+/// every draft; let an Esc no field reports cancel one.
+#[test]
+fn esc_cancels_only_the_field_the_person_is_in() {
+    let now = Instant::now();
+    for host in [Host::Dock, Host::Window] {
+        let (mut general, mut shell) = Mounted::on(host, now);
+        general.types(&mut shell, "Kumo’s name", LONG_NAME);
+        general.leaves(&mut shell, "Kumo’s name");
+        general.esc(&mut shell);
+        assert_eq!(shown(&shell), [LONG_NAME, "", ""], "{host:?}, on a button");
+        assert_eq!(general.dismissed(&shell), host == Host::Dock);
+
+        let (mut general, mut shell) = Mounted::on(host, now);
+        general.types(&mut shell, "Kumo’s name", LONG_NAME);
+        general.leaves(&mut shell, "Kumo’s name");
+        general.types(&mut shell, "Your name", "Marlow");
+        general.esc(&mut shell);
+        assert_eq!(shown(&shell), [LONG_NAME, "", ""], "{host:?}");
+        assert!(!general.dismissed(&shell), "the first Esc only cancels");
+        general.focus(&mut shell, "Kumo’s name");
+        general.esc(&mut shell);
+        assert_eq!(shown(&shell), ["Kumo", "", ""], "{host:?}");
+        assert!(!general.dismissed(&shell), "back in the field, Esc cancels");
+        general.esc(&mut shell);
+        assert_eq!(general.dismissed(&shell), host == Host::Dock);
+    }
+}
+
+/// A window minimized over General's draft and brought back on another tab keeps the draft at Esc,
+/// even before the field it was typed in is heard to blur. Mutations: let the host's Esc cancel a
+/// draft; keep the field's Esc while General is out of view.
+#[test]
+fn esc_in_a_window_back_from_minimized_leaves_generals_draft() {
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Window, now);
+    general.types(&mut shell, "Kumo’s name", LONG_NAME);
+    let field = general.within;
+    let window = general.window.expect("General is in the window");
+    shell.window_event(WindowEvent::Report(window, WindowReport::Minimized), now);
+    general.goes_to(&mut shell, "Chat");
+    shell.window_event(WindowEvent::Report(window, WindowReport::Shown), now);
+    assert!(shell.window_admitted(window));
+    general.within = field;
+    for _ in 0..2 {
+        general.esc(&mut shell);
+        assert_eq!(shown(&shell), [LONG_NAME, "", ""]);
+    }
+}
+
+/// Only plain Esc cancels: Windows reports Shift+Esc to a field as Esc, and leaves it the focus.
+/// Mutation: take the field's own report of the key.
+#[test]
+fn shift_esc_cancels_no_edit() {
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Window, now);
+    general.types(&mut shell, "Your name", "Marlow");
+    assert!(!general.bound(&mut shell, "shift+escape"));
+    let field = general.within.expect("the field has the focus");
+    let key = EventPayload::Map(vec![("key", PayloadValue::Str("Escape".into()))]);
+    general.happens(&mut shell, field, &[(EventKind::KeyPress, key)]);
+    assert_eq!(shown(&shell), ["Kumo", "Marlow", ""]);
+}
+
+/// An input method's composition ends at its own Esc, and the next is the edit's. Mutation: take Esc
+/// whatever is composed.
+#[test]
+fn a_composition_keeps_its_esc() {
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Window, now);
+    general.types(&mut shell, "Your name", "Marlow");
+    let field = general.within.expect("the field has the focus");
+    for composing in [true, false] {
+        let event = EventPayload::Map(vec![
+            ("composing", PayloadValue::Bool(composing)),
+            ("text", PayloadValue::Str(String::new())),
+        ]);
+        general.happens(&mut shell, field, &[(EventKind::CompositionChange, event)]);
+        assert_eq!(general.bound(&mut shell, "escape"), !composing);
+    }
+    assert_eq!(shown(&shell), ["Kumo", "", ""]);
+}
+
+/// A field left in the middle of a composition, whose end nobody reported, doesn't keep the next
+/// field's Esc from cancelling its edit. Mutation: clear the composition only when its end is told.
+#[test]
+fn a_composition_cut_by_leaving_its_field_keeps_no_esc() {
+    let now = Instant::now();
+    for (left, next) in [
+        ("Kumo’s name", "Your name"),
+        ("Your name", HELP),
+        (HELP, "Kumo’s name"),
+    ] {
+        let (mut general, mut shell) = Mounted::on(Host::Window, now);
+        general.focus(&mut shell, left);
+        let field = general.within.expect("the field has the focus");
+        let event = EventPayload::Map(vec![
+            ("composing", PayloadValue::Bool(true)),
+            ("text", PayloadValue::Str("に".into())),
+        ]);
+        general.happens(&mut shell, field, &[(EventKind::CompositionChange, event)]);
+        general.types(&mut shell, next, "Marlow");
+        general.esc(&mut shell);
+        assert_eq!(shown(&shell), ["Kumo", "", ""], "{next}");
+    }
+}
+
+/// Words Esc cancelled aren't saved by the Ctrl+Tab behind it, which leaves the field. Mutation:
+/// leave General's Esc to the engine, whose blur saves them.
+#[test]
+fn ctrl_tab_after_esc_saves_no_cancelled_words() {
+    let now = Instant::now();
+    for host in [Host::Dock, Host::Window] {
+        let (mut general, mut shell) = Mounted::on(host, now);
+        general.types(&mut shell, "Your name", "Marlow");
+        general.esc(&mut shell);
+        assert!(general.bound(&mut shell, "ctrl+tab"), "{host:?}");
+        assert_eq!(sent(&general.heard), [], "{host:?}");
+        assert_eq!(shown(&shell), ["Kumo", "", ""], "{host:?}");
+    }
+}
+
+/// An Esc in another app that Kumochi took for a spoken answer, and heard only once that had ended,
+/// has nothing to stop and leaves the window's edit alone. Mutation: let an Esc no field reports
+/// cancel a draft.
+#[test]
+fn an_esc_from_another_app_never_cancels_an_edit() {
+    use super::tests::escape::{speak, speaker_stops};
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Window, now);
+    general.types(&mut shell, "Kumo’s name", LONG_NAME);
+    general.leaves(&mut shell, "Kumo’s name");
+    let ends = Instant::now() + Duration::from_secs(5);
+    speak(&shell, Some((5, ends)));
+    shell.native(NativeEvent::Tick, Instant::now());
+    speak(&shell, None);
+    shell.key_escape(SpeechEscapeOwner::Outside, ends + Duration::from_millis(1));
+    shell.erase_screen();
+    assert_eq!(speaker_stops(&shell), []);
+    assert_eq!(shown(&shell), [LONG_NAME, "", ""]);
+}
+
+/// An answer still being read aloud after its run ended stops first, and the edit stays for the
+/// next Esc, with the focus. Mutations: let an edit take the press before the host says what moves;
+/// leave General's Esc to the engine.
+#[test]
+fn esc_stops_a_spoken_tail_before_it_cancels_a_settings_edit() {
+    use super::tests::escape::{speak, speaker_stops};
+
+    let now = Instant::now();
+    for host in [Host::Dock, Host::Window] {
+        let (mut general, mut shell) = Mounted::on(host, now);
+        general.types(&mut shell, HELP, "Hola");
+        speak(&shell, Some((5, Instant::now() + Duration::from_secs(5))));
+        shell.native(NativeEvent::Tick, Instant::now());
+        general.esc(&mut shell);
+        assert_eq!(speaker_stops(&shell), [(RunId(5), true)], "{host:?}");
+        assert_eq!(shown(&shell), ["Kumo", "", "Hola"], "{host:?}");
+        speak(&shell, None);
+        shell.native(NativeEvent::Tick, Instant::now());
+        general.esc(&mut shell);
+        assert_eq!(shown(&shell), ["Kumo", "", ""], "{host:?}");
+        assert!(!general.dismissed(&shell), "{host:?}");
+    }
 }
 
 /// What General's sign-in row asked of the root since the last look: `None` reads the entry.

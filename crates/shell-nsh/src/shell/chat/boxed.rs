@@ -298,12 +298,13 @@ pub(in crate::platform::shell) const fn spoken_says(pictured: bool) -> Text {
 
 impl Boxes {
     /// What to say of `slot`'s draft while it is words that came back, untouched: what became of a
-    /// lost hold, or why the brain turned the turn down.
+    /// lost hold or a typed turn, or why the brain turned the turn down.
     pub(super) fn given_back(&self, slot: SlotKey) -> Option<Said> {
         let pictured = self.custody.given_back_pictured(slot);
         Some(match self.custody.given_back(slot)? {
             Back::Hold => spoken_says(pictured).into(),
             Back::Restored => Text::PictureNotKept.into(),
+            Back::Unknown => Text::TurnDeliveryUnknown.into(),
             Back::Turn(Some(reason)) if pictured => Said::ErrorPictured(reason),
             Back::Turn(Some(reason)) => Said::Error(reason),
             Back::Turn(None) if pictured => Text::TurnNotSentPictured.into(),
