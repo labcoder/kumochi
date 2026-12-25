@@ -1297,7 +1297,7 @@ mod tests {
                 ..
             } = case;
             let at = format!("{position:?} at {scale}");
-            let (pill_radius, radius) = (3.0 * f64::from(scale), 22.0 * f64::from(scale));
+            let (pill_radius, radius) = (3.0 * scale, 22.0 * scale);
             let shapes = position.peek_shapes(area, scale).expect("desktop fits");
             assert_eq!(
                 shapes.pill(),
