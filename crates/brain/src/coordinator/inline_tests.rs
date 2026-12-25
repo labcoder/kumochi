@@ -639,6 +639,12 @@ fn a_claude_code_run_compacts_inline_and_its_usage_fails_nothing() {
     );
 }
 
+/// How a turn is saved when its compaction fails with no cause of its own.
+const REFUSED_UNSENT: Failure = Failure::Connection(kumochi_protocol::message::HistoryFailure {
+    cause: kumochi_protocol::message::HistoryFailureCause::Refused,
+    delivery: kumochi_protocol::message::DeliveryProof::NotSent,
+});
+
 /// A compaction question Claude Code refuses fails the run, and writes no summary.
 #[test]
 fn a_refused_claude_code_compaction_fails_the_run() {
@@ -655,7 +661,7 @@ fn a_refused_claude_code_compaction_fails_the_run() {
             ))),
         )),
         Ok(failed_with(
-            Failure::Engine,
+            REFUSED_UNSENT,
             ErrorKey::ClaudeCodeBudget.into()
         ))
     );
@@ -684,7 +690,7 @@ fn a_refused_anthropic_compaction_fails_the_run_with_its_reason() {
             ))),
         )),
         Ok(failed_with(
-            Failure::Engine,
+            REFUSED_UNSENT,
             UserError::new(
                 ErrorKey::AnthropicKeyRejected,
                 Vec::new(),
@@ -741,16 +747,48 @@ fn a_spent_compaction_keeps_the_budget_cause_and_no_user_delivery() {
     );
 }
 
+/// A message whose summary rewrite fails was never sent itself, and is saved so, with the rewrite's
+/// cause when it has one. Mutation: save it as the generic failure.
+#[test]
+fn a_failed_compaction_saves_its_message_as_not_sent() {
+    use kumochi_protocol::message::{DeliveryProof, HistoryFailure, HistoryFailureCause};
+
+    use crate::connections::model::error::Failure as Responses;
+    use crate::engines::EngineFailure;
+
+    for (failure, cause) in [
+        (
+            Responses::Unreachable,
+            HistoryFailureCause::ChatGptUnreachable,
+        ),
+        (Responses::Transport, HistoryFailureCause::Refused),
+    ] {
+        let mut core = compacting();
+        assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+        let effects = core
+            .handle(engine(
+                super::engine_key(&core, R),
+                TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(failure))),
+            ))
+            .expect("the current run");
+        let end = super::RunEnd::Failed(Failure::Connection(HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        }));
+        assert!(
+            effects.contains(&super::end_run(None, None, end)),
+            "{failure:?}: {effects:?}"
+        );
+    }
+}
+
 /// OSC-840: a key the account found refused ends the run compacting on it with the rejected-key
 /// notice, whether the account's word or the round's own 401 comes first; the route change after
 /// it is quiet.
 #[test]
 fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either_order() {
     use kumochi_protocol::Secret;
-    use kumochi_protocol::message::{
-        Action, ConnectionKind, DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause,
-        UserError,
-    };
+    use kumochi_protocol::message::{Action, ConnectionKind, ErrorKey, UserError};
     use zeroize::Zeroizing;
 
     use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
@@ -759,7 +797,7 @@ fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either
     use crate::coordinator::{Availability, RefusedKey};
     use crate::engines::EngineFailure;
 
-    // The compaction's grant couldn't carry the turn, so told first it's saved as not sent.
+    // The compaction's grant couldn't carry the turn, so either way it's saved as not sent.
     let rejected = |end| -> Result<Vec<Effect>, Stale> {
         Ok(failed_with(
             end,
@@ -790,19 +828,13 @@ fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either
         let told = Input::KeyRefused(RefusedKey(ConnectionTag(3), None));
         let steps = if engine_first {
             [
-                (round, rejected(Failure::Engine)),
+                (round, rejected(REFUSED_UNSENT)),
                 (told, Ok(Vec::new())),
                 (gone(), Ok(Vec::new())),
             ]
         } else {
             [
-                (
-                    told,
-                    rejected(Failure::Connection(HistoryFailure {
-                        cause: HistoryFailureCause::Refused,
-                        delivery: DeliveryProof::NotSent,
-                    })),
-                ),
+                (told, rejected(REFUSED_UNSENT)),
                 (gone(), Ok(Vec::new())),
                 (round, Err(Stale)),
             ]
