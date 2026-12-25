@@ -258,9 +258,13 @@ impl Expansion {
         .then_some(handle.slot())
     }
 
-    /// Whether a Mermaid source compiled to this slot, so its arrow may meet a group's frame.
-    pub(crate) fn compiled(&self, slot: usize) -> bool {
-        matches!(self.origins.get(slot), Some(Origin::Source(_)))
+    /// What an edge in this slot may join. Only one compiled from Mermaid may end at a diagram:
+    /// its reader checked that the group has a frame to meet.
+    pub(crate) fn edge_ends(&self, slot: usize) -> &'static [Kind] {
+        match self.origins.get(slot) {
+            Some(Origin::Source(_)) => &[Kind::Node, Kind::Diagram],
+            _ => &[Kind::Node],
+        }
     }
 
     /// Moves a failure in the compiled step onto the original field that caused it.

@@ -874,7 +874,6 @@ fn drawn(source: &str) -> Vec<Item> {
     picture(&mut scene, &mut budget, &before, &graph(source))
         .after
         .items()
-        .to_vec()
 }
 
 #[test]
