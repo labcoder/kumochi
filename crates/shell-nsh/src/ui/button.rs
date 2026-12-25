@@ -128,12 +128,15 @@ pub(crate) fn compact_height() -> Points {
     height(Size::Compact.metrics())
 }
 
-/// The height of a button of `metrics` that keeps one line: its label's, at larger text, in whole
-/// points as the layout rounds it.
+/// The least room above and below a label together.
+const LABEL_ROOM: f32 = 4.0;
+
+/// The height of a button of `metrics` that keeps one line: its label's with a little room, at
+/// larger text, in whole points as the layout rounds it.
 fn height(metrics: Metrics) -> Points {
     // Segoe UI's line, the taller of the two systems' fonts.
     let line = 1.33 * tokens::LABEL_SIZE * font_scale();
-    px(metrics.height.max(line.ceil()))
+    px(metrics.height.max(line.ceil() + LABEL_ROOM))
 }
 
 /// Lets a button of `size` grow around its label at larger text, and wrap the label where the
