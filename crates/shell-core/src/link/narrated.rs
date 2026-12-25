@@ -439,18 +439,24 @@ impl Narrated {
         self.stopped.fetch_max(run.0, Ordering::Release);
     }
 
+    /// Whether the promised run, if any, has handed off: the presenter finished it, or its exact
+    /// `RunEnd` and a local `Stop` both arrived, in either order.
+    fn handed(&self, state: &State) -> bool {
+        state.handed_off
+            || state.entries.first().is_none_or(|entry| {
+                let run = entry.assignment.run;
+                self.wire_ended.load(Ordering::Acquire) == run.0 && self.stopped(run)
+            })
+    }
+
     /// The last promised step, if any, has been handed off. Contention reads as busy.
     pub(super) fn idle(&self) -> bool {
-        self.state
-            .try_lock()
-            .is_ok_and(|state| state.entries.is_empty() || state.handed_off)
+        self.state.try_lock().is_ok_and(|state| self.handed(&state))
     }
 
     /// `idle` that waits out contention, where a refusal would end the pair.
     pub(super) fn wait_idle(&self) -> bool {
-        self.state
-            .lock()
-            .is_ok_and(|state| state.entries.is_empty() || state.handed_off)
+        self.state.lock().is_ok_and(|state| self.handed(&state))
     }
 
     /// Each promised step with whether it was narrated and fenced.
@@ -480,7 +486,7 @@ impl Narrated {
             .any(|e| e.assignment == assignment && (e.applied.is_some() || e.sent))
     }
 
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(debug_assertions)]
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(
         not(test),
@@ -1024,6 +1030,6 @@ impl<F: FnMut() + Send + 'static, E: FnMut(bool) + Send + 'static> DrawingIo for
     }
 }
 
-#[cfg(all(test, windows, debug_assertions))]
+#[cfg(all(test, debug_assertions))]
 #[path = "narrated_tests.rs"]
 mod tests;
