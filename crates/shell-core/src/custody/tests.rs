@@ -704,7 +704,7 @@ fn unkept_words_that_join_others_leave_what_those_already_say() {
         let _ = apply(&mut c, &restore);
         assert_eq!(c.given_back(KUMO), Some(back), "{case}: restored");
         let _ = c.veto(Veto::ClearMain);
-        let after = Some(back).filter(|_| says == sure);
+        let after = (says == sure).then_some(back);
         assert_eq!(c.given_back(KUMO), after, "{case}: cleared");
     }
 
@@ -733,7 +733,7 @@ fn unkept_words_that_join_others_leave_what_those_already_say() {
         assert_eq!(c.given_back(KUMO), Some(back), "{word}: restored");
         let rest = c.restore(field, "").expect("what joined meanwhile");
         let _ = apply(&mut c, &rest);
-        let still = Some(back).filter(|_| says == unsure);
+        let still = (says == unsure).then_some(back);
         assert_eq!(c.given_back(KUMO), still, "{word}: and the rest");
     }
 }
