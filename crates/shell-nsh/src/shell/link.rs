@@ -186,7 +186,8 @@ impl Shell {
                 Connected::Something
             },
         );
-        if let Some(mut applied) = self.chat_heard(&event)
+        let mut ran = self.chat_heard(&event);
+        if let Some(applied) = &mut ran
             && let LinkEvent::RunState {
                 generation,
                 run,
@@ -213,13 +214,13 @@ impl Shell {
                 control_closed: false,
                 data_ended: false,
             };
-            self.hold_run(generation, tail, phase, origin, &mut applied);
+            self.hold_run(generation, tail, phase, origin, applied);
             self.drive(|driver| {
                 driver.marks_run(run, origin, applied.visible);
-                driver.registered(generation, run, &applied);
+                driver.registered(generation, run, applied);
             });
         }
-        self.compose_heard(&event);
+        self.compose_heard(&event, ran.as_ref());
         self.spoken_told(Instant::now());
         self.ask_fixture();
         self.attention

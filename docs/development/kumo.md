@@ -513,6 +513,14 @@ focus and sits directly under his (`Dock::place_puffs`).
   Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
   costs no shading, and one with no puff in it isn't drawn again. With nothing left to fade, no
   frame is asked for and nothing redraws.
+- **Taking turns.** Shading all three in one frame is about a fifth of an ordinary carried frame's
+  work, so on a fast display they take turns to change, each still at least 48 times a second while
+  frames keep up: over three frames at 144 Hz, over two at 120, and all in every frame at 60 or
+  where the display doesn't tell its rate. Only a frame moves the turn on, not a step the pointer
+  brings between two. Frames can come slower than the display's rate, late or beside a display of
+  another one, so a puff that has waited too long changes whoever's turn it is. That is best effort:
+  at a steady 130 Hz on a display that says 144 a puff can wait about 23 ms, and one missed frame
+  can hold up a change. A puff's first and last pictures are drawn in the frame they are due.
 - **Another display.** The sheet moves there with a fresh trail, since what was out was left in the
   other display's points. Once he is let go the sheet stays where it is, so what is out fades there
   while he flies home.

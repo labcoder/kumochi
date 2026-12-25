@@ -13,6 +13,7 @@ use kumochi_shell_core::presence::wanted::{
 };
 use kumochi_shell_core::settings::Save;
 
+use super::escape::EscapeFrom;
 use super::pull::PULL_ENABLED;
 use super::voice_settings::SettingsHost;
 use super::{
@@ -763,13 +764,8 @@ impl Shell {
             TypingEvent::Refused(id) => (id, PanelReport::Refused),
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
             TypingEvent::Escape(id) => {
-                if self.panel().is_some_and(|panel| panel.opening.id() == id)
-                    && !self.escape(EscapePanel::Open, now)
-                {
-                    return None;
-                }
-                self.grant_host_dismissed(SettingsHost::Panel(id));
-                (id, PanelReport::Dismissed)
+                self.panel_escape(id, EscapeFrom::Host, now);
+                return None;
             }
             TypingEvent::Settings(id, press) => {
                 if !self.quit
@@ -802,6 +798,18 @@ impl Shell {
         None
     }
 
+    /// Esc in the typing panel's opening `id`, which hides once the press reaches it.
+    pub(super) fn panel_escape(&mut self, id: u64, from: EscapeFrom, now: Instant) {
+        let panel = self.panel().filter(|panel| panel.opening.id() == id);
+        if panel.is_some() && !self.escape_from(EscapePanel::Open, from, now) {
+            return;
+        }
+        self.grant_host_dismissed(SettingsHost::Panel(id));
+        if let Some(panel) = self.panel().filter(|panel| panel.opening.id() == id) {
+            self.surface(Event::Panel(panel.opening, PanelReport::Dismissed), now);
+        }
+    }
+
     /// A press in a Settings host; choosing the bar's position may move the dock.
     fn surface_settings(
         &mut self,
@@ -819,6 +827,13 @@ impl Shell {
             SettingsPress::General { generation, press } => {
                 return self.general_pressed(host, generation, press, now);
             }
+            SettingsPress::Escape(field) => match host {
+                SettingsHost::Panel(id) => self.panel_escape(id, EscapeFrom::Field(field), now),
+                SettingsHost::Window(_) => {
+                    self.escape_from(EscapePanel::Closed, EscapeFrom::Field(field), now);
+                }
+                SettingsHost::Welcome(_) => {}
+            },
             SettingsPress::Privacy { generation, press } => {
                 self.privacy_pressed(host, generation, press);
             }
