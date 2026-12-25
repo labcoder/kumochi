@@ -716,8 +716,8 @@ frame rate and, apart from it, Max frame rate, which paces only the drawings and
 that comes to on the window's display; and Quit, the
 tray's quit with its working-task question.
 Ctrl+Tab and Ctrl+Shift+Tab step through the sections from either Settings host, a text field
-included: leaving General asks for its fields' saves first, as switching takes the fields away
-before their blur could. Each of Settings' own questions binds them too
+included: General's field with the focus is asked to save first, as switching takes it away before
+its blur could. A draft in any other field isn't sent again. Each of Settings' own questions binds them too
 (`ui::question::hold_section_keys`), and the handler waits while the quit question, a window of
 its own, is pending, so the page behind a question stays. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without

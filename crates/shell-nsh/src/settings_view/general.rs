@@ -11,8 +11,8 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, ElementTarget, Interactive, IntoElement, Memo, ParentElement, Signal, Styled,
-    computed, dynamic, effect, input_modality, px, signal, stored, view, when,
+    Accessible, ElementTarget, Interactive, IntoElement, Memo, ParentElement, Signal, Stored,
+    Styled, cleanup, computed, dynamic, effect, input_modality, px, signal, stored, view, when,
 };
 use nsh_core::platform::InputModality;
 
@@ -246,6 +246,13 @@ impl fmt::Debug for GeneralDisplay {
     }
 }
 
+/// A text General keeps as a draft until it's saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextField {
+    Name(Field),
+    Help,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum GeneralPress {
     Name(Field, NameInput),
@@ -315,8 +322,12 @@ pub(super) fn content(
     appearance: LiveAppearance,
     generation: Option<u64>,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
-    focus_general: impl Fn() + Clone + 'static,
+    (editing, focus_general): (Stored<Option<TextField>>, impl Fn() + Clone + 'static),
 ) -> impl IntoElement {
+    // A field that goes with this page may not be heard to blur.
+    cleanup(move || {
+        editing.replace(None);
+    });
     let strings = catalog();
     let save = {
         let preference = preference.clone();
@@ -339,9 +350,15 @@ pub(super) fn content(
     view()
         .child(title(strings.get(Text::General)))
         .child(caption(strings.get(Text::SettingsSaveHelp)))
-        .child(name(screen, visible, Field::Assistant, press.clone()))
-        .child(name(screen, visible, Field::User, press.clone()))
-        .child(help(screen, visible, press.clone()))
+        .child(name(
+            screen,
+            visible,
+            Field::Assistant,
+            editing,
+            press.clone(),
+        ))
+        .child(name(screen, visible, Field::User, editing, press.clone()))
+        .child(help(screen, visible, editing, press.clone()))
         .child(language())
         .child(position(screen, press.clone()))
         .child(when(
@@ -388,6 +405,7 @@ fn name(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + 'static,
     field: Field,
+    editing: Stored<Option<TextField>>,
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
@@ -416,7 +434,13 @@ fn name(
                 ));
             })
             .on_submit(move |_: &str| submit(GeneralPress::Name(field, NameInput::Save)))
-            .on_blur(move || press(GeneralPress::Name(field, NameInput::Save)))
+            .on_focus(move || {
+                editing.replace(Some(TextField::Name(field)));
+            })
+            .on_blur(move || {
+                editing.replace(None);
+                press(GeneralPress::Name(field, NameInput::Save));
+            })
             .accessibility_described_by(move || Some(notes))
             .w(px(150.0))
             .h(field_height)
@@ -470,6 +494,7 @@ fn saved_line(field: Memo<NameDisplay>, visible: impl Fn() -> bool + 'static) ->
 fn help(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + 'static,
+    editing: Stored<Option<TextField>>,
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
     let label = move || {
@@ -504,7 +529,13 @@ fn help(
             .on_change(move |text: &str| {
                 change(GeneralPress::Help(HelpInput::Change(text.to_owned())));
             })
-            .on_blur(move || submit(GeneralPress::Help(HelpInput::Save)))
+            .on_focus(move || {
+                editing.replace(Some(TextField::Help));
+            })
+            .on_blur(move || {
+                editing.replace(None);
+                submit(GeneralPress::Help(HelpInput::Save));
+            })
             .accessibility_described_by(move || Some(notes))
             .flex_1()
             .h(px(88.0))

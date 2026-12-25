@@ -47,7 +47,7 @@ use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::quit_question::QuitQuestion;
 use crate::platform::settings_view::{
-    AboutDisplay, Document, FrameRateDisplay, GeneralDisplay, GeneralPress, LoginBusy,
+    AboutDisplay, Document, FrameRateDisplay, GeneralDisplay, GeneralPress, HelpInput, LoginBusy,
     LoginDisplay, NameDisplay, NameInput, Preference, PrivacyDisplay, TaskbarDisplay,
     TaskbarSaveNotice, VoiceDisplay,
 };
@@ -2041,58 +2041,114 @@ fn ctrl_tab_changes_nothing_behind_a_question() {
     assert!(chord(&mut page.page, "ctrl+tab", false), "answered");
 }
 
-/// Ctrl+Tab from a name field leaves General and saves the draft, as a click away does.
+/// General's name box for the person, or else its instructions box.
+fn draft_box(page: &Saving, instructions: bool) -> NodeId {
+    let label = if instructions {
+        catalog().with_names(Text::SettingsHelpInstructions, "Kumo")
+    } else {
+        catalog().get(Text::UserName)
+    };
+    let items = &page.page.items;
+    let named = |of: NodeId| {
+        items.iter().any(|item| {
+            matches!(item, MountItem::ViewProps { id, props }
+                if *id == of && props.accessibility.label.as_deref() == Some(label.as_str()))
+        })
+    };
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, .. } if named(*id) => Some(*id),
+            _ => None,
+        })
+        .expect("the box")
+}
+
+/// Takes the focus to `field` and types `text` there.
+fn type_in(page: &mut Page, field: NodeId, text: &str) {
+    let core = &mut page.core;
+    core.set_states(field, state::FOCUSED);
+    assert!(core.component_event(field, EventKind::Focus, &EventPayload::None));
+    core.input_changed(field, text, 1);
+    let stamp = core.input_stamp(field);
+    assert!(core.component_event(
+        field,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text: text.into(),
+            count: 1,
+            stamp,
+            splice: None,
+        }
+    ));
+    page.settle();
+}
+
+/// The drafts the shell was asked to save, of what it was asked.
+fn saves(asked: impl Iterator<Item = NativeEvent>) -> Vec<GeneralPress> {
+    asked
+        .filter_map(|event| match event {
+            NativeEvent::Typing(TypingEvent::Settings(
+                _,
+                SettingsPress::General {
+                    press:
+                        press @ (GeneralPress::Name(_, NameInput::Save)
+                        | GeneralPress::Help(HelpInput::Save)),
+                    ..
+                },
+            )) => Some(press),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Ctrl+Tab from a text field leaves General and saves that field's draft, as a click away does.
 #[test]
 fn ctrl_tab_leaves_a_text_field_and_saves_its_draft() {
-    for keys in ["ctrl+tab", "ctrl+shift+tab"] {
+    for (keys, instructions, save) in [
+        (
+            "ctrl+tab",
+            false,
+            GeneralPress::Name(Field::User, NameInput::Save),
+        ),
+        ("ctrl+shift+tab", true, GeneralPress::Help(HelpInput::Save)),
+    ] {
         let mut page = Saving::open(Section::General, 920.0, 1.0);
-        let label = catalog().get(Text::UserName);
-        let items = &page.page.items;
-        let named = |of: NodeId| {
-            items.iter().any(|item| {
-                matches!(item, MountItem::ViewProps { id, props }
-                    if *id == of && props.accessibility.label.as_deref() == Some(label.as_str()))
-            })
-        };
-        let field = items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::Input { id, .. } if named(*id) => Some(*id),
-                _ => None,
-            })
-            .expect("the name box");
-        let core = &mut page.page.core;
-        core.set_states(field, state::FOCUSED);
-        core.input_changed(field, "Sam", 1);
-        let stamp = core.input_stamp(field);
-        assert!(core.component_event(
-            field,
-            EventKind::ChangeText,
-            &EventPayload::Text {
-                text: "Sam".into(),
-                count: 1,
-                stamp,
-                splice: None,
-            }
-        ));
-        page.page.settle();
+        let field = draft_box(&page, instructions);
+        type_in(&mut page.page, field, "Sam");
         let sent = SENT.take().expect("a mounted panel");
         while sent.try_recv().is_ok() {}
         assert!(chord(&mut page.page, keys, true), "{keys}");
-        let saved = std::iter::from_fn(|| sent.try_recv().ok()).any(|event| {
-            matches!(
-                event,
-                NativeEvent::Typing(TypingEvent::Settings(
-                    _,
-                    SettingsPress::General {
-                        press: GeneralPress::Name(Field::User, NameInput::Save),
-                        ..
-                    }
-                ))
-            )
-        });
-        assert!(saved, "{keys}");
+        let asked = std::iter::from_fn(|| sent.try_recv().ok());
+        assert_eq!(saves(asked), [save], "{keys}");
     }
+}
+
+/// A draft left behind, such as one the save refused, isn't sent again by leaving from elsewhere.
+#[test]
+fn ctrl_tab_from_another_control_saves_no_draft() {
+    let mut page = Saving::open(Section::General, 920.0, 1.0);
+    let field = draft_box(&page, true);
+    type_in(&mut page.page, field, "Be brief.");
+    let none = EventPayload::None;
+    page.page.core.set_states(field, 0);
+    assert!(
+        page.page
+            .core
+            .component_event(field, EventKind::Blur, &none)
+    );
+    let bar = catalog().get(Text::SettingsBarPosition);
+    let (dropdown, _) = page.named(AccessibilityRole::Combobox, &bar);
+    assert!(
+        page.page
+            .core
+            .component_event(dropdown, EventKind::Focus, &none)
+    );
+    page.page.settle();
+    let sent = SENT.take().expect("a mounted panel");
+    while sent.try_recv().is_ok() {}
+    assert!(chord(&mut page.page, "ctrl+tab", false));
+    assert_eq!(saves(std::iter::from_fn(|| sent.try_recv().ok())), []);
 }
 
 /// What the taskbar last did stays said until the next save shows, so its row doesn't change
