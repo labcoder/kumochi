@@ -981,8 +981,9 @@ labels such as `click style direction end` and `1<2` are ordinary text.
 
 Label text decodes `amp`, `lt`, `gt`, `quot`, `apos`, `nbsp` and decimal or hex character
 numbers, written `&amp;` and `&#38;` or Mermaid's `#amp;` and `#38;`. It decodes once, after
-the tag check, so the result is never markup. A code for a control character or a line
-break is refused.
+the tag check, so the result is never markup. A code for a control character, a line
+break or a character XML can't hold is refused. In an unquoted subgraph title, a `;` that
+closes one of these codes is part of the title; any other `;` ends it.
 
 An arrow may name a subgraph, before or after it opens, and meets that group's titled
 frame. Only an arrow compiled from Mermaid can: a plain `edge` record still joins two
