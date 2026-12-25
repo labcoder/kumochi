@@ -2,11 +2,13 @@
 //! value retiring it returns. A hold is named by its gesture and pair: the shell never reuses a
 //! gesture id, but a late event from an earlier pair must not move a hold on the next.
 
-use kumochi_protocol::message::{Content, GestureId, HoldStatus, MAX_TRANSCRIPT_BYTES, RunId};
+use kumochi_protocol::message::{
+    Content, GestureId, HoldStatus, MAX_TRANSCRIPT_BYTES, RunId, ThreadId,
+};
 
 use super::slot::Spoken;
 use super::{
-    Back, Claim, Custody, Draft, Field, Gen, Kind, Provisional, Reader, SlotKey, Told, Why, Write,
+    Back, Claim, Custody, Draft, Field, Gen, Kind, Provisional, Reader, SlotKey, Told, Write,
 };
 use crate::runs::RunTail;
 
@@ -202,11 +204,11 @@ impl Custody {
                 words: Content::default(),
                 local: false,
             },
+            over: None,
             spoken: Some(Spoken {
                 gesture,
                 to,
                 pictured,
-                over: None,
                 told: false,
             }),
         });
@@ -234,7 +236,8 @@ impl Custody {
         }
         // The brain tells holds' words in order, so none can come for one over before this.
         self.claims.retain(|c| {
-            (c.spoken.as_ref()).is_none_or(|s| s.over.is_none() || s.gesture.0 >= gesture.0)
+            let earlier = c.spoken.as_ref().is_some_and(|s| s.gesture.0 < gesture.0);
+            !earlier || c.over.is_none() || c.has_words()
         });
         let Some(at) = self.spoke(gesture, pair) else {
             return told;
@@ -243,7 +246,7 @@ impl Custody {
         if claim.sent.words.is_empty() {
             claim.sent.words = words;
         }
-        if let Some(back) = claim.spoken.as_ref().and_then(|spoken| spoken.over) {
+        if let Some(back) = claim.over {
             self.over(at, back, covers, &mut told);
         }
         told
@@ -282,23 +285,25 @@ impl Custody {
         told
     }
 
-    /// The brain won't keep the spoken claim `at`: its words come home as `back`, or once they are
-    /// here.
-    pub(super) fn over(
-        &mut self,
-        at: usize,
-        back: Back,
-        covers: impl Fn(SlotKey) -> bool,
-        told: &mut Vec<Told>,
-    ) {
-        if let Some(spoken) = &mut self.claims[at].spoken {
-            spoken.over = Some(back);
+    /// `Thinking` named a hold's run, whose word on the turn settles what it heard, also once the hold
+    /// was retired.
+    pub fn hold_named(&mut self, gesture: GestureId, pair: u64, run: RunId, thread: ThreadId) {
+        if let Some(at) = self.spoke(gesture, pair) {
+            self.claims[at].run = Some(run);
+            self.claims[at].target = Some(thread);
         }
-        let claim = (!self.claims[at].sent.words.is_empty()).then(|| self.claims.remove(at));
-        self.settle(told);
-        if let Some(claim) = claim.filter(|claim| !covers(claim.slot)) {
-            self.home(claim, Why::NotSent, told);
-        }
+    }
+
+    /// The hold whose words `run` answers, until they are settled.
+    pub fn spoken_as(&self, pair: u64, run: RunId) -> Option<GestureId> {
+        (self.claims.iter())
+            .filter(|c| c.pair == pair && c.run == Some(run))
+            .find_map(|c| c.spoken.as_ref().map(|spoken| spoken.gesture))
+    }
+
+    /// Whether the words of a hold still out on `pair` are here; none once they are settled.
+    pub fn hears(&self, gesture: GestureId, pair: u64) -> Option<bool> {
+        (self.spoke(gesture, pair)).map(|at| self.claims[at].has_words())
     }
 
     /// Whether losing the brain now brings a hold's words back to the box, and if so, whether that
@@ -322,17 +327,13 @@ impl Custody {
         self.step(gesture, pair, Stage::Open, Stage::Released);
     }
 
-    /// `Thinking` named a hold's run, whose word on the turn settles what it heard, also once the
-    /// hold was retired. Spoken by the live, released one from a New box, the box becomes the
-    /// run's task as a typed turn's would, reported as `Told::Moved`: provisionally, unless the
-    /// brain already said it stored the turn.
+    /// [`Self::hold_named`] on an open pair. Spoken by the live, released one from a New box, the box
+    /// becomes the run's task as a typed turn's would, reported as `Told::Moved`: provisionally,
+    /// unless the brain already said it stored the turn.
     #[must_use]
     pub fn adopted(&mut self, gesture: GestureId, pair: u64, run: RunTail) -> Vec<Told> {
         let mut told = Vec::new();
-        if let Some(at) = self.spoke(gesture, pair) {
-            self.claims[at].run = Some(run.run);
-            self.claims[at].target = Some(run.thread);
-        }
+        self.hold_named(gesture, pair, run.run, run.thread);
         if !self.step(gesture, pair, Stage::Released, Stage::Adopted(run)) {
             return told;
         }

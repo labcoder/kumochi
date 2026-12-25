@@ -58,6 +58,9 @@ pub(super) struct Claim {
     /// Esc or Stop ended it, so it holds nothing up; its words wait only for the brain's word.
     pub(super) stopped: bool,
     pub(super) sent: Draft,
+    /// The brain turned it down, and its words aren't home yet: a hold's, on the other pipe, aren't
+    /// here, or a clear or erase of them is unanswered.
+    pub(super) over: Option<Back>,
     /// A hold's turn, not a press's: `sent` is empty until the brain says what it heard.
     pub(super) spoken: Option<Spoken>,
 }
@@ -68,18 +71,24 @@ pub(super) struct Spoken {
     pub(super) gesture: GestureId,
     pub(super) to: Reader,
     pub(super) pictured: bool,
-    /// The brain refused the hold or never kept its turn, and its words, on the other pipe, aren't
-    /// here yet.
-    pub(super) over: Option<Back>,
     /// The peek was told that the brain's loss brings them home.
     pub(super) told: bool,
 }
 
 impl Claim {
-    /// Whether a turn is still out for `slot`. A hold that is over waits only for words that may
-    /// never come, so it holds nothing up.
+    /// Whether a turn is still out for `slot`. One that is over holds nothing up.
     pub(super) fn out_for(&self, slot: SlotKey) -> bool {
-        self.slot == slot && self.spoken.as_ref().is_none_or(|s| s.over.is_none())
+        self.slot == slot && self.over.is_none()
+    }
+
+    /// The hold it is for, if any.
+    pub(super) fn gesture(&self) -> Option<GestureId> {
+        self.spoken.as_ref().map(|spoken| spoken.gesture)
+    }
+
+    /// Whether its words are here to come home. A hold's may never come.
+    pub(super) fn has_words(&self) -> bool {
+        self.spoken.is_none() || !self.sent.words.is_empty()
     }
 }
 
@@ -105,6 +114,7 @@ impl fmt::Debug for Claim {
             .field("stopped", &self.stopped)
             .field("local", &self.sent.local)
             .field("len", &self.sent.words.len())
+            .field("over", &self.over)
             .field("spoken", &self.spoken)
             .finish()
     }
