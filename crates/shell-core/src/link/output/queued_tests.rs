@@ -899,28 +899,35 @@ fn a_stop_and_the_exact_run_end_release_the_run_through_bind_in_either_order() {
 
 #[test]
 fn a_released_runs_stop_does_not_release_its_successor() {
-    let (shared, _opened) = narrated_shared();
-    let owner = &shared.output;
-    let (bridge, assignment) = promised_end(owner);
-    bridge.run_end(RunId(1));
-    bridge.stop(RunId(1));
-    assert_eq!(owner.try_preview_ready(1), Ok(true));
-    let successor = Assignment {
-        run: RunId(2),
-        segment: SegmentId(1),
-        step: StepRef {
-            scene: SceneId(2),
-            index: 0,
-        },
-        ..assignment
-    };
-    assert!(bridge.promised(successor));
-    bridge.run_end(successor.run);
-    assert_eq!(
-        owner.try_preview_ready(1),
-        Ok(false),
-        "the first run's Stop does not release its successor"
-    );
+    for stop_first in [true, false] {
+        let (shared, _opened) = narrated_shared();
+        let owner = &shared.output;
+        let (bridge, assignment) = promised_end(owner);
+        if stop_first {
+            bridge.stop(RunId(1));
+            bridge.run_end(RunId(1));
+        } else {
+            bridge.run_end(RunId(1));
+            bridge.stop(RunId(1));
+        }
+        assert_eq!(owner.try_preview_ready(1), Ok(true));
+        let successor = Assignment {
+            run: RunId(2),
+            segment: SegmentId(1),
+            step: StepRef {
+                scene: SceneId(2),
+                index: 0,
+            },
+            ..assignment
+        };
+        assert!(bridge.promised(successor));
+        bridge.run_end(successor.run);
+        assert_eq!(
+            owner.try_preview_ready(1),
+            Ok(false),
+            "the first run's Stop does not release its successor: stop_first={stop_first}"
+        );
+    }
 }
 
 #[test]
@@ -1021,34 +1028,47 @@ fn a_conducted_preview_is_plain_and_returns_the_pair_to_narration() {
     );
 }
 
-#[test]
-fn a_hold_binds_through_brief_bridge_contention() {
-    let (shared, _opened) = narrated_shared();
+/// What `act` returns on another thread while this one holds the bridge's state, or `None` if it
+/// waits for it.
+fn with_the_bridge_held<T: Send + 'static>(
+    shared: &Arc<Shared>,
+    act: impl FnOnce(&Arc<Shared>) -> T + Send + 'static,
+) -> Option<T> {
     let bridge = shared
         .output
         .lock()
         .queued
         .as_ref()
-        .and_then(|q| q.narrated.clone());
-    let bridge = bridge.expect("a narrated pair");
-    let (out, _control) = async_channel::bounded(8);
-    let (held, holding) = mpsc::channel();
-    let holder = std::thread::spawn(move || {
-        let _state = bridge.hold_state();
-        held.send(()).expect("the test waits");
-        std::thread::sleep(Duration::from_millis(200));
-    });
-    holding.recv().expect("the bridge is held");
+        .and_then(|queued| queued.narrated.clone())
+        .expect("a narrated pair");
+    let _held = bridge.hold_state();
+    let (sent, answer) = mpsc::channel();
+    let shared = Arc::clone(shared);
+    std::thread::spawn(move || sent.send(act(&shared)));
+    answer.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+fn binds_with_the_bridge_held(shared: &Arc<Shared>, origin: super::BindingOrigin) -> Option<bool> {
+    with_the_bridge_held(shared, |shared| {
+        let (out, _control) = async_channel::bounded(8);
+        let weak = Arc::downgrade(shared);
+        shared
+            .output
+            .bind_queued(1, RunId(1), origin, &out, |_| {}, weak)
+    })
+}
+
+#[test]
+fn a_hold_binds_through_brief_bridge_contention() {
+    let (shared, _opened) = narrated_shared();
     let origin = RunOrigin::Hold {
         gesture: GestureId(1),
     };
-    assert!(
-        shared
-            .output
-            .bind_queued(1, RunId(1), origin, &out, |_| {}, Arc::downgrade(&shared)),
-        "a busy bridge delays the bind instead of refusing it"
+    assert_eq!(
+        binds_with_the_bridge_held(&shared, origin.into()),
+        Some(true),
+        "a busy bridge neither refuses nor delays the bind"
     );
-    holder.join().expect("the holder finished");
 }
 
 /// A run bound with talk-back off says no sound is coming from the start, so no reader waits on its
@@ -1209,24 +1229,38 @@ fn preview_admission_follows_the_handoff_even_with_the_bridge_held() {
     use kumochi_protocol::message::{ControlToBrain, VoicePreviewAction::Play};
 
     let (shared, _opened) = narrated_shared();
-    let owner = &shared.output;
-    let (bridge, _) = promised_end(owner);
+    let (bridge, _) = promised_end(&shared.output);
     let (out, control) = async_channel::bounded(1);
     let play = ControlToBrain::VoicePreview {
         request: 1,
         action: Play,
     };
-    let submit = || owner.queued_preview(1, 1, Play, || out.try_send(play.clone()).is_ok());
-    assert!(!submit(), "live narration keeps the pair");
+    let message = play.clone();
+    let press = move |shared: &Arc<Shared>| {
+        let owner = &shared.output;
+        let ready = owner.try_preview_ready(1);
+        let sent = owner.queued_preview(1, 1, Play, || out.try_send(message).is_ok());
+        (ready, sent)
+    };
+    assert_eq!(
+        press.clone()(&shared),
+        (Ok(false), false),
+        "live narration keeps the pair"
+    );
     bridge.run_end(RunId(1));
-    let _held = bridge.hold_state();
-    assert_eq!(owner.try_preview_ready(1), Ok(false));
-    assert!(!submit(), "the unreleased promise still owns narration");
+    assert_eq!(
+        with_the_bridge_held(&shared, press.clone()),
+        Some((Ok(false), false)),
+        "the unreleased promise still owns narration"
+    );
     assert_eq!(control.try_recv(), Err(async_channel::TryRecvError::Empty));
 
     bridge.stop(RunId(1));
-    assert_eq!(owner.try_preview_ready(1), Ok(true));
-    assert!(submit(), "an idle conducted pair reserves the audition");
+    assert_eq!(
+        with_the_bridge_held(&shared, press),
+        Some((Ok(true), true)),
+        "an idle conducted pair reserves the audition"
+    );
     assert_eq!(control.try_recv(), Ok(play));
 }
 
@@ -1236,34 +1270,12 @@ fn a_preview_binds_through_brief_bridge_contention() {
     use kumochi_protocol::message::VoicePreviewAction::Play;
 
     let (shared, _opened) = narrated_shared();
-    let owner = &shared.output;
-    assert!(owner.queued_preview(1, 1, Play, || true));
-    let bridge = owner
-        .lock()
-        .queued
-        .as_ref()
-        .and_then(|queued| queued.narrated.clone())
-        .expect("a narrated pair");
-    let (held, holding) = mpsc::channel();
-    let holder = std::thread::spawn(move || {
-        let _state = bridge.hold_state();
-        held.send(()).expect("the test waits");
-        std::thread::sleep(Duration::from_millis(200));
-    });
-    holding.recv().expect("the bridge is held");
-    let (out, _control) = async_channel::bounded(8);
-    assert!(
-        owner.bind_queued(
-            1,
-            RunId(1),
-            BindingOrigin::Preview(1),
-            &out,
-            |_| {},
-            Arc::downgrade(&shared)
-        ),
-        "a busy bridge delays the preview bind instead of refusing it"
+    assert!(shared.output.queued_preview(1, 1, Play, || true));
+    assert_eq!(
+        binds_with_the_bridge_held(&shared, BindingOrigin::Preview(1)),
+        Some(true),
+        "a busy bridge neither refuses nor delays the preview bind"
     );
-    holder.join().expect("the holder finished");
 }
 
 /// A preview stopped before its `Started` still arms the absolute deadline at bind.

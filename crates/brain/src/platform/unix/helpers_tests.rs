@@ -353,6 +353,8 @@ fn speech_fixture_rejects_a_late_zero_and_stops_its_lock_holder() {
 #[test]
 fn a_lock_that_cant_be_kept_fails_and_frees_at_once() {
     let (_scratch, path, image) = fixture("helpers-dup", "exit 0\n");
+    // A launch on another thread copies every open file for a moment, and with it this lock.
+    let _spawning = crate::platform::spawn_lock();
     faults::DUP_FAILS.set(true);
     let admitted = admit_helpers(open(&path), image, LeafLaunch::fixture());
     faults::DUP_FAILS.set(false);
