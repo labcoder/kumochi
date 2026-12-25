@@ -1207,8 +1207,23 @@ mod tests {
         };
         for rtl in [false, true] {
             for scale in [1.0, 1.25, 1.5, 2.25] {
-                let mut panel = Opened::new([520, 240], scale, rtl);
+                // Two rows need more height the larger the text is.
+                let tall = if scale > 1.5 {
+                    540
+                } else if scale > 1.25 {
+                    360
+                } else if scale > 1.0 {
+                    300
+                } else {
+                    240
+                };
+                let mut panel = Opened::new([520, tall], scale, rtl);
                 assert_eq!(listed(&panel), [host.clone(), one.clone()], "words");
+                panel.resize([520, tall - 1]);
+                assert!(
+                    !listed(&panel).starts_with(&[host.clone()]),
+                    "icons at {scale}×"
+                );
                 for width in (260_u16..=520).step_by(13) {
                     panel.resize([width, 184]);
                     let width = f32::from(width);

@@ -23,13 +23,16 @@ use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::BoxTold;
 use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
-use crate::platform::typing_view::replace_question;
+use crate::platform::typing_view::{host_height, replace_question};
 use crate::ui::button::{Kind, action, action_button, compact, cut_to_fit, growing};
 use crate::ui::control::{Pressable, clear, focus_ring, inked};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted, muted_on_card};
 use crate::ui::theme::{Size, Tone, length, text_input};
 use crate::words::catalog;
+
+/// Under this height, in points, Search and New task scroll with the cards.
+const SHORT_HOST: f32 = 360.0;
 
 /// The one open reply field's part, which the overview watches for the focus.
 #[derive(Clone, Copy)]
@@ -189,6 +192,11 @@ pub(crate) fn content(
     let boarding = move || wide() && cards.with(|c| !c.groups.is_empty());
     keep_focus(listed, move || !wide(), home.clone());
     keep_focus(on_board, boarding, home.clone());
+    // Search and New task scroll with the cards where they would leave the list too little room.
+    let short = short_host();
+    let (fixed, scrolled) = (element_ref(), element_ref());
+    keep_focus(fixed, move || !short(), home.clone());
+    keep_focus(scrolled, short, home.clone());
     // The open reply, wherever its card is: a page that drops the card drops the reply with it,
     // and the focus it held moves to the tab from here, since the card's own watch goes too.
     let reply = element_ref();
@@ -207,7 +215,8 @@ pub(crate) fn content(
                 && (wide() || !c.groups.iter().any(|(group, _)| *group == Group::Sleeping))
         })
     };
-    let (named, footed, boarded) = (
+    let (named_search, named, footed, boarded) = (
+        Rc::clone(&strings),
         Rc::clone(&strings),
         Rc::clone(&strings),
         Rc::clone(&strings),
@@ -223,46 +232,50 @@ pub(crate) fn content(
             })
         }
     };
+    let search_row = move || {
+        let (titled, searched, start) = (titled.clone(), searched.clone(), start.clone());
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .style_with(hidden_when_empty)
+            .child(when(wide, move || {
+                view()
+                    .flex_1()
+                    .child(heading(titled.clone(), Size::TextTitle, Size::LeadingTitle))
+            }))
+            .child(
+                text_input()
+                    .flex_1()
+                    .style_with(move |s| if wide() { s.max_w(px(240.0)) } else { s })
+                    .label(named_search.get(Text::SearchThreads))
+                    .placeholder(named_search.get(Text::TasksSearch))
+                    .value(search)
+                    .on_change(move |words: &str| {
+                        search.set(words.to_owned());
+                        searched(TasksInput::Search(words.to_owned()));
+                    })
+                    .h(px(36.0))
+                    .px(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(|| theme().secondary)
+                    .focus_visible(focus_ring)
+                    .text_size(|| px(length(Size::TextBody, 14.0)))
+                    .line_height(|| px(length(Size::LeadingBody, 20.0))),
+            )
+            .child(new_task(start))
+    };
+    let over_list = search_row.clone();
     view()
         .size_full()
         .flex_col()
         .gap(px(16.0))
         .px(inset(28.0))
         .py(inset(20.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .style_with(hidden_when_empty)
-                .child(when(wide, move || {
-                    view().flex_1().child(heading(
-                        titled.clone(),
-                        Size::TextTitle,
-                        Size::LeadingTitle,
-                    ))
-                }))
-                .child(
-                    text_input()
-                        .flex_1()
-                        .style_with(move |s| if wide() { s.max_w(px(240.0)) } else { s })
-                        .label(strings.get(Text::SearchThreads))
-                        .placeholder(strings.get(Text::TasksSearch))
-                        .value(search)
-                        .on_change(move |words: &str| {
-                            search.set(words.to_owned());
-                            searched(TasksInput::Search(words.to_owned()));
-                        })
-                        .h(px(36.0))
-                        .px(px(12.0))
-                        .rounded(px(10.0))
-                        .bg(|| theme().secondary)
-                        .focus_visible(focus_ring)
-                        .text_size(|| px(length(Size::TextBody, 14.0)))
-                        .line_height(|| px(length(Size::LeadingBody, 20.0))),
-                )
-                .child(new_task(start)),
-        )
+        .child(when(
+            move || !short(),
+            move || over_list().element_ref(&fixed),
+        ))
         .child(when(empty, move || none_view(begin.clone())))
         .child(
             seam.bind(
@@ -284,6 +297,7 @@ pub(crate) fn content(
                     .flex_col()
                     .gap(px(20.0))
                     .pb(px(12.0))
+                    .child(when(short, move || search_row().element_ref(&scrolled)))
                     .child(first)
                     .child(second)
                     .child(
@@ -616,6 +630,13 @@ enum Face {
     Column,
 }
 
+/// Whether the window that is rendering is too short for Search to stay over the list.
+fn short_host() -> impl Fn() -> bool + Copy + 'static {
+    let height = host_height();
+    let short = computed(move || height.get().is_some_and(|height| height < px(SHORT_HOST)));
+    move || short.get()
+}
+
 /// A group's header and its cards, in `face`.
 fn group_view<S: Fn(TasksInput) + Clone + 'static>(
     item: ReadSignal<(Group, Vec<Card>)>,
@@ -694,6 +715,7 @@ fn card_view(
     (state, send): (TasksState, impl Fn(TasksInput) + Clone + 'static),
 ) -> impl IntoElement {
     let id = card.with_untracked(|card| card.id);
+    let short = short_host();
     let pending = move || card.with(|card| card.pending);
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
     // The overview hands the focus a closing reply held to the tab.
@@ -744,7 +766,8 @@ fn card_view(
                 if group == Group::Done {
                     line.truncate()
                 } else {
-                    line
+                    line.number_of_lines(move || if short() && !open() { 2_u32 } else { 0 })
+                        .text_overflow(EllipsizeMode::Tail)
                 }
             },
         ));

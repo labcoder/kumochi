@@ -2604,6 +2604,10 @@ enum Redock {
     LinkApp,
     /// Enter was pressed on an empty name.
     RefuseName,
+    /// Sending would stop a working task.
+    Ask,
+    /// The Tasks tab lists these tasks.
+    List(fn() -> crate::platform::shell::chat::tasks::Cards),
 }
 
 impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
@@ -2643,14 +2647,15 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
         }
         let conversation = crate::platform::chat_view::Conversation::new(chat.clone());
         let state = ViewState::with_chat(conversation, None);
+        let slot = LOCAL_DRAFT.then(|| {
+            let slot = task
+                .as_ref()
+                .map_or(SlotKey::Kumo, |_| SlotKey::Task(thread));
+            (slot, custody_showing(slot).pane())
+        });
         state.composer(crate::platform::shell::chat::compose::Composer {
             online: true,
-            slot: LOCAL_DRAFT.then(|| {
-                (
-                    SlotKey::Kumo,
-                    kumochi_shell_core::custody::Custody::default().pane(),
-                )
-            }),
+            slot,
             ..Default::default()
         });
         if let Some(title) = task {
@@ -2702,6 +2707,7 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
                 stopped,
                 chat,
                 (conversation, state),
+                slot,
             )));
         }
         bodies
@@ -2747,6 +2753,7 @@ fn redock_steps(
     stopped: async_channel::Receiver<()>,
     chat: crate::platform::shell::chat::Chat,
     (conversation, state): (crate::platform::chat_view::Conversation, ViewState),
+    slot: Option<(SlotKey, kumochi_shell_core::custody::Pane)>,
 ) -> Sender<Redock> {
     let (tell, steps) = async_channel::unbounded();
     drop(spawn(async move {
@@ -2795,9 +2802,22 @@ fn redock_steps(
                         ..Default::default()
                     });
                 }
+                Redock::Ask => {
+                    state.composer(crate::platform::shell::chat::compose::Composer {
+                        online: true,
+                        slot,
+                        asking: Some(crate::platform::shell::chat::compose::Asking {
+                            task: Some("Pricing notes".into()),
+                            offer: None,
+                        }),
+                        ..Default::default()
+                    });
+                }
+                Redock::List(cards) => state.show_tasks(cards()),
                 Redock::NotSent => {
                     state.composer(crate::platform::shell::chat::compose::Composer {
                         online: true,
+                        slot,
                         held: Some(kumochi_shell_core::custody::Why::NotSent),
                         held_for: Some(kumochi_protocol::message::ErrorKey::LocalOff),
                         ..Default::default()
@@ -3259,7 +3279,8 @@ fn assert_task_shares_its_dock(
         assert_eq!(view.top(), kept, "{case}: Dismiss one… keeps its place");
     }
     if end > px(0.0) && extent.height >= px(240.0) {
-        let header = px(if scale > 1.0 { 104.0 } else { 60.0 });
+        let two_rows = scale > 1.0 && extent.height >= px(240.0 * scale);
+        let header = px(if two_rows { 104.0 } else { 60.0 });
         assert_eq!(view.top(), header, "{case}: the page follows the tabs");
     }
     if card {
@@ -3435,6 +3456,7 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
         (336.0, 2.25),
         (264.0, 1.5),
         (264.0, 2.25),
+        (184.0, 2.25),
     ] {
         for card in [false, true] {
             let case = format!("{height}, text x{scale}, card {card}");
@@ -3461,7 +3483,7 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
                 _ => None,
             });
             // Whole, it isn't clipped, which would cut its shadow.
-            let cut = (height, scale) == (264.0, 2.25);
+            let cut = (height, scale) == (184.0, 2.25);
             assert_eq!(clips, Some(cut), "{case}: whether Latest is clipped");
             let latest = visible_frame(&core, pill);
             let view = visible_frame(&core, page.0);
@@ -3589,6 +3611,7 @@ fn three_opaque_lines_stay_clear_of_latest_in_a_short_dock() {
 
 /// A message that came back, an image that can't go, Enter's refusal and a linked app, all at the
 /// box. While the page has any room, nothing at the box scrolls, so no scroll position can cut it.
+/// Without any, the box scrolls under what is said.
 /// Mutations: leave the box's rows, or only the linked app's, out of what the page may take.
 #[test]
 fn a_refused_image_keeps_a_tasks_box_whole_at_large_text() {
@@ -3610,8 +3633,18 @@ fn a_refused_image_keeps_a_tasks_box_whole_at_large_text() {
                     items.extend(settle_recovery_panel(&mut core));
                     follow_scrolls(&mut core, &mut items, 0);
                     let case = format!("{height}, text x{scale}, card {card}");
-                    assert_box_is_whole(&core, &items, title, &case);
                     let parts = shared_parts(&items, title);
+                    let page = visible_frame(&core, parts.page.0).size.height;
+                    if page > px(0.5) {
+                        assert_box_is_whole(&core, &items, title, &case);
+                    } else {
+                        let restore = visible_frame(&core, pressable(&items, "Restore"));
+                        let clip = visible_frame(&core, parts.footer);
+                        assert!(
+                            restore.top() >= clip.top() && restore.bottom() <= clip.bottom(),
+                            "{case}: without room for both, what is said comes first"
+                        );
+                    }
                     let end = recovery_scroll_chain(&items, &[parts.footer])[0].1;
                     assert!(
                         card || end <= px(0.5)
@@ -4227,6 +4260,17 @@ fn recovery_box_input(reports: &async_channel::Receiver<NativeEvent>) -> Option<
     })
 }
 
+/// Custody while the panel shows `slot`'s conversation.
+fn custody_showing(slot: SlotKey) -> kumochi_shell_core::custody::Custody {
+    use kumochi_shell_core::custody::{Custody, Shown};
+
+    let mut custody = Custody::default();
+    if slot != SlotKey::Kumo {
+        drop(custody.intent(Shown::Detail(slot)));
+    }
+    custody
+}
+
 fn enter_recovery_draft(
     core: &mut Core<TextEngine>,
     items: &mut Vec<MountItem>,
@@ -4236,17 +4280,17 @@ fn enter_recovery_draft(
     kumochi_shell_core::custody::Custody,
     kumochi_shell_core::custody::EditorId,
 ) {
-    use kumochi_shell_core::custody::{Custody, Field, Host, Reader};
+    use kumochi_shell_core::custody::{Field, Host, Reader};
 
-    let Some(BoxInput::Enter { editor, pane, .. }) = take_box() else {
+    let Some(BoxInput::Enter { editor, slot, pane }) = take_box() else {
         panic!("the dock asks for its slot");
     };
-    let mut custody = Custody::default();
+    let mut custody = custody_showing(slot);
     assert_eq!(
-        custody.spoken_home(SlotKey::Kumo, RECOVERY_DRAFT.into(), &Reader::Local),
+        custody.spoken_home(slot, RECOVERY_DRAFT.into(), &Reader::Local),
         None
     );
-    let entered = custody.enter(editor, Host(0), Field::Box, SlotKey::Kumo, pane);
+    let entered = custody.enter(editor, Host(0), Field::Box, slot, pane);
     tell(BoxTold::Entered { editor, entered });
     items.extend(settle_recovery_panel(core));
     let Some(BoxInput::Answered { id, answer }) = take_box() else {
@@ -6739,3 +6783,6 @@ pub(in crate::platform) fn ring_fault(
         ring => Some(format!("{ring:?}")),
     }
 }
+
+#[path = "short_dock_tests.rs"]
+mod short_dock;
