@@ -3104,6 +3104,7 @@ fn settings_and_recovery_tabs_reach_the_bottom_of_the_form() {
                 "Language",
                 "Bar position",
                 "Kumo’s frame rate",
+                "Max frame rate",
                 "Quit Kumochi",
             ][..],
         ),

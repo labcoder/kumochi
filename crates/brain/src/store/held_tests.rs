@@ -68,6 +68,7 @@ fn a_held_turns_screen_is_stored_with_it_and_read_back_on_the_user_turn_only() {
         (not_included(ScreenClass::TooLarge), "too_large"),
         (not_included(ScreenClass::Changed), "changed"),
         (not_included(ScreenClass::ModelCantSee), "model_cant_see"),
+        (not_included(ScreenClass::Mirrored), "mirrored"),
     ] {
         let (thread, run) = held_run(&mut store, Some(held));
         assert_eq!(screen(&store, run).as_deref(), Some(column));

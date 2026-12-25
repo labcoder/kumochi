@@ -4,9 +4,10 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{
     AssistantName, ControlToBrain, DockPosition, EraseState, ErrorKey, HelpInstructions,
-    Incarnation, RunId, SettingsOp, ThreadId, ThreadOp, UserError,
+    Incarnation, MaxFrameRate, RunId, SettingsOp, ThreadId, ThreadOp, UserError,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkState, Session};
+use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::runs::{EraseStatus, Models};
 use kumochi_shell_core::settings::{Field, Save, TaskbarApplication, TaskbarChoice, Update};
 use kumochi_shell_core::strings::Strings;
@@ -262,6 +263,68 @@ fn general_s_bar_position_saves_and_moves_the_dock() {
 }
 
 /// Quit Kumochi quits as the tray's Quit does: with no task under way, it asks nothing first.
+#[test]
+fn general_saves_the_max_frame_rate_and_tells_a_refusal() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let cap = MaxFrameRate::cap(60).expect("a cap");
+
+    panel_press(&mut shell, 2, GeneralPress::FrameRate(cap), now);
+    assert_eq!(sent(&heard), [], "another settings view");
+    panel_press(&mut shell, 1, GeneralPress::FrameRate(cap), now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetMaxFrameRate(cap))]
+    );
+    let row = &shell.screen.general.frame_rate;
+    assert_eq!(
+        (row.choice, row.cap, row.saving),
+        (Some(2), MaxFrameRate::AUTOMATIC, true),
+        "drawings keep the saved cap until the answer"
+    );
+
+    let refused = UserError::from(ErrorKey::SettingsRefused);
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: refused.clone(),
+    });
+    let LinkEvent::Settings { view, .. } = settings_at(1, DockPosition::Center) else {
+        unreachable!("settings_at makes a settings event")
+    };
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: true,
+    });
+    shell.erase_screen();
+    let row = &shell.screen.general.frame_rate;
+    assert_eq!(
+        (row.choice, row.saving, row.error.as_ref()),
+        (Some(0), false, Some(&refused))
+    );
+}
+
+#[test]
+fn general_tells_that_the_dock_didn_t_move() {
+    let now = Instant::now();
+    let (mut shell, _heard) = active_panel(now);
+    let press = SettingsPress::General {
+        generation: 1,
+        press: GeneralPress::Position(DockPosition::TopLeft),
+    };
+    let event = TypingEvent::Settings(1, press);
+    let place = shell
+        .native(NativeEvent::Typing(event), now)
+        .expect("moved");
+    shell.erase_screen();
+    assert!(!shell.screen.general.position_failed, "still moving");
+
+    let failed = place.request.answer(Outcome::Failed(Failure::Os));
+    shell.native(NativeEvent::Receipt(failed), now);
+    shell.erase_screen();
+    assert!(shell.screen.general.position_failed);
+}
+
 #[test]
 fn general_s_quit_quits_like_the_tray() {
     let now = Instant::now();

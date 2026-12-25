@@ -335,6 +335,9 @@ pub(super) struct Compose {
     /// A test's own switch, in place of the build's.
     #[cfg(test)]
     pub(super) typed_screen: Option<bool>,
+    /// What the newest pictured press pointed at, until its send goes on: it can wait for its pair
+    /// or for speech to end, and the pointer may be on another display by then.
+    pub(super) aim: Option<super::screen_send::Aim>,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
     /// The newest pictured send written, until it is refused.

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use kumochi_protocol::geometry::PhysicalPoint;
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint};
 use kumochi_protocol::message::{
     CaptureFailure, CaptureFor, ConnectionKind, ControlToBrain, ControlToShell, LeaseGeneration,
     ModelSlug, NoticeRevision, ScreenHolds,
@@ -115,10 +115,11 @@ impl std::fmt::Debug for ScreenEvent {
     }
 }
 
-/// What a hold's task captures: the display under `point`, drawn after `excluded`, with `ink`
+/// What a hold's task captures: the display under `point`, which the shell named `display`, drawn after `excluded`, with `ink`
 /// to paint.
 pub(super) struct Aim {
     pub(super) point: PhysicalPoint,
+    pub(super) display: Option<DisplayId>,
     pub(super) excluded: u64,
     pub(super) ink: ReleaseInk,
 }
@@ -511,7 +512,7 @@ impl crate::runtime::Brain {
         message: &ControlToBrain,
         link: &mut Link<'_, '_>,
     ) -> Result<(), Full> {
-        let (lease, t_qpc, excluded_qpc, pointer, notice, trail) = match message {
+        let (lease, t_qpc, notice, aim) = match message {
             ControlToBrain::ScreenRelease {
                 lease,
                 t_qpc,
@@ -523,26 +524,33 @@ impl crate::runtime::Brain {
             } => (
                 *lease,
                 *t_qpc,
-                *excluded_qpc,
-                pointer.0,
                 *notice,
-                path.clone().into(),
+                Aim {
+                    point: pointer.0,
+                    display: None,
+                    excluded: *excluded_qpc,
+                    ink: path.clone().into(),
+                },
             ),
             ControlToBrain::ScreenReleaseVisible {
                 lease,
                 t_qpc,
                 excluded_qpc,
                 pointer,
+                display,
                 ink,
                 notice,
                 ..
             } => (
                 *lease,
                 *t_qpc,
-                *excluded_qpc,
-                pointer.0,
                 *notice,
-                ReleaseInk::Visible(ink.as_ref().clone()),
+                Aim {
+                    point: pointer.0,
+                    display: *display,
+                    excluded: *excluded_qpc,
+                    ink: ReleaseInk::Visible(ink.as_ref().clone()),
+                },
             ),
             _ => return Ok(()),
         };
@@ -559,8 +567,8 @@ impl crate::runtime::Brain {
             tracing::info!("hold screen release dropped");
             return Ok(());
         }
-        let started = if trail.valid_for(pointer) {
-            self.hold_release(key, (lease, t_qpc, excluded_qpc), pointer, trail, notice)
+        let started = if aim.ink.valid_for(aim.point) {
+            self.hold_release(key, (lease, t_qpc), aim, notice)
         } else {
             Err(NoScreen::InvalidPath)
         };
@@ -575,7 +583,7 @@ impl crate::runtime::Brain {
         })
     }
 
-    /// Starts the armed screen hold `key`'s capture of the display under `point`: the gate again,
+    /// Starts the armed screen hold `key`'s capture of what `aim` names: the gate again,
     /// then the release stamp's age, then the exclusion stamp,
     /// which can't be earlier than the release or later than now. The ticket's deadline bounds
     /// the seal too, which the worker runs to its end with nothing else answered meanwhile: an
@@ -583,9 +591,8 @@ impl crate::runtime::Brain {
     fn hold_release(
         &mut self,
         key: HoldKey,
-        (lease, t_qpc, excluded): (LeaseGeneration, u64, u64),
-        point: PhysicalPoint,
-        ink: ReleaseInk,
+        (lease, t_qpc): (LeaseGeneration, u64),
+        aim: Aim,
         notice: Option<NoticeRevision>,
     ) -> Result<(), NoScreen> {
         let Some(hold) = self.holds.pending.as_ref().filter(|hold| {
@@ -616,12 +623,7 @@ impl crate::runtime::Brain {
         }
         // Read before the age, so the ticket can only end sooner than the check allows.
         let deadline = CaptureDeadline::after(MAX_TTL);
-        self.stamps(t_qpc, excluded)?;
-        let aim = Aim {
-            point,
-            excluded,
-            ink,
-        };
+        self.stamps(t_qpc, aim.excluded)?;
         if !self.holds.start(key, aim, lease, deadline) {
             return Err(NoScreen::NotStarted);
         }
@@ -687,11 +689,12 @@ pub(super) async fn work(
     };
     let Aim {
         point,
+        display,
         excluded,
         ink,
     } = aim;
     let captured = client
-        .display(key.into(), point, excluded, ink, deadline)
+        .display(key.into(), point, display, excluded, ink, deadline)
         .await;
     let held = match captured {
         Ok(held) => held,
@@ -807,6 +810,7 @@ pub(super) fn class(closed: Closed) -> ScreenClass {
             ScreenClass::NotReady
         }
         Refusal::NoWindow => ScreenClass::NothingThere,
+        Refusal::Mirrored => ScreenClass::Mirrored,
         Refusal::Minimized
         | Refusal::Cloaked
         | Refusal::Elevated

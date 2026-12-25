@@ -17,7 +17,7 @@ use super::super::erase::{self, Screen, row};
 use super::PreferencePress;
 use super::voice::{Preference, toggle};
 use crate::ui::button::{Kind, action};
-use crate::ui::question::question;
+use crate::ui::question::{hold_section_keys, question};
 use crate::ui::setting::{self, title};
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{Size, length};
@@ -104,6 +104,7 @@ pub(super) fn consent(
         let strings = catalog();
         let assistant = screen.with_untracked(|s| s.assistant.clone());
         let preference = preference.clone();
+        hold_section_keys();
         question(
             strings.with_names(Text::ClearChatAsk, &assistant),
             view()

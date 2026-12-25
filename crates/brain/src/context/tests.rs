@@ -2866,6 +2866,10 @@ fn a_screen_picture_tells_the_model_what_it_is_and_where_the_line_lies() {
             "The screen was not included: the display changed while it was being captured.",
         ),
         (
+            ScreenClass::Mirrored,
+            "The screen was not included: it is on a mirrored display, which can't be captured yet.",
+        ),
+        (
             ScreenClass::ModelCantSee,
             "The screen was not included: this model can't be sent images.",
         ),

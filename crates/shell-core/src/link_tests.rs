@@ -7056,6 +7056,7 @@ fn a_queued_pair_takes_a_covered_screen_turn_and_never_an_include() {
         t_qpc: 10,
         excluded_qpc: 10,
         pointer: ReleasePointer(PhysicalPoint([0, 0])),
+        display: None,
         notice: NoticeRevision::FIRST,
     })));
     assert!(covered.is_ok(), "{covered:?}");

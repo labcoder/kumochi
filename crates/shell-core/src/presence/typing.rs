@@ -1,6 +1,6 @@
 //! Composer visibility, submission and notice policy, without a window or input widget.
 
-use kumochi_protocol::geometry::ReleasePointer;
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{Content, LeaseGeneration, NoticeRevision, TypedRelease};
 
 use crate::link::{LinkHandle, SendDenied, Session};
@@ -239,12 +239,14 @@ impl Ticked {
         t_qpc: u64,
         excluded_qpc: u64,
         pointer: ReleasePointer,
+        display: Option<DisplayId>,
     ) -> Pictured {
         Pictured(TypedRelease {
             lease,
             t_qpc,
             excluded_qpc,
             pointer,
+            display,
             notice: self.0,
         })
     }

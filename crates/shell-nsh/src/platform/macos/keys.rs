@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::geometry::ReleasePointer;
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::TalkEscape;
 use kumochi_shell_core::input::{Event, shortcut as custom};
@@ -53,6 +53,10 @@ impl ChordKeys for Chord {
 
     fn pointer() -> Option<ReleasePointer> {
         <Mac as Watch>::cursor().map(ReleasePointer)
+    }
+
+    fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
+        <Mac as Watch>::pointed()
     }
 
     fn input_stamp() -> u64 {

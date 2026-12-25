@@ -1,7 +1,7 @@
 //! Physical desktop coordinates and opaque native window references shared by capture messages.
 
 use std::fmt;
-use std::num::NonZeroU8;
+use std::num::{NonZeroU8, NonZeroU64};
 
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +44,30 @@ impl PhysicalRect {
 /// The physical bounds of the display containing the pointer when a hold was recognized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayRef(pub PhysicalRect);
+
+/// Which display a release means, in the system's own terms, so that another display which takes
+/// over its rectangle can't pass for it: Quartz's display ID on macOS. Opaque, and wide enough for
+/// a Windows monitor handle; neither system names a display zero. It says which screen the user
+/// pointed at, so `Debug` prints no number.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayId(NonZeroU64);
+
+impl DisplayId {
+    /// None for zero, which names no display.
+    #[must_use]
+    pub const fn new(id: u64) -> Option<Self> {
+        match NonZeroU64::new(id) {
+            Some(id) => Some(Self(id)),
+            None => None,
+        }
+    }
+}
+
+impl fmt::Debug for DisplayId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DisplayId").finish_non_exhaustive()
+    }
+}
 
 /// An opaque native window reference: an HWND on Windows or a `CGWindowID` on macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

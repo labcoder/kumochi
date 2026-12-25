@@ -29,7 +29,7 @@ use crate::platform::shell::chat::pick::ChipShown;
 use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
-use crate::ui::question::question;
+use crate::ui::question::{hold_section_keys, question};
 use crate::ui::setting::{large_text, large_text_label_min};
 use crate::ui::text::{body, caption, heading, muted};
 use crate::ui::theme::{Size, length};
@@ -532,6 +532,7 @@ fn confirmation(
             strings.get(Text::EraseModelsHelp),
         ))
         .child(body(strings.with_app(Text::EraseWarning)));
+    hold_section_keys();
     question(
         strings.get(Text::EraseConfirmTitle),
         details,
