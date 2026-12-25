@@ -420,7 +420,7 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
 instead of the opaque `PointerPath`. Each retained point has one nonzero opacity byte. The path
 is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,613 bytes.
 `display`, after the pointer, is an optional `DisplayId`: an opaque nonzero 64-bit name for the
-display the pointer was on, read with the pointer. The Mac sends
+display the pointer was on, read with the pointer while the arrangement stayed the same. The Mac sends
 Quartz's display ID, and Windows a hash of the monitor's device and path
 ([screen](screen.md#display-under-a-point)). The trail's display is only a rectangle, which another
 display can take over. The release pointer and its visible samples must be inside that rectangle.

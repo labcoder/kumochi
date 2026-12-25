@@ -3,7 +3,25 @@
 //! data, no operating-system calls: the shell and the screen worker each read Windows themselves
 //! and pass the same two strings here.
 
-use super::DisplayId;
+use super::{DisplayId, PhysicalRect};
+
+/// One monitor where Windows places it, under its [`name`].
+#[derive(Clone, Copy, Debug)]
+pub struct Monitor {
+    /// Its rectangle on the desktop.
+    pub bounds: PhysicalRect,
+    /// Its name; none when Windows gave no device.
+    pub name: Option<DisplayId>,
+}
+
+/// Two reads of a monitor are equal unless it moved or another took its place: a name, or a path in
+/// it, that one read missed is no change.
+impl PartialEq for Monitor {
+    fn eq(&self, other: &Self) -> bool {
+        self.bounds == other.bounds
+            && (self.name.zip(other.name)).is_none_or(|(one, other)| same(one, other))
+    }
+}
 
 /// The name of the monitor on the display device `device` (`\\.\DISPLAY1`) at the device interface
 /// `path`, which says its model and connector; each ends at its first NUL. A monitor Windows gives
@@ -89,5 +107,37 @@ mod tests {
         assert!(name(&bare, &[]).is_some_and(|name| same(name, read(FIRST, ""))));
         assert_eq!(name(&[], &[]), None);
         assert_eq!(name(&[0, 0x41], &bare), None);
+    }
+
+    /// A displaced monitor's rectangle and device can both pass to another. Mutations: compare only
+    /// the rectangles; compare the names exactly.
+    #[test]
+    fn a_monitor_read_twice_changed_only_if_it_moved_or_another_took_its_place() {
+        let bounds = PhysicalRect {
+            origin: [0, 0],
+            size: [1920, 1080],
+        };
+        let moved = PhysicalRect {
+            origin: [1920, 0],
+            ..bounds
+        };
+        let desk = Monitor {
+            bounds,
+            name: Some(read(FIRST, DESK)),
+        };
+        for (bounds, name, unchanged) in [
+            (bounds, Some(read(FIRST, DESK)), true),
+            (bounds, Some(read(FIRST, "")), true),
+            (bounds, None, true),
+            (bounds, Some(read(FIRST, WALL)), false),
+            (bounds, Some(read(SECOND, "")), false),
+            (moved, Some(read(FIRST, DESK)), false),
+        ] {
+            assert_eq!(
+                desk == Monitor { bounds, name },
+                unchanged,
+                "{bounds:?} {name:?}"
+            );
+        }
     }
 }

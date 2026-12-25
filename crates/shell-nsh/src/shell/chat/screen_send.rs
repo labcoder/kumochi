@@ -69,6 +69,9 @@ pub(crate) struct ScreenShown {
     pub(crate) gone: Option<Text>,
 }
 
+/// Where a pictured press pointed, and on which display where the system names one.
+pub(super) type Aim = (ReleasePointer, Option<DisplayId>);
+
 /// A pictured send from `visit`'s box on `pair`, waiting for its cover and the watch's start.
 /// No `Debug`: it carries the words and where the pointer was.
 pub(super) struct ScreenSend {
@@ -250,6 +253,14 @@ impl Shell {
         self.chat.0.borrow().compose.covering.is_some()
     }
 
+    /// Where the pointer is now, and on which display; none while it can't be read.
+    pub(super) fn aim(&self) -> Option<Aim> {
+        match &self.scenes {
+            Scenes::Drawn(drawings) => (drawings.pointed)(),
+            Scenes::Refused(_) => None,
+        }
+    }
+
     /// A send custody let go with the check ticked: refused here, or numbered, stamped and covered.
     pub(super) fn typed_screen_send(&mut self, covering: Covering, now: Instant) {
         let Covering {
@@ -259,6 +270,7 @@ impl Shell {
             owed,
             ticked,
             check,
+            aim,
         } = covering;
         let turn = self.chat.runs().pictured_turn(&words);
         let turn = match turn {
@@ -270,10 +282,6 @@ impl Shell {
         };
         let pair = self.open_session().map(|session| session.generation());
         let t_qpc = self.counter.and_then(|read| u64::try_from(read()).ok());
-        let aim = match &self.scenes {
-            Scenes::Drawn(drawings) => (drawings.pointed)(),
-            Scenes::Refused(_) => None,
-        };
         let (Some(pair), Some(t_qpc), Some((pointer, display))) = (pair, t_qpc, aim) else {
             let text = Some(Text::TypedScreenFailed);
             return self.chat.0.borrow_mut().unsent(owed, source.editor, text);

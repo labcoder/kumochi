@@ -193,7 +193,9 @@ session on the reference machine.
 
 NativeShell covers a typed send that asks for the screen the way it covers a hold's release
 (`shell/chat/screen_send.rs`). The send is numbered under the pictured limit before anything is
-covered, then stamped at the press with the input counter and the pointer. Its lease is taken for
+covered. The pointer and its display are read at the press, and a send that first waits for its
+pair or for speech to end keeps them: it is never aimed again, and one whose press couldn't read them
+is refused. The input counter stamps it as it goes on. Its lease is taken for
 `CaptureFor::Turn(turn)`, and the counter is read again once the last surface is excluded. One
 `TextSubmit { Screen }` carries both readings and is written only after the screen watch starts;
 the lease stays published for that turn until the brain answers it. Esc, a moved box, target or connection,
@@ -517,7 +519,8 @@ its rectangle.
 
 On Windows the name is a hash of the monitor's display device and its device interface path
 (`EnumDisplayDevicesW`), made by `kumochi_protocol::geometry::monitor` for both sides; the monitor's
-handle isn't in it, since Windows doesn't say a replacement gets another one. The worker takes the
+handle isn't in it, since Windows doesn't say a replacement gets another one. The shell lists the
+monitors before and after it reads the pointer, and gives no answer when they differ. The worker takes the
 monitor that holds the point, never the nearest, and refuses `DisplayChanged` when there is none or
 its name can't be the one sent. It checks the point again once the frame has arrived. Two names are
 compared by path when both have one and by device otherwise, so a path that Windows doesn't give, or

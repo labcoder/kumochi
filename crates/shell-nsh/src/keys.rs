@@ -433,12 +433,14 @@ impl<K: ChordKeys> Hold<K> {
                 }
                 Intent::End { gesture, cancelled } => {
                     self.give_talk_back();
+                    // First, so a slow read of the pointer can't make an old release look fresh.
+                    let qpc = K::input_stamp();
                     let pointed = K::pointed();
                     hold(HoldKey::End {
                         gesture,
                         cancelled,
                         released_at: at.instant,
-                        qpc: K::input_stamp(),
+                        qpc,
                         pointer: pointed.map(|(pointer, _)| pointer),
                         display: pointed.and_then(|(_, display)| display),
                         held: at.held,
@@ -581,6 +583,9 @@ pub(crate) mod tests {
         static CUSTOM: Cell<Option<Lease>> = const { Cell::new(None) };
         /// The custom chord the last talk Esc was asked for.
         static ASKED: Cell<Option<ShortcutChord>> = const { Cell::new(None) };
+        /// How far a release's read of the pointer has moved the input stamp on.
+        static LATER: Cell<u64> = const { Cell::new(0) };
+        static POINTER_TAKES: Cell<u64> = const { Cell::new(0) };
     }
 
     /// Keys whose talk Esc is refused or taken as asked.
@@ -616,11 +621,12 @@ pub(crate) mod tests {
         }
 
         fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
+            LATER.set(LATER.get() + POINTER_TAKES.get());
             POINTER.map(|pointer| (pointer, DISPLAY))
         }
 
         fn input_stamp() -> u64 {
-            STAMP
+            STAMP + LATER.get()
         }
     }
 
@@ -782,6 +788,29 @@ pub(crate) mod tests {
             .filter(|told| matches!(told, NativeEvent::Keys { .. }))
             .count();
         assert_eq!(sent, 0);
+    }
+
+    /// An end is stamped as its keys came up, however long the pointer takes to read, so the brain
+    /// still refuses a late one. Mutation: read the stamp after the pointer.
+    #[test]
+    fn an_end_is_stamped_before_its_pointer_is_read() {
+        let (hold, heard) = wired(ready());
+        let keys = Fake { refuse: false };
+        POINTER_TAKES.set(1000);
+        let due = chord(&hold, &keys, Edge::Down, Instant::now()).expect("a deadline");
+        deliver(&hold, &keys, Event::Deadline, due);
+        chord(&hold, &keys, Edge::Up, due);
+        let ends: Vec<_> = told(&heard)
+            .into_iter()
+            .filter_map(|told| match told {
+                NativeEvent::Hold {
+                    key: HoldKey::End { qpc, .. },
+                    ..
+                } => Some(qpc),
+                _ => None,
+            })
+            .collect();
+        assert_eq!((ends, LATER.get()), (vec![STAMP], 1000));
     }
 
     /// The end names the display its pointer was read on.

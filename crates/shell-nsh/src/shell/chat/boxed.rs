@@ -29,6 +29,7 @@ use kumochi_shell_core::tasks::Open;
 use super::super::hold::barge::SpeechCut;
 use super::attach::Seen;
 use super::compose::{Question, Said, Told};
+use super::screen_send::Aim;
 use super::{Host, Model, Shell, Visit};
 
 /// Custody's hosts: the dock's panel and the pop-out window.
@@ -371,6 +372,8 @@ pub(crate) struct DrainSend {
     words: String,
     /// A confirmed replacement's frame, which the drain must not refuse for the task it stops.
     consent: Option<TaskReplacement>,
+    /// Where a pictured press pointed; none when that couldn't be read, which refuses it.
+    aim: Option<Aim>,
 }
 
 impl DrainSend {
@@ -1019,6 +1022,9 @@ impl Model {
                     route,
                     words,
                     consent,
+                    aim: (kind == Kind::Pictured)
+                        .then(|| self.compose.aim.take())
+                        .flatten(),
                 };
                 match cut {
                     Some(SpeechCut(run)) => Decided::Drains(send, run),
@@ -1069,6 +1075,7 @@ impl Model {
             route,
             words,
             consent,
+            aim,
             ..
         } = send;
         let (kind, target) = (owed.permit.as_ref())
@@ -1098,6 +1105,7 @@ impl Model {
                 owed,
                 ticked,
                 check,
+                aim,
             }),
             Err(unpictured) => {
                 let text = match unpictured {
@@ -1551,6 +1559,11 @@ impl Shell {
             m.keep(route, source.editor, Text::AttachWorking);
             return Decided::Nothing;
         }
+        // Read as the person pressed, never as a send that waited goes on.
+        let accepted = matches!(pressed, Pressed::Send(_) | Pressed::Waiting);
+        if accepted && kind == Kind::Pictured && seen.is_some() {
+            m.compose.aim = self.aim();
+        }
         // A lent target stays on its task until the brain answers the turn sent there, so only
         // the card that lent it presses meanwhile. A card lends it only once custody lets its
         // reply go or ask, so a reply custody keeps moves nothing.
@@ -1651,6 +1664,7 @@ pub(super) struct Covering {
     pub(super) owed: OwedPermit,
     pub(super) ticked: Ticked,
     pub(super) check: ScreenCheck,
+    pub(super) aim: Option<Aim>,
 }
 
 /// Where a press went.

@@ -4620,6 +4620,89 @@ fn a_ticked_box_press_over_speech_keeps_its_check_while_it_drains() {
     assert_eq!(typed.turns(), []);
 }
 
+/// A pictured press that waits, for speech to end or for its pair's registration, is still for
+/// the display it was pressed on once the pointer has moved to another. One whose press couldn't
+/// read the pointer is refused, not aimed again. Mutations: read the pointer as the send goes on,
+/// for either wait.
+#[test]
+fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
+    use chat::boxed::{BoxInput, BoxTold};
+
+    fn aim(typed: &mut Typed, pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>) {
+        let Scenes::Drawn(drawings) = &mut typed.shell.scenes else {
+            unreachable!("the shell draws");
+        };
+        drawings.pointed = pointed;
+    }
+    for (speech, read) in [(true, true), (false, true), (true, false), (false, false)] {
+        let now = Instant::now();
+        let mut typed = typed_ready(now);
+        let _ = typed.field(now);
+        typed.tick(now);
+        let registering = |shell: &Shell, pair| {
+            (shell.link.output()).speech_for_tests(|speech| speech.registering = pair);
+        };
+        if speech {
+            speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
+        } else {
+            registering(&typed.shell, Some(1));
+        }
+        if !read {
+            aim(&mut typed, || None);
+        }
+        typed.press(WORDS, now);
+        assert!(typed.told_box(now).is_empty(), "the press waits");
+        aim(&mut typed, || {
+            Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6)))
+        });
+        let later = now + RECHECK;
+        if speech {
+            speech_keeps_out(&typed.shell, TurnBlock::Open, now);
+            assert!(typed.shell.native(NativeEvent::Tick, later).is_none());
+        } else {
+            registering(&typed.shell, None);
+            let _ = typed.shell.apply(LinkEvent::TextReady { generation: 1 });
+            let mut told = typed.told_box(now);
+            let (Some(chat::compose::Told::Box(BoxTold::Resume(ticket))), []) =
+                (told.pop(), &told[..])
+            else {
+                panic!("the pressing box resumes");
+            };
+            let resume = BoxInput::Resume {
+                source: typed.at.expect("the press's source"),
+                ticket,
+                words: WORDS.into(),
+            };
+            typed.ask(chat::compose::Input::Box(resume), later);
+        }
+        if !read {
+            assert!(refused_with(
+                &typed.told_box(later),
+                Text::TypedScreenFailed
+            ));
+            assert_eq!(typed.turns(), []);
+            continue;
+        }
+        let lease = typed.covered(later);
+        watch_started(&mut typed.shell, lease, later);
+        let turns = typed.turns();
+        let [
+            DataToBrain::TextSubmit {
+                screen: ScreenChoice::Screen(release),
+                ..
+            },
+        ] = &turns[..]
+        else {
+            panic!("one pictured turn: {turns:?}");
+        };
+        assert_eq!(
+            (release.pointer, release.display),
+            (ReleasePointer(ACROSS), NAMED),
+            "speech {speech}"
+        );
+    }
+}
+
 /// Words too long for a pictured frame are refused before anything is covered. Mutation: read
 /// the plain limit before the cover.
 #[test]

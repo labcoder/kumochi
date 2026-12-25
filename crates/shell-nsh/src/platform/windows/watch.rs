@@ -138,10 +138,8 @@ impl crate::platform::Watch for super::Windows {
         presence::cursor_position().ok().map(PhysicalPoint)
     }
 
-    // shortcut: Windows has no one call for both, so a change in the microseconds between them
-    // could name the wrong monitor; read the pointer again after the name if that is ever seen.
     fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
-        Self::cursor().map(|point| (ReleasePointer(point), presence::monitor_name_at(point.0)))
+        presence::pointed().map(|(at, name)| (ReleasePointer(PhysicalPoint(at)), name))
     }
 
     fn primary_display() -> Option<(PhysicalRect, f32)> {
