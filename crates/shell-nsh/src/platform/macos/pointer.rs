@@ -603,7 +603,7 @@ pub(super) fn hide() -> Option<NativeEvent> {
     with_pointer(|pointer| pointer.set(None, regions, at, crate::platform::app::holds_peek))
 }
 
-/// Does what a contact was `heard` to ask, then fits the dock to its words if that let it go.
+/// Does what a contact was `heard` to ask, then fits the dock to its sizes if that let it go.
 fn answer(heard: Option<Heard>) {
     if let Some(heard) = heard {
         act(heard);

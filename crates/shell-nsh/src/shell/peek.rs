@@ -151,20 +151,25 @@ impl DockPicture {
 thread_local! {
     /// The UI thread's last peek opening.
     static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
-    /// How much taller than usual the UI thread places the peek.
-    static TALLER: Cell<u16> = const { Cell::new(0) };
+    /// What the UI thread sizes the dock for: the text, the shortcut hint and the widths. Its desktop
+    /// is never read.
+    static SIZES: Cell<DockArea> = Cell::new(DockArea::default());
 }
 
-/// Takes how much taller than usual the peek's words need its card, and says whether it changed.
-pub(crate) fn taller_changed(points: u16) -> bool {
-    TALLER.replace(points) != points
+/// Changes what the dock is sized for, and says whether that is new. On the UI thread.
+pub(crate) fn sizes_changed(change: impl FnOnce(&mut DockArea)) -> bool {
+    let mut sizes = SIZES.get();
+    change(&mut sizes);
+    SIZES.replace(sizes) != sizes
 }
 
-/// The desktop `area` with the height the peek's words need.
-pub(crate) fn for_words(area: impl Into<DockArea>) -> DockArea {
+/// The desktop `area`, with what the UI thread sizes the dock for.
+pub(crate) fn sized(area: impl Into<DockArea>) -> DockArea {
+    let DockArea { work, top, .. } = area.into();
     DockArea {
-        taller: TALLER.get(),
-        ..area.into()
+        work,
+        top,
+        ..SIZES.get()
     }
 }
 
@@ -273,7 +278,6 @@ impl DockGeometry {
 
     #[expect(
         clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "window-local device pixels and their bounded radius fit in layout points"
     )]
@@ -285,7 +289,7 @@ impl DockGeometry {
             (y - top) as f32,
             width as f32,
             height as f32,
-            shape.radius as f32,
+            shape.radius,
         ]
         .map(|value| value / self.scale)
     }

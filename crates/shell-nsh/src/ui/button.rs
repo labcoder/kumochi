@@ -16,7 +16,7 @@ use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
     Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, Listener,
     Painter, ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text,
-    canvas, color, dark, font_scale, px, reduce_motion, stored, text, view, when,
+    canvas, color, dark, font_scale, px, reduce_motion, stored, text, view, when, window,
 };
 use nsh_core::geometry::{Points, auto, relative};
 use nsh_core::{EllipsizeMode, EventKind, EventPayload, PointerEvents};
@@ -24,6 +24,7 @@ use nsh_core::{EllipsizeMode, EventKind, EventPayload, PointerEvents};
 use super::control::focus_ring;
 use super::setting::large_text;
 use super::text::{caption, tooltip};
+use super::theme::{self, length};
 
 /// A button that never submits anything but its own press.
 pub(crate) fn action(
@@ -128,12 +129,22 @@ pub(crate) fn compact_height() -> Points {
     height(Size::Compact.metrics())
 }
 
-/// The height of a button of `metrics` that keeps one line: its label's, at larger text, in whole
-/// points as the layout rounds it.
+/// The least room above and below a label together, in a window tall enough to spare it.
+const LABEL_ROOM: f32 = 4.0;
+/// The body lines a window holds from which its buttons take that room. A shorter one gives it to
+/// the words between them.
+const ROOMY_LINES: f32 = 14.0;
+
+/// The height of a button of `metrics` that keeps one line: its label's with a little room, at
+/// larger text, in whole points as the layout rounds it.
 fn height(metrics: Metrics) -> Points {
+    let scale = font_scale();
     // Segoe UI's line, the taller of the two systems' fonts.
-    let line = 1.33 * tokens::LABEL_SIZE * font_scale();
-    px(metrics.height.max(line.ceil()))
+    let line = (1.33 * tokens::LABEL_SIZE * scale).ceil();
+    let roomy = window().height.0 >= ROOMY_LINES * length(theme::Size::LeadingBody, 20.0) * scale;
+    px(metrics
+        .height
+        .max(line + if roomy { LABEL_ROOM } else { 0.0 }))
 }
 
 /// Lets a button of `size` grow around its label at larger text, and wrap the label where the
