@@ -1008,6 +1008,11 @@ impl Mounted {
     }
 
     fn tall_row_height(&self) -> f32 {
+        self.row_height("You: A tall message")
+    }
+
+    /// The height of the mounted row whose label starts with `said`.
+    fn row_height(&self, said: &str) -> f32 {
         let text = self
             .props
             .iter()
@@ -1015,10 +1020,10 @@ impl Mounted {
                 p.accessibility
                     .label
                     .as_deref()?
-                    .starts_with("You: A tall message")
+                    .starts_with(said)
                     .then_some(id)
             })
-            .expect("the tall message is mounted");
+            .expect("the message is mounted");
         let mut path = Vec::new();
         self.core.key_path(text, &mut path);
         let cell = path
@@ -2708,6 +2713,52 @@ fn resizing_inside_a_tall_message_keeps_the_same_share_of_its_height() {
         "restored {} pt, expected {expected} pt",
         p.offset.0
     );
+}
+
+/// A message taller than the list, and one shorter, each read partway and with the text then grown
+/// and shrunk back: the same share of it is over the list's top.
+#[test]
+fn a_text_size_change_keeps_the_message_being_read_in_view() {
+    let extent = Size::new(Points(480.0), Points(240.0));
+    for (said, tall) in [("You: A tall message", true), ("You: Row 999 with", false)] {
+        let mut m = Mounted::ending_at(1, 1000);
+        resize_text(&mut m, 2.25, extent);
+        let start = m.end() - m.position().offset.0;
+        m.scroll(if tall {
+            start + 0.6 * m.tall_row_height()
+        } else {
+            start - 40.0
+        });
+        let at = m.reading(INSIDE);
+        assert_eq!(at.event == EventId(1000), tall);
+        let share = |m: &Mounted| {
+            let p = m.position();
+            (p.index, p.offset.0 / m.row_height(said))
+        };
+        let (index, before) = share(&m);
+        assert!(before > 0.1, "fixture at {before}");
+        for (text, width) in [(1.0, 480.0), (2.25, 480.0), (1.0, 300.0), (1.5, 400.0)] {
+            resize_text(&mut m, text, Size::new(Points(width), Points(240.0)));
+            let (now, after) = share(&m);
+            assert_eq!(now, index, "text x{text}, {width} wide: another message");
+            assert!(
+                (after - before).abs() <= 0.02,
+                "text x{text}, {width} wide: {after} of it is past, not {before}"
+            );
+        }
+    }
+}
+
+fn resize_text(m: &mut Mounted, font_scale: f32, extent: Size<Points>) {
+    m.core.set_viewport(extent);
+    m.core.set_font_scale(font_scale);
+    m.core.set_environment(Environment {
+        os: Os::Windows,
+        window: extent,
+        font_scale,
+        ..Environment::default()
+    });
+    m.settle();
 }
 
 #[test]

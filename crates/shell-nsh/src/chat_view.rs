@@ -16,8 +16,8 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, Owner, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString,
     Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
-    list, provide_context, px, relative, request_animation_frame, scroll, signal, spawn, stored,
-    timer, untracked, view, when,
+    font_scale, list, provide_context, px, relative, request_animation_frame, scroll, signal,
+    spawn, stored, timer, untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -596,7 +596,11 @@ impl Conversation {
 struct Passage {
     event: EventId,
     width: Points,
+    /// The text size, against the usual one, the message was laid out at.
+    text: f32,
     fraction: f32,
+    /// The message is taller than the list, so a new width moves the passage too.
+    tall: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -604,6 +608,8 @@ struct RowPlace {
     key: RowKey,
     inset: Points,
     size: Size<Points>,
+    /// The text size `size` was laid out at.
+    text: f32,
     /// The row's top has changed since, so only what is under the row is still in place.
     joined: bool,
 }
@@ -613,13 +619,16 @@ struct RowLayout {
     visit: u64,
     mapping: Mapping,
     viewport: Size<Points>,
+    text: f32,
 }
 
 impl RowPlace {
-    fn at_width(self, width: Points) -> Points {
-        // Estimate reflow from the old column, never from the length of a later answer.
-        if width != self.size.width && self.inset.0 > 0.0 {
-            px(self.inset.0.min(self.size.height.0) * self.size.width.0 / width.0)
+    fn in_column(self, width: Points, text: f32) -> Points {
+        // Estimate reflow from the old column, never from the length of a later answer. Text
+        // twice the size takes twice the lines, each twice as tall.
+        let grown = (text / self.text).powi(2) * self.size.width.0 / width.0;
+        if (width, text) != (self.size.width, self.text) && self.inset.0 > 0.0 {
+            px(self.inset.0.min(self.size.height.0) * grown)
         } else {
             self.inset
         }
@@ -805,7 +814,12 @@ impl List {
     fn observe_layout(self, mapping: Memo<Mapping>) {
         let conversation = self.conversation;
         let more = computed(move || conversation.page.with(|p| p.older || p.newer));
+        let last_text = stored(untracked(font_scale));
         effect(move || {
+            let text = font_scale();
+            if last_text.replace(text) != text {
+                self.sizes.with(HashMap::clear);
+            }
             let active = self.active.get();
             let visit = self.visit.get();
             let width = self.width.get();
@@ -816,6 +830,7 @@ impl List {
                 visit,
                 mapping,
                 viewport: Size::new(width, height),
+                text,
             });
             self.delta_basis.with(|basis| {
                 if basis.is_some_and(|(source, _)| Some(source) != layout) {
