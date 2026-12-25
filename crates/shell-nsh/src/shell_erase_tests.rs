@@ -1825,6 +1825,7 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
             look: Look::Dusk,
             backdrop: Backdrop::Blurred,
             kumo_rate: KumoRate::Balanced,
+            ..AppearanceSettings::default()
         }]
     );
     view(&mut shell, 1, Look::Day, Backdrop::Blurred, Update::Answer);
@@ -1836,11 +1837,13 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
                 look: Look::Day,
                 backdrop: Backdrop::Blurred,
                 kumo_rate: KumoRate::Balanced,
+                ..AppearanceSettings::default()
             },
             AppearanceSettings {
                 look: Look::Day,
                 backdrop: Backdrop::Solid,
                 kumo_rate: KumoRate::Balanced,
+                ..AppearanceSettings::default()
             },
         ]
     );
@@ -1868,6 +1871,7 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
             look: Look::Day,
             backdrop: Backdrop::Solid,
             kumo_rate: KumoRate::Balanced,
+            ..AppearanceSettings::default()
         }]
     );
 }

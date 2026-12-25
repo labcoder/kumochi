@@ -3,7 +3,7 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Backdrop, KumoRate, Look};
+use kumochi_protocol::message::{Backdrop, DockWidth, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, LocalPress};
@@ -475,14 +475,15 @@ fn appearance_section(
 ) -> impl IntoElement {
     let strings = catalog();
     let look = save.clone();
-    let backdrop = save;
+    let backdrop = save.clone();
+    let width = save;
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(title(strings.get(Text::Appearance)))
         .child(appearance_choices(
             screen,
             Text::AppearanceLook,
-            Some(Text::AppearanceLookHelp),
+            caption(strings.get(Text::AppearanceLookHelp)),
             [
                 (Look::MatchSystem, Text::AppearanceSystem),
                 (Look::Dusk, Text::AppearanceDusk),
@@ -503,7 +504,7 @@ fn appearance_section(
                     .child(appearance_choices(
                         screen,
                         Text::AppearanceBackdrop,
-                        Some(Text::AppearanceBackdropHelp),
+                        caption(catalog().get(Text::AppearanceBackdropHelp)),
                         listed
                             .into_iter()
                             .map(|(backdrop, text)| (backdrop, text, preview::backdrop(backdrop))),
@@ -514,8 +515,25 @@ fn appearance_section(
                     .child(caption(catalog().get(Text::AppearanceBackdropNote)))
             })
         }))
+        .child(appearance_choices(
+            screen,
+            Text::AppearanceWidth,
+            caption(move || {
+                let assistant = screen.with(|s| s.general.assistant_saved.clone());
+                catalog().with_names(Text::AppearanceWidthHelp, &assistant)
+            }),
+            [
+                (DockWidth::Small, Text::AppearanceWidthSmall),
+                (DockWidth::Medium, Text::AppearanceWidthMedium),
+                (DockWidth::Large, Text::AppearanceWidthLarge),
+            ]
+            .map(|(width, text)| (width, text, preview::width(width))),
+            move || appearance.saved.get().dock_width,
+            |saving| saving.dock_width,
+            move |choice| width(AppearanceChange::DockWidth(choice)),
+        ))
         .child(not_saved(screen, |refused| {
-            refused.look || refused.backdrop
+            refused.look || refused.backdrop || refused.dock_width
         }))
 }
 
@@ -603,7 +621,7 @@ fn frame_rate(
 fn appearance_choices<T: Copy + Eq + 'static>(
     screen: Signal<Screen>,
     label: Text,
-    help: Option<Text>,
+    help: nsh_core::element::Text,
     choices: impl IntoIterator<Item = (T, Text, View)>,
     selected: impl Fn() -> T + Copy + 'static,
     pending: fn(AppearanceFields) -> bool,
@@ -627,7 +645,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
                         .child(muted(catalog().get(Text::SettingsSaving)))
                 })),
         )
-        .children(help.map(|help| caption(strings.get(help))))
+        .child(help)
         .child(
             radio_group()
                 .accessibility_label(label)

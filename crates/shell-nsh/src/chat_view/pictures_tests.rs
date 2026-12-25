@@ -113,6 +113,7 @@ impl Component for App {
                 } else {
                     Room::fixture()
                 },
+                crate::platform::surface_view::HostKind::Panel,
             ),
         )
         .0;
