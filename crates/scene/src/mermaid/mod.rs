@@ -17,7 +17,7 @@ use crate::{
     state::object::{self, Kind, Object},
     text::Bounded,
 };
-use parse::Flowchart;
+use parse::{Flowchart, Named};
 pub(crate) use read::Link;
 use read::Stroke;
 use std::{
@@ -258,6 +258,15 @@ impl Expansion {
         .then_some(handle.slot())
     }
 
+    /// What an edge in this slot may join. Only one compiled from Mermaid may end at a diagram:
+    /// its reader checked that the group has a frame to meet.
+    pub(crate) fn edge_ends(&self, slot: usize) -> &'static [Kind] {
+        match self.origins.get(slot) {
+            Some(Origin::Source(_)) => &[Kind::Node, Kind::Diagram],
+            _ => &[Kind::Node],
+        }
+    }
+
     /// Moves a failure in the compiled step onto the original field that caused it.
     pub(crate) fn blame(&self, mut error: StepError) -> StepError {
         let Some((slot, tail)) = error.path.put_slot() else {
@@ -332,7 +341,7 @@ fn compile(
 ) -> Result<(), ErrorCode> {
     let at = |group: Option<usize>| group.map_or(0, |group| group + 1);
     let mut counts = vec![[0_usize; 2]; chart.groups.len() + 1];
-    for node in chart.nodes.iter().filter(|node| !node.existing) {
+    for node in chart.nodes.iter().filter(|node| node.named == Named::New) {
         counts[at(node.owner)][0] += 1;
     }
     let common: Vec<_> = chart
@@ -341,14 +350,17 @@ fn compile(
         .map(|edge| {
             let from = &chart.nodes[edge.from];
             let to = &chart.nodes[edge.to];
-            if from.existing || to.existing {
-                return None;
+            if holds(chart, from, to) || holds(chart, to, from) {
+                return Err(ErrorCode::Unsupported);
+            }
+            if from.named == Named::Drawn || to.named == Named::Drawn {
+                return Ok(None);
             }
             let group = lca(chart, from.owner, to.owner);
             counts[at(group)][1] += 1;
-            Some(group)
+            Ok(Some(group))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     for [nodes, edges] in counts {
         if nodes > MAX_DIAGRAM_NODES {
             return Err(ErrorCode::OverBudget(Budget::DiagramNodes));
@@ -413,7 +425,7 @@ fn compile(
         ));
     }
     for (node, id) in chart.nodes.iter().zip(&nodes) {
-        if node.existing {
+        if node.named != Named::New {
             continue;
         }
         put.push(Op::Node(Node {
@@ -466,20 +478,25 @@ fn compile(
 /// The innermost group holding both groups, where the compiler ranks and routes their edge;
 /// `None` is the chart's root.
 fn lca(chart: &Flowchart<'_>, from: Option<usize>, to: Option<usize>) -> Option<usize> {
-    let mut chain = Vec::new();
-    let mut group = from;
-    while let Some(index) = group {
-        chain.push(index);
-        group = chart.groups[index].parent;
-    }
-    let mut group = to;
-    while let Some(index) = group {
-        if chain.contains(&index) {
-            return Some(index);
-        }
-        group = chart.groups[index].parent;
-    }
-    None
+    let chain: Vec<_> = outward(chart, from).collect();
+    outward(chart, to).find(|group| chain.contains(group))
+}
+
+/// Whether `end` names the group that is `other` or has it inside, so no arrow can join them.
+fn holds(chart: &Flowchart<'_>, end: &parse::Node<'_>, other: &parse::Node<'_>) -> bool {
+    let Named::Group(group) = end.named else {
+        return false;
+    };
+    let inner = match other.named {
+        Named::Group(other) => Some(other),
+        _ => other.owner,
+    };
+    outward(chart, inner).any(|outer| outer == group)
+}
+
+/// `group`, then each group around it.
+fn outward(chart: &Flowchart<'_>, group: Option<usize>) -> impl Iterator<Item = usize> {
+    std::iter::successors(group, |&group| chart.groups[group].parent)
 }
 
 #[cfg(test)]

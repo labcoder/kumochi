@@ -193,7 +193,9 @@ scroll to them: SVG drawings and Mermaid flowcharts. **Show code** under a pictu
 its code, and **Show picture** returns it, drawing it again if need be. **Expand**, or a
 click on the picture, opens it bigger over the chat; scroll in it, or Tab to it and use the arrow keys.
 **Close**, Esc or a click beside it closes it. Pictures are drawn on
-this computer, and nothing in a diagram can load anything from the web. A diagram Kumochi can't draw
+this computer, and nothing in a diagram can load anything from the web. A flowchart
+is drawn in Kumochi's own colors: its styles, links and title are left out, and shapes Kumochi
+doesn't have, such as hexagons, become boxes. A diagram Kumochi can't draw
 safely stays code, and so do all diagrams on a Mac.
 
 ### Include your screen

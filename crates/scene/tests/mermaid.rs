@@ -850,16 +850,7 @@ fn refused_families_never_commit_a_valid_prefix() {
         };
         (source, expected)
     });
-    for (source, expected) in cases.chain([
-        (
-            "graph TD;A_node-->odd->Vertex Text];",
-            ErrorCode::Unsupported,
-        ),
-        (
-            "flowchart TB\nA --> B[\"test\"]:::hot\n",
-            ErrorCode::Unsupported,
-        ),
-    ]) {
+    for (source, expected) in cases {
         let scene = scene();
         let budget = GlobalBudget::default();
         rejected(
@@ -873,6 +864,170 @@ fn refused_families_never_commit_a_valid_prefix() {
         assert_eq!(scene.revision(), 0);
         assert_eq!(budget.usage().objects, 0);
     }
+}
+
+/// The resting picture of `source` alone.
+fn drawn(source: &str) -> Vec<Item> {
+    let mut scene = scene();
+    let before = LayoutState::new(&scene);
+    let mut budget = GlobalBudget::default();
+    picture(&mut scene, &mut budget, &before, &graph(source))
+        .after
+        .items()
+}
+
+#[test]
+fn everyday_forms_draw_the_same_picture_as_the_plain_chart() {
+    let plain = "flowchart TB\nA[One] --> B[Two]\n";
+    let expected = drawn(plain);
+    for source in [
+        format!("```mermaid\n{plain}```"),
+        format!("\n~~~~ Mermaid\r\n{plain}~~~~~\n"),
+        format!("```\n---\ntitle: Plan\n---\n{plain}\n```\n"),
+        format!("---\r\ntitle: Plan\r\nconfig:\r\n  theme: dark\r\n---\r\n{plain}"),
+        format!("%%{{init: {{\n\"theme\": \"dark\"}}\n}}%%\n{plain}%%{{wrap}}%%"),
+        format!("{plain}style A fill:#f00,stroke-width:4px\nlinkStyle default interpolate basis"),
+        format!("{plain}classDef hot fill:#f00\nclass A,B hot\n"),
+        format!("{plain}click A \"https://example.invalid/;--\" \"Open; now\"\nclick B call run()"),
+        "flowchart TB\nclassDef hot fill:#f00; A[One]:::hot --> B:::hot\nB[Two]\n".to_owned(),
+        "flowchart TB\nA[[One]] --> B{{Two}}".to_owned(),
+        "flowchart TB\nA[/One\\] --> B[\\\"Two\"/]".to_owned(),
+        "flowchart TB\nA(((One))) --> B(-Two-)".to_owned(),
+        "flowchart TB\nA>One] --> B[Two]".to_owned(),
+    ] {
+        assert!(drawn(&source) == expected, "{source:?}");
+    }
+}
+
+#[test]
+fn a_br_tag_starts_a_new_line_in_every_label() {
+    let mut scene = scene();
+    let before = LayoutState::new(&scene);
+    let source = concat!(
+        "flowchart TB\nsubgraph g[Top<br/>title]\n",
+        "A[One<br>two] -->|go<BR />on| B[One two]\nend\n"
+    );
+    let prepared = picture_on(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        &graph(source),
+        SurfaceGeometry::default(),
+        &mut WideMeasure,
+    );
+    let items = prepared.after.items();
+    for label in ["Top\ntitle", "go\non"] {
+        labelled(&items, label);
+    }
+    let [broken, whole] = ["One\ntwo", "One two"].map(|label| labelled(&items, label).bounds.size);
+    assert!(broken.y > whole.y, "two lines need a taller box");
+}
+
+/// Where the arrow between two boxes or groups starts and ends.
+fn arrow_ends(layout: &LayoutState) -> [Vec2; 2] {
+    let frame = at_rest(layout);
+    let mut arrows = frame.paint_items().filter_map(|(item, _, primitives)| {
+        let (points, _, _) = stroke(primitives)?;
+        Some([points[0], points[points.len() - 1]].map(|point| item.transform.point(point)))
+    });
+    let ends = arrows.next().expect("an arrow");
+    assert_eq!(arrows.next(), None, "one arrow");
+    ends
+}
+
+#[test]
+fn an_arrow_to_a_group_meets_its_frame_and_comes_back_the_same() {
+    let groups = "subgraph g[First]\nA\nend\nsubgraph h[Second]\nB\nend\n";
+    let nested =
+        "subgraph all[All]\nsubgraph g[First]\nA\nend\ng --> h\nsubgraph h[Second]\nB\nend\nend\n";
+    for source in [
+        format!("flowchart TB\n{groups}g --> h\n"),
+        format!("flowchart TB\ng:::hot --> h\n{groups}"),
+        format!("flowchart TB\n{nested}"),
+    ] {
+        let mut scene = scene();
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let prepared = picture(&mut scene, &mut budget, &before, &graph(&source));
+        let [g, h] = ["g", "h"].map(|name| bounds(&prepared.after, name));
+        let [start, end] = arrow_ends(&prepared.after);
+        assert!(near(start, Vec2::new(g.center().x, g.max().y)), "{source}");
+        assert!(near(end, Vec2::new(h.center().x, h.origin.y)), "{source}");
+
+        let (_, recovered) = recover(
+            scene.header().clone(),
+            scene.recovery_log(),
+            SurfaceGeometry::default(),
+            &Arc::new(Theme::default()),
+            &mut Measure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("the saved drawing");
+        assert_eq!(recovered.items(), prepared.after.items(), "{source}");
+    }
+}
+
+#[test]
+fn a_later_arrow_joins_an_earlier_box_to_a_new_group() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let first = picture(&mut scene, &mut budget, &before, &graph("flowchart TB\nA"));
+    let source = "flowchart TB\nsubgraph g[Group]\nB\nend\nA --> g\n";
+    let later = typed(&json!({"id":"later","put":[{"mermaid":{"in":"target","src":source}}]}));
+    let after = picture(&mut scene, &mut budget, &first.after, &later).after;
+    let [a, g] = ["A", "g"].map(|name| bounds(&after, name));
+    let [start, end] = arrow_ends(&after);
+    assert!(near(start, a.edge_toward(g.center())));
+    assert!(near(end, g.edge_toward(a.center())));
+}
+
+#[test]
+fn a_group_goes_only_with_its_arrow() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let source = "flowchart TB\nsubgraph g[Group]\nend\nA --> g\n";
+    let first = picture(&mut scene, &mut budget, &before, &graph(source));
+    let arrow = scene
+        .objects()
+        .find_map(|(id, _, kind)| (kind == "edge").then(|| id.as_str().to_owned()))
+        .expect("the arrow");
+    let remove = |ids: &[&str]| typed(&json!({"id":"remove","remove":ids}));
+    rejected(
+        &scene,
+        &budget,
+        &remove(&["g"]),
+        ErrorCode::Orphans,
+        "remove[0]",
+    );
+    let step = remove(&["g", &arrow]);
+    let after = picture(&mut scene, &mut budget, &first.after, &step).after;
+    assert!(
+        at_rest(&after)
+            .paint_items()
+            .all(|(_, _, primitives)| stroke(primitives).is_none())
+    );
+}
+
+#[test]
+fn a_plain_edge_still_joins_only_boxes() {
+    let mut drawn = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&drawn);
+    let source = "subgraph g[Group]\nA\nend\nB --> g\n";
+    let chart = json!({"mermaid":{"in":"target","src":format!("flowchart TB\n{source}")}});
+    let edge = json!({"edge":{"id":"e","from":"B","to":"g"}});
+    let target = json!({"diagram":{"id":"target"}});
+    let whole = typed(&json!({"id":"one","put":[target, chart, edge]}));
+    let path = "put[2].edge.to";
+    rejected(&drawn, &budget, &whole, ErrorCode::OutOfRange, path);
+    let first = typed(&json!({"id":"one","put":[target, chart]}));
+    picture(&mut drawn, &mut budget, &before, &first);
+    let later = typed(&json!({"id":"two","put":[edge]}));
+    let path = "put[0].edge.to";
+    rejected(&drawn, &budget, &later, ErrorCode::OutOfRange, path);
 }
 
 #[test]
@@ -1547,7 +1702,7 @@ fn failed_compilation_reserves_no_step_or_handle_identity() {
         ]})),
     );
     let invalid = typed(&json!({"id":"retry","put":[
-        {"mermaid":{"in":"target","src":"flowchart LR\nA --> B\nstyle A fill:red\n"}}
+        {"mermaid":{"in":"target","src":"flowchart LR\nA --> B\nA --o B\n"}}
     ]}));
     rejected(
         &scene,

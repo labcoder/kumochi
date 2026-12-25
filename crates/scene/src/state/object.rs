@@ -262,12 +262,14 @@ pub(super) fn path(index: usize, name: &'static str) -> FieldPath {
     FieldPath::default().field("put").index(index).field(name)
 }
 
+/// Checks one operation against the objects it names. An edge joins only `edge_ends`.
 pub(super) fn validate_op(
     op: &Op,
     index: usize,
     step: &Step,
     objects: &BTreeMap<WireId, Object>,
     removed: &HashSet<&WireId>,
+    edge_ends: &[Kind],
 ) -> Result<(), StepError> {
     if let Op::Anim(anim) = op {
         return validate_anim(anim, index, step, objects, removed);
@@ -322,7 +324,7 @@ pub(super) fn validate_op(
         let valid = if reference.field == "in" {
             required_parent.map_or_else(|| target.kind.container(), |kind| target.kind == kind)
         } else if v.kind == Kind::Edge {
-            target.kind == Kind::Node
+            edge_ends.contains(&target.kind)
         } else if reference.field == "attach" {
             target.kind == Kind::Solid && target.parent.as_ref() == v.parent
         } else {

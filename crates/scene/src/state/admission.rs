@@ -217,7 +217,8 @@ impl SceneState {
             }
         }
         for (index, op) in step.put.iter().enumerate() {
-            object::validate_op(op, index, step, &after, &removal_ids)?;
+            let edge_ends = expansion.edge_ends(index);
+            object::validate_op(op, index, step, &after, &removal_ids, edge_ends)?;
             expansion.check_target(step, index, &after)?;
         }
         object::acyclic(step, &after)?;

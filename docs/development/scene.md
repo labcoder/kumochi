@@ -938,9 +938,17 @@ the complete source, including its suffix; it never commits a valid prefix.
 The D1 subset accepts `flowchart` and `graph`, TB/TD/BT/LR/RL directions, box,
 round, pill, diamond, circle and cylinder nodes, chains and spaced `&` fan-out,
 normal/open/dotted/thick labelled links with no, end or both arrowheads, nested
-subgraphs and whole-line `%%` comments. Subgraphs may set their own direction;
+subgraphs and whole-line `%%` comments. An unquoted label may hold brackets when they
+pair up, as in `a[Sun (hot)]`, and `<br>` in any label is a line break. Subgraphs may set their own direction;
 otherwise it inherits from the nearest diagram. Source order determines node
 first-mention order and edge fan-out order.
+
+What only styles or wraps a chart is left out: a Markdown fence marked `mermaid` or
+nothing, a `---` header with its title, `%%{…}%%` directives, `style`, `classDef`,
+`class`, `linkStyle` and `click` statements, and `:::` classes. The reader finds where
+each ends and reads nothing in it, so no link is followed or kept. A styling
+statement that holds an arrow is refused rather than hiding it. A shape with no scene
+outline, such as a hexagon, subroutine, trapezoid, flag, ellipse or double circle, draws as a box.
 
 The first closing subgraph that references a node owns it, including edge-only
 references. A later declaration does not move it. Repeated declarations in the same
@@ -961,15 +969,22 @@ during fan-out. Other diagrams' ids, non-node ids and retired ids remain
 unavailable. Only new objects consume slots. The log retains
 the original source, so recovery resolves the same references in step order.
 
-Symbolic directions and BR, minimum-length links, edge ids, group endpoints,
-other shapes or heads, configuration, styling, interactions, HTML, entity codes,
+Symbolic directions and BR, minimum-length links, edge ids,
+other heads, `@{…}` metadata, accessibility text, other HTML, entity codes,
 Mermaid Markdown strings and non-WireId identifiers return `Unsupported` rather
 than disappearing. Unknown header words, including misspellings, and refused
 statement-leading id bytes also return `Unsupported`; D1 does not distinguish
 an unknown diagram kind from a typo. Malformed or truncated D1 syntax returns `Malformed`, including
 an `import` after an otherwise valid graph. Text and source limits remain enforced;
-labels such as `click style direction end` and `1<2` are ordinary text. `<br>` stays
-unsupported rather than becoming a line break.
+labels such as `click style direction end` and `1<2` are ordinary text.
+
+An arrow may name a subgraph, before or after it opens, and meets that group's titled
+frame. Only an arrow compiled from Mermaid can: a plain `edge` record still joins two
+nodes. An arrow between a group and itself or anything inside it is `Unsupported`, and so
+are one to a group with a blank title, which has no frame, and a group named inside another
+that doesn't hold it, where Mermaid would move it. Removing the group without its
+arrow is refused as `Orphans`, as for a node. When a later step grows the group, its arrow
+keeps its end, which can then sit inside the larger frame (`shortcut:` in `layout/edges.rs`).
 
 Each source expands in place into a boxless root, parent-first groups, first-mentioned
 nodes and source-ordered edges. A bounded deterministic allocator skips every id
