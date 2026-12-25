@@ -230,33 +230,86 @@ fn asking_shows_nothing_and_only_a_confirmed_place_says_where() {
 }
 
 #[test]
-fn a_move_that_didn_t_happen_is_told_until_asked_again() {
+fn a_pick_that_didn_t_happen_is_told_until_asked_again() {
     let now = Instant::now();
     let due = now + ANSWER;
 
     let (mut binding, mut dock) = bound(now);
-    let a = dock.want(A, &mut binding, now).expect("asked");
+    let a = dock.pick(A, &mut binding, now).expect("asked");
     assert!(!dock.failed(), "asked, not failed");
     let failed = a.answer(Outcome::Failed(Failure::Os));
     assert_eq!(dock.receipt(failed, &mut binding, now), None);
     assert!(dock.failed());
-    let again = dock.want(B, &mut binding, now).expect("asked again");
-    assert!(!dock.failed(), "a new ask");
+    let again = dock.pick(B, &mut binding, now).expect("asked again");
+    assert!(!dock.failed(), "a new pick");
     assert_eq!(dock.receipt(again.answer(DONE), &mut binding, now), None);
     assert!(!dock.failed());
 
-    dock.want(A, &mut binding, now).expect("asked");
+    dock.pick(A, &mut binding, now).expect("asked");
     let hide = dock.overdue(&mut binding, due).expect("a hide behind it");
     assert!(dock.failed(), "unanswered");
     assert_eq!(dock.receipt(hide.answer(DONE), &mut binding, due), None);
     assert!(dock.failed(), "hiding it isn't moving it");
+    assert_eq!(dock.refreshed(Shown::At(A), &mut binding, due), None);
+    assert!(!dock.failed(), "it got there after all");
+}
+
+#[test]
+fn a_placement_nobody_picked_is_never_told() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let saved = dock.want(A, &mut binding, now).expect("asked");
+    let failed = saved.answer(Outcome::Failed(Failure::Os));
+    assert_eq!(dock.receipt(failed, &mut binding, now), None);
+    assert!(!dock.failed(), "the saved place");
+
+    let picked = dock.pick(B, &mut binding, now).expect("asked");
+    assert_eq!(dock.receipt(picked.answer(DONE), &mut binding, now), None);
+    let back = dock
+        .refreshed(Shown::Uncertain, &mut binding, now)
+        .expect("asked back");
+    let failed = back.answer(Outcome::Failed(Failure::Os));
+    assert_eq!(dock.receipt(failed, &mut binding, now), None);
+    assert!(!dock.failed(), "recovery of a pick that had arrived");
+
+    // Already there, so nothing is asked, and nothing of the pick is left to fail.
+    assert_eq!(dock.refreshed(Shown::At(B), &mut binding, now), None);
+    assert_eq!(dock.pick(B, &mut binding, now), None);
+    let back = dock
+        .refreshed(Shown::Uncertain, &mut binding, now)
+        .expect("asked back");
+    let failed = back.answer(Outcome::Failed(Failure::Os));
+    assert_eq!(dock.receipt(failed, &mut binding, now), None);
+    assert!(!dock.failed());
+}
+
+#[test]
+fn only_the_newest_pick_s_failure_is_told() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let a = dock.pick(A, &mut binding, now).expect("asked");
+    assert_eq!(dock.pick(B, &mut binding, now), None, "behind A");
+    let failed = a.answer(Outcome::Failed(Failure::Os));
+    let b = dock.receipt(failed, &mut binding, now).expect("B goes");
+    assert!(!dock.failed(), "A is no longer the pick");
+
+    // The saved setting coming back asks for B again while B is out: the second try decides.
+    assert_eq!(dock.want(B, &mut binding, now), None);
+    let failed = b.answer(Outcome::Failed(Failure::Os));
+    let again = dock
+        .receipt(failed, &mut binding, now)
+        .expect("tried again");
+    assert!(!dock.failed(), "still trying");
+    let failed = again.answer(Outcome::Failed(Failure::Os));
+    assert_eq!(dock.receipt(failed, &mut binding, now), None);
+    assert!(dock.failed());
 
     let (mut binding, mut dock) = bound(now);
-    let a = dock.want(A, &mut binding, now).expect("asked");
+    let a = dock.pick(A, &mut binding, now).expect("asked");
+    assert_eq!(dock.pick(B, &mut binding, now), None);
     let gone = a.answer(Outcome::Failed(Failure::Gone));
     assert_eq!(dock.receipt(gone, &mut binding, now), None);
-    assert_eq!(dock.want(B, &mut binding, now), None, "stopped");
-    assert!(dock.failed(), "it never moves again");
+    assert!(dock.failed(), "B can never go");
 }
 
 #[test]

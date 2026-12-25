@@ -6,7 +6,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::runs::Models;
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, LocalPress};
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, Field, LocalPress};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::{radio_group, tabs};
@@ -14,8 +14,8 @@ use nsh_core::LiveRegion;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
-    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, on_key,
-    px, scroll, view, when,
+    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
+    scroll, view, when,
 };
 use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
@@ -25,8 +25,10 @@ use super::shell::chat::pick::PickInput;
 use super::shell::connections::{Input, Projection};
 use crate::platform::grants_view;
 use crate::platform::shell::GrantPress;
+use crate::platform::shell::tray::QuitAction;
 use crate::ui::dropdown::dropdown;
 use crate::ui::kumo::view::about_face;
+use crate::ui::question::on_section_key;
 use crate::ui::radio::card;
 use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
@@ -192,19 +194,6 @@ pub(super) fn content(
         control.focus();
         row.set(None);
     });
-    // Ctrl+Tab and Ctrl+Shift+Tab step through the sections, wrapping, to the one then focused.
-    for (keys, step) in [("ctrl+tab", 1), ("ctrl+shift+tab", SECTIONS.len() - 1)] {
-        let select = select.clone();
-        on_key(keys, move |_| {
-            if !visible() {
-                return;
-            }
-            let at = SECTIONS.iter().position(|(shown, _)| *shown == section());
-            let (next, _) = SECTIONS[(at.unwrap_or_default() + step) % SECTIONS.len()];
-            select(next);
-            focus_section(refs, next);
-        });
-    }
     let Settings {
         screen,
         appearance,
@@ -218,6 +207,34 @@ pub(super) fn content(
     let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
     let (clear, clear_confirmation) = privacy::consent(screen, visible, preference.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
+    // Ctrl+Tab and Ctrl+Shift+Tab step through the sections, wrapping, to the one then focused.
+    for (keys, step) in [("ctrl+tab", 1), ("ctrl+shift+tab", SECTIONS.len() - 1)] {
+        let select = select.clone();
+        let preference = preference.clone();
+        on_section_key(keys, move |_| {
+            // The working-task quit question is its own window, so no newer binding holds these.
+            let quitting = screen.with_untracked(|s| s.general.quit_action != QuitAction::Quit);
+            if !visible() || quitting {
+                return;
+            }
+            // Leaving takes General's text fields away before their blur can save them.
+            if section() == Section::General
+                && let Some(generation) = displayed_generation.get_untracked()
+            {
+                for save in [
+                    GeneralPress::Name(Field::Assistant, NameInput::Save),
+                    GeneralPress::Name(Field::User, NameInput::Save),
+                    GeneralPress::Help(HelpInput::Save),
+                ] {
+                    preference(generation, PreferencePress::General(save));
+                }
+            }
+            let at = SECTIONS.iter().position(|(shown, _)| *shown == section());
+            let (next, _) = SECTIONS[(at.unwrap_or_default() + step) % SECTIONS.len()];
+            select(next);
+            focus_section(refs, next);
+        });
+    }
     let recheck_microphone = preference.clone();
     effect(move || {
         if visible()

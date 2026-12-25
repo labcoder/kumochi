@@ -28,7 +28,9 @@ pub struct Dock {
     /// The one request out, and when it's due: a `Hide`, an undo, is never due.
     out: Option<(Request, Option<Instant>)>,
     shown: Shown,
-    /// The newest place asked for failed or went unanswered.
+    /// The person's newest pick, until a move to it is answered.
+    picked: Option<Position>,
+    /// That move failed, until the dock reaches a place.
     failed: bool,
     /// The surface refused or went, or the shell quits: nothing more is asked.
     stopped: bool,
@@ -43,6 +45,7 @@ impl Dock {
             want: None,
             out: None,
             shown: Shown::Hidden,
+            picked: None,
             failed: false,
             stopped: false,
             held: false,
@@ -60,6 +63,19 @@ impl Dock {
         let_go.then(|| self.send(binding, now)).flatten()
     }
 
+    /// [`Self::want`] for a place the person picked: only such a move is told when it fails.
+    pub fn pick(
+        &mut self,
+        position: Position,
+        binding: &mut Binding,
+        now: Instant,
+    ) -> Option<Request> {
+        // A stopped dock never moves again, so what failed stays said.
+        self.failed &= self.stopped;
+        self.picked = Some(position);
+        self.want(position, binding, now)
+    }
+
     /// Wants the dock at `position`: asked now unless a request is out, else on its answer.
     pub fn want(
         &mut self,
@@ -68,8 +84,6 @@ impl Dock {
         now: Instant,
     ) -> Option<Request> {
         self.want = Some(Op::Place(position));
-        // A stopped dock never moves again, so what failed stays said.
-        self.failed &= self.stopped;
         self.send(binding, now)
     }
 
@@ -90,13 +104,15 @@ impl Dock {
             && request.surface == receipt.surface
         {
             self.out = None;
-            if let Op::Place(_) = request.op {
-                self.failed = receipt.outcome != Outcome::Done;
+            if let Op::Place(position) = request.op {
+                self.answered(position, receipt.outcome == Outcome::Done);
             }
             self.shown = match (receipt.outcome, request.op) {
                 (Outcome::Done, Op::Place(position)) => Shown::At(position),
                 (Outcome::Done, _) => Shown::Hidden,
                 (Outcome::Failed(Failure::Refused | Failure::Gone), _) => {
+                    // Nothing more is asked, so a pick still waiting has failed too.
+                    self.failed |= self.picked.take().is_some();
                     self.stop();
                     Shown::Uncertain
                 }
@@ -114,8 +130,16 @@ impl Dock {
         if now < due {
             return None;
         }
-        self.out = None;
-        self.failed = true;
+        if let Some((
+            Request {
+                op: Op::Place(position),
+                ..
+            },
+            _,
+        )) = self.out.take()
+        {
+            self.answered(position, false);
+        }
         self.shown = Shown::Uncertain;
         self.want.get_or_insert(Op::Hide);
         self.send(binding, now)
@@ -138,7 +162,7 @@ impl Dock {
         self.shown
     }
 
-    /// Whether the dock didn't go where it was last asked, until it's asked again or gets there.
+    /// Whether the person's newest pick didn't go through, until the dock reaches a place.
     pub fn failed(&self) -> bool {
         self.failed
     }
@@ -163,8 +187,24 @@ impl Dock {
         if let (Shown::At(position), Shown::Uncertain) = (self.shown, shown) {
             self.want.get_or_insert(Op::Place(position));
         }
+        if let Shown::At(_) = shown {
+            self.failed = false;
+        }
         self.shown = shown;
         self.send(binding, now)
+    }
+
+    /// A move to `position` ended. A place reached clears what failed; a failure is told only for
+    /// the newest pick, once no further try of it waits.
+    fn answered(&mut self, position: Position, reached: bool) {
+        if reached {
+            self.failed = false;
+            self.picked.take_if(|picked| *picked == position);
+        } else if self.want != Some(Op::Place(position))
+            && self.picked.take_if(|picked| *picked == position).is_some()
+        {
+            self.failed = true;
+        }
     }
 
     /// The newest want, unless a request is out or the dock is already there; one the binding
@@ -180,6 +220,9 @@ impl Dock {
             _ => false,
         };
         if there {
+            if let Op::Place(position) = op {
+                self.picked.take_if(|picked| *picked == position);
+            }
             self.want = None;
             return None;
         }

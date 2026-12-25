@@ -206,7 +206,8 @@ fn build() -> impl IntoElement {
             |style| style.flex_row().flex_wrap().gap(px(8.0)),
         )
         .child(muted(catalog().get(Text::SettingsVersion)))
-        .child(muted(wrappable_build_id()))
+        // A screen reader hears the id without its break points.
+        .child(muted(wrappable_build_id()).label(BUILD_ID))
         .child(growing(copy_button, button::Size::Compact))
 }
 

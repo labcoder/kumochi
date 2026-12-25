@@ -1098,6 +1098,9 @@ fn a_refused_frame_rate_cap_is_told_until_one_is_kept() {
     kept.max_frame_rate = rate;
     assert_eq!(settings.set_view(kept, Update::Answer), None);
     assert_eq!(settings.frame_rate_error(), None);
+
+    assert!(!settings.send_max_frame_rate(MaxFrameRate::AUTOMATIC, |_| false));
+    assert_eq!(settings.frame_rate_error(), Some(&refused), "never sent");
 }
 
 #[test]

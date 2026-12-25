@@ -710,13 +710,16 @@ order (stop, clear, then dismiss); the help box, which saves on leaving it, hold
 in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
 `MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
 alone; Bar position, which takes the tray's position path and so moves the dock, and says so when
-the dock didn't get there (`presence::dock::Dock::failed`: a placement failed or unanswered); Kumo's
+the dock didn't get there (`presence::dock::Dock::failed`: the person's newest pick failed or went
+unanswered); Kumo's
 frame rate and, apart from it, Max frame rate, which paces only the drawings and shows the rate
 that comes to on the window's display; and Quit, the
 tray's quit with its working-task question.
-Ctrl+Tab and Ctrl+Shift+Tab step through the sections from either Settings host. Each of
-Settings' own questions binds them too (`ui::question::hold_section_keys`), so the page behind it
-stays. The shared Settings picker projection separates exact named positions from custom
+Ctrl+Tab and Ctrl+Shift+Tab step through the sections from either Settings host, a text field
+included: leaving General asks for its fields' saves first, as switching takes the fields away
+before their blur could. Each of Settings' own questions binds them too
+(`ui::question::hold_section_keys`), and the handler waits while the quit question, a window of
+its own, is pending, so the page behind a question stays. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's

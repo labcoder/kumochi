@@ -886,12 +886,17 @@ impl Settings {
         if self
             .max_frame_rate_choice()
             .is_none_or(|newest| newest == rate)
-            || !send(SettingsOp::SetMaxFrameRate(rate))
         {
             return false;
         }
+        let slot = Slot::FrameRate(rate);
+        if !send(SettingsOp::SetMaxFrameRate(rate)) {
+            self.forget_refusal(slot);
+            self.refusals.push((slot, ErrorKey::SettingsRefused.into()));
+            return false;
+        }
         self.pending.push_back(Pending {
-            slot: Slot::FrameRate(rate),
+            slot,
             failed: false,
             reset_draft: false,
         });

@@ -48,8 +48,8 @@ use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::quit_question::QuitQuestion;
 use crate::platform::settings_view::{
     AboutDisplay, Document, FrameRateDisplay, GeneralDisplay, GeneralPress, LoginBusy,
-    LoginDisplay, NameDisplay, Preference, PrivacyDisplay, TaskbarDisplay, TaskbarSaveNotice,
-    VoiceDisplay,
+    LoginDisplay, NameDisplay, NameInput, Preference, PrivacyDisplay, TaskbarDisplay,
+    TaskbarSaveNotice, VoiceDisplay,
 };
 use crate::platform::shell::SettingsPress;
 use crate::platform::shell::chat::compose::{Asking, Composer};
@@ -1938,21 +1938,20 @@ fn bar_position_says_the_dock_didn_t_move() {
     }
 }
 
-/// Behind a question, Ctrl+Tab leaves Settings where it is.
-#[test]
-fn ctrl_tab_changes_nothing_behind_a_question() {
-    let mut page = Page::mount((Section::Privacy, false), 520.0, 1.0, false);
-    page.press("Clear…");
-    page.question("Clear Kumo’s chat?");
-    let privacy = tab_node(&page.items, "Privacy");
-    let keys = page.items.iter().rev().find_map(|item| match item {
+/// Presses `keys` as the window's keymap takes them, `editing` a text field or not, and says whether
+/// a section took the focus.
+fn chord(page: &mut Page, keys: &str, editing: bool) -> bool {
+    let map = page.items.iter().rev().find_map(|item| match item {
         MountItem::Keymap(map) => Some(Arc::clone(map)),
         _ => None,
     });
-    let stroke = Keystroke::parse("ctrl+tab", nsh_core::platform::Os::Windows).expect("a key");
-    let binding = keys
-        .and_then(|map| map.find_at(ROOT_ID, stroke, false, true, false).fired())
-        .expect("bound");
+    let stroke = Keystroke::parse(keys, nsh_core::platform::Os::Windows).expect("a key");
+    let binding = map
+        .and_then(|map| {
+            map.find_at(ROOT_ID, stroke, editing, !editing, false)
+                .fired()
+        })
+        .unwrap_or_else(|| panic!("{keys} is bound"));
     let before = page.items.len();
     assert!(page.core.component_event(
         ROOT_ID,
@@ -1960,18 +1959,90 @@ fn ctrl_tab_changes_nothing_behind_a_question() {
         &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
     ));
     page.settle();
-    assert!(
-        !page.items[before..].iter().any(|item| matches!(
+    page.items[before..].iter().any(|item| {
+        matches!(
             item,
             MountItem::Command {
                 command: Command::Focus,
                 ..
             }
-        )),
-        "nothing behind it takes the focus"
-    );
+        )
+    })
+}
+
+/// Behind a question, Settings' own or the working task's in its own window, Ctrl+Tab leaves
+/// Settings where it is.
+#[test]
+fn ctrl_tab_changes_nothing_behind_a_question() {
+    let mut page = Page::mount((Section::Privacy, false), 520.0, 1.0, false);
+    page.press("Clear…");
+    page.question("Clear Kumo’s chat?");
+    let privacy = tab_node(&page.items, "Privacy");
+    for editing in [false, true] {
+        assert!(!chord(&mut page, "ctrl+tab", editing), "{editing}");
+    }
     assert_eq!(tab_node(&page.items, "Privacy"), privacy);
     page.question("Clear Kumo’s chat?");
+
+    let mut page = Saving::open(Section::General, 920.0, 1.0);
+    page.show(|s| Arc::make_mut(&mut s.general).quit_action = QuitAction::Pending);
+    assert!(!chord(&mut page.page, "ctrl+tab", false));
+    page.show(|s| Arc::make_mut(&mut s.general).quit_action = QuitAction::Quit);
+    assert!(chord(&mut page.page, "ctrl+tab", false), "answered");
+}
+
+/// Ctrl+Tab from a name field leaves General and saves the draft, as a click away does.
+#[test]
+fn ctrl_tab_leaves_a_text_field_and_saves_its_draft() {
+    for keys in ["ctrl+tab", "ctrl+shift+tab"] {
+        let mut page = Saving::open(Section::General, 920.0, 1.0);
+        let label = catalog().get(Text::UserName);
+        let items = &page.page.items;
+        let named = |of: NodeId| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if *id == of && props.accessibility.label.as_deref() == Some(label.as_str()))
+            })
+        };
+        let field = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, .. } if named(*id) => Some(*id),
+                _ => None,
+            })
+            .expect("the name box");
+        let core = &mut page.page.core;
+        core.set_states(field, state::FOCUSED);
+        core.input_changed(field, "Sam", 1);
+        let stamp = core.input_stamp(field);
+        assert!(core.component_event(
+            field,
+            EventKind::ChangeText,
+            &EventPayload::Text {
+                text: "Sam".into(),
+                count: 1,
+                stamp,
+                splice: None,
+            }
+        ));
+        page.page.settle();
+        let sent = SENT.take().expect("a mounted panel");
+        while sent.try_recv().is_ok() {}
+        assert!(chord(&mut page.page, keys, true), "{keys}");
+        let saved = std::iter::from_fn(|| sent.try_recv().ok()).any(|event| {
+            matches!(
+                event,
+                NativeEvent::Typing(TypingEvent::Settings(
+                    _,
+                    SettingsPress::General {
+                        press: GeneralPress::Name(Field::User, NameInput::Save),
+                        ..
+                    }
+                ))
+            )
+        });
+        assert!(saved, "{keys}");
+    }
 }
 
 /// What the taskbar last did stays said until the next save shows, so its row doesn't change

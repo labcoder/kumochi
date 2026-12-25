@@ -354,6 +354,7 @@ fn the_build_is_shown_and_copied_whole() {
         )),
         "shown"
     );
+    assert!(named(&items, BUILD_ID).is_some(), "read without its breaks");
     let button = named(&items, "Copy version and build").expect("named for screen readers");
     let mut items = page.press(button);
     // The clipboard answers after the press's own commit.

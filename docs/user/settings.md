@@ -33,7 +33,7 @@ writes, and applies from your next message. Clearing the box removes it. **Langu
 English. **Bar position** moves the bar to one of nine presets, as the tray's positions do. If
 you drag the bar to a custom point along an edge, Settings shows **Custom position** and names
 the nearest preset. The bar stays at the custom point until you pick a preset or move it again.
-If the bar can't be moved, the row says **Couldn't move the dock.**
+If a move you pick fails, the row says **Couldn't move the dock.**
 **Quit Kumochi** quits as the tray's **Quit** does, asking first if a task is still running and
 the warning is on. If you can reach **General** while the question is pending, **Cancel Quit**
 lets you stay. The tray menu can't open Settings during the question, and **Cancel Quit** can't
