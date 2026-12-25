@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::Look;
@@ -60,8 +61,42 @@ struct Shown {
     puffs: Signal<Puffs>,
     /// The light each puff was last drawn in.
     words: [Signal<Words>; 3],
-    /// Which puffs' turn to change has come since they last did.
-    due: Signal<[bool; 3]>,
+    /// The refresh rate of the display the sheet is on, if it tells.
+    hertz: Signal<Option<f32>>,
+}
+
+/// Whose turn it is to change. Shading all three in one frame is a fifth of its work.
+#[derive(Debug, Default)]
+struct Turns {
+    /// When this frame's first step was, whose turn that made it, and who may change in it.
+    began: Option<Instant>,
+    turn: usize,
+    due: [bool; 3],
+    changed: [Option<Instant>; 3],
+}
+
+impl Turns {
+    /// Which puffs may change at `now` on a display of `hertz`: those whose turn it is, and any that
+    /// would fall short of `CHANGES` by the next frame, since frames can come slower than its rate.
+    fn due(&mut self, now: Instant, hertz: Option<f32>) -> [bool; 3] {
+        let turns = turns(hertz);
+        let Some(hertz) = hertz.filter(|_| turns > 1) else {
+            return [true; 3];
+        };
+        let since = |then: Instant| now.saturating_duration_since(then).as_secs_f32();
+        let frame = self.began.map_or(0.0, since);
+        // More than one step can come in a frame, and the last one shows.
+        if self.began.is_some() && frame * hertz < 0.5 {
+            return self.due;
+        }
+        self.began = Some(now);
+        self.turn = (self.turn + 1) % turns;
+        self.due = std::array::from_fn(|i| {
+            let waited = self.changed[i].map_or(0.0, since);
+            i % turns == self.turn || waited + frame / 2.0 > CHANGES.recip()
+        });
+        self.due
+    }
 }
 
 /// One mount's trail and the sheet it shows on.
@@ -74,6 +109,7 @@ struct Behind {
     clear: Signal<bool>,
     shown: Shown,
     trail: Trail,
+    turns: Turns,
     /// The cloud he was last shown as, in the sheet's points, which covers a puff.
     body: Cloud,
     window: Option<WindowRef>,
@@ -125,7 +161,7 @@ impl Behind {
         let look = if dark() { Look::Dusk } else { Look::Day };
         // Sampled with no sheet too, which is what ages them out.
         let puffs = self.trail.sample(now, self.body, look);
-        self.show(puffs);
+        self.show(now, puffs);
         if !held && !self.trail.has_puffs() {
             self.close();
         }
@@ -201,7 +237,7 @@ impl Behind {
     }
 
     /// Draws `puffs`, once the sheet is where they were left.
-    fn show(&self, puffs: Puffs) {
+    fn show(&mut self, now: Instant, puffs: Puffs) {
         let there = self
             .shown
             .display
@@ -212,13 +248,13 @@ impl Behind {
         let was = self.shown.puffs.get_untracked();
         let light = self.picture.words.get_untracked();
         let mut puffs = was;
-        let mut due = self.shown.due.get_untracked();
+        let due = self.turns.due(now, self.shown.hertz.get_untracked());
         for (i, words) in self.shown.words.into_iter().enumerate() {
             // Its first and last pictures wait for no turn: one would show late, the other stay.
             if !due[i] && next[i].is_some() == was[i].is_some() {
                 continue;
             }
-            due[i] = false;
+            self.turns.changed[i] = Some(now);
             puffs[i] = next[i];
             // His light changes with every pose, and nothing here redraws for it once it is gone.
             if next[i].is_some() && words.get_untracked() != light {
@@ -227,9 +263,6 @@ impl Behind {
         }
         if was != puffs {
             self.shown.puffs.set(puffs);
-        }
-        if self.shown.due.get_untracked() != due {
-            self.shown.due.set(due);
         }
     }
 }
@@ -253,7 +286,7 @@ pub(super) fn behind(
         placed: signal(None),
         puffs: signal(Puffs::default()),
         words: [(); 3].map(|()| signal(picture.words.get_untracked())),
-        due: signal([true; 3]),
+        hertz: signal(None),
     };
     let clear = signal(false);
     effect(move || {
@@ -274,6 +307,7 @@ pub(super) fn behind(
         clear,
         shown,
         trail: Trail::default(),
+        turns: Turns::default(),
         body: Cloud {
             centre: Vec2::default(),
             width: 0.0,
@@ -408,26 +442,7 @@ fn content(
             });
         }
     });
-    // Shading all three in one frame is a fifth of its work, so they take turns.
-    let turns = computed(|| turns(hertz()));
-    let showing = computed(move || shown.puffs.with(|puffs| puffs.iter().any(Option::is_some)));
-    effect(move || {
-        let turns = turns.get();
-        if !showing.get() {
-            return;
-        }
-        spawn(async move {
-            for turn in (0..turns).cycle() {
-                let mut due = shown.due.get_untracked();
-                due.iter_mut()
-                    .skip(turn)
-                    .step_by(turns)
-                    .for_each(|due| *due = true);
-                shown.due.set(due);
-                next_frame().await;
-            }
-        });
-    });
+    effect(move || shown.hertz.set(hertz()));
     let puffs = [0, 1, 2].map(|i| {
         let program = program.cloned();
         when(

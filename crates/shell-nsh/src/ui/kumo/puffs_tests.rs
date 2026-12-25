@@ -645,19 +645,23 @@ fn carried(hertz: f32, told: Option<f32>) -> Vec<Drawn> {
     frames
 }
 
-/// Mutations: a fixed count of turns; the primary display's rate; turns for a display that doesn't
-/// tell its own; one light for the three; wait a frame before the first turn.
+/// Frames can come slower than the sheet's display refreshes, beside one of another rate. Mutations: a
+/// fixed count of turns; the primary display's rate; turns for a display that doesn't tell its own;
+/// one light for the three; only the turn, however slowly frames come.
 #[test]
 fn the_puffs_take_turns_as_long_as_each_changes_48_times_a_second() {
-    for (hertz, turns) in [
-        (60.0, 1),
-        (75.0, 1),
-        (120.0, 2),
-        (143.0, 2),
-        (144.0, 3),
-        (240.0, 3),
+    for (hertz, told, turns, together) in [
+        (60.0, Some(60.0), 1, 3),
+        (75.0, Some(75.0), 1, 3),
+        (120.0, Some(120.0), 2, 2),
+        (143.0, Some(143.0), 2, 2),
+        (144.0, Some(144.0), 3, 1),
+        (240.0, Some(240.0), 3, 1),
+        (144.0, None, 1, 3),
+        (100.0, Some(144.0), 2, 2),
+        (60.0, Some(144.0), 1, 3),
     ] {
-        let frames = carried(hertz, Some(hertz));
+        let frames = carried(hertz, told);
         let mut since = [0; 3];
         let mut before = [false; 3];
         let (mut longest, mut most, mut all) = (0, 0, 0);
@@ -675,14 +679,61 @@ fn the_puffs_take_turns_as_long_as_each_changes_48_times_a_second() {
             before = shows;
         }
         assert!(all > 10, "all three show at {hertz}: {all}");
-        assert_eq!(longest, turns, "frames between two changes at {hertz}");
-        assert_eq!(most, 3_usize.div_ceil(turns), "in one frame at {hertz}");
+        let at = format!("at {hertz} of {told:?}");
+        assert_eq!(longest, turns, "frames between two changes {at}");
+        assert_eq!(most, together, "in one frame {at}");
     }
-    let untold = carried(144.0, None);
-    assert!(
-        untold.contains(&([true; 3], [true; 3])),
-        "no rate, no turns"
-    );
+}
+
+/// Mutations: count the turn by steps and not by frames; wait for the turn after a missed frame.
+#[test]
+fn a_turn_lasts_a_frame_and_a_missed_one_holds_up_one_change_at_most() {
+    let start = Instant::now();
+    let frame = Duration::from_secs_f32(144.0_f32.recip());
+    let mut turns = Turns::default();
+    let mut waits = Vec::new();
+    for at in (0..60).filter(|at| *at != 30) {
+        let now = start + frame * at;
+        let due = turns.due(now, Some(144.0));
+        let again = turns.due(now + frame / 4, Some(144.0));
+        assert_eq!(due, again, "a second step in frame {at}");
+        for i in (0..3).filter(|i| due[*i]) {
+            if let Some(last) = turns.changed[i].replace(now) {
+                waits.push((now - last).as_secs_f32() * 144.0);
+            }
+        }
+    }
+    let long = waits.iter().filter(|wait| **wait > 3.5).count();
+    assert!(long <= 1, "{waits:?}");
+    assert!(waits.iter().all(|wait| *wait < 4.5), "{waits:?}");
+}
+
+/// Mutation: keep to a turn where there is only one.
+#[test]
+fn with_no_turns_the_last_step_before_a_frame_is_the_one_that_shows() {
+    for told in [Some(60.0), None] {
+        let mut held = Held::new(Motion::Full, &[DISPLAY]);
+        held.desktop.refreshes(60.0, told);
+        held.sheet_shown();
+        let [mut x, _] = held.carry(300);
+        let mut was = held.desktop.puffs();
+        assert_ne!(was, []);
+        for step in 0..2 {
+            let clock = held.desktop.clock.clone();
+            clock.advance_to(clock.now() + Duration::from_millis(1));
+            x += 1;
+            held.step(PullInput::Move([x, 400]), 0);
+            held.desktop.core.run_component_tasks();
+            held.desktop.settle();
+            let now = held.desktop.puffs();
+            // A young one is as strong as it gets for a while.
+            let fading = was.iter().filter(|(_, alpha)| *alpha < 0.85);
+            assert!(fading.clone().count() > 0, "{was:?}");
+            let same = fading.filter(|puff| now.contains(puff)).count();
+            assert_eq!(same, 0, "step {step} at {told:?}: {was:?} {now:?}");
+            was = now;
+        }
+    }
 }
 
 /// Mutations: hold a puff's first picture for its turn; hold its last.
