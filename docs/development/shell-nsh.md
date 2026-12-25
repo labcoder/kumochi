@@ -2115,6 +2115,10 @@ has the reason there instead, in `Text::held_screen`'s words as plain text, on e
 whose picture never went (`Unsent`) or wasn't sent yet when history was read has neither; a later
 read adds the mark only if a send may have written the picture.
 
+Your message and every line under it share one column, 85% of the list wide. It has that width whatever
+is in it, not just a largest width: the lines wrap to it, and a row measured before its lines wrap comes
+out too short, so the next one is drawn over them.
+
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
