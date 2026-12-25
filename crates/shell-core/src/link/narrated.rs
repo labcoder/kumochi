@@ -444,11 +444,13 @@ impl Narrated {
         self.retrying.swap(false, Ordering::AcqRel)
     }
 
-    /// Stops `run`'s speech and wakes the presenter, since its waiting steps take their own time.
+    /// Stops `run`'s speech and wakes the presenter once, since its waiting steps take their own
+    /// time.
     pub(super) fn stop(&self, run: RunId) {
-        self.stopped.fetch_max(run.0, Ordering::Release);
+        let before = self.stopped.fetch_max(run.0, Ordering::Release);
         if let Some(wake) = self.wake.load_full()
             && wake.run <= run
+            && before < wake.run.0
         {
             self.offer_wake(&wake);
         }

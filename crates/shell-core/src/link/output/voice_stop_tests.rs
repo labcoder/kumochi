@@ -281,6 +281,12 @@ fn a_voice_that_stops_mid_drawing_releases_every_waiting_step_without_the_runs_e
     let [a, ..] = steps;
     assert!(pair.link.shared.output.revoke_queued(1, a.run));
     assert!(pair.wake(), "the stop itself brings the drawing back");
+    pair.bridge.stop(a.run);
+    pair.bridge.stop(RunId(a.run.0 + 1));
+    assert!(
+        pair.wakes.is_empty(),
+        "a later stop has no news of this run"
+    );
     for step in steps {
         pair.advance();
         pair.paint(step);
