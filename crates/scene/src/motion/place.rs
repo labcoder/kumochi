@@ -3,7 +3,7 @@ use super::{PreparedActivation, SceneView};
 use crate::{
     Begin,
     geom::{Affine, Rect},
-    layout::{CardBand, CardRect, LayoutState, Room},
+    layout::{CardBand, CardRect, LayoutState, spread},
     record::{ScreenDisplay, Surface},
     screen,
     text::Finite,
@@ -33,7 +33,7 @@ enum Fit {
 }
 
 impl Placement {
-    fn staged(layout: &LayoutState, room: Option<Room>, stage: CardBand, band: CardBand) -> Self {
+    fn staged(layout: &LayoutState, room: Option<Rect>, stage: CardBand, band: CardBand) -> Self {
         let (placed, edges, fits) = layout.project_in_band(room, stage, band);
         let (placed, edges) = if fits {
             (placed, edges)
@@ -52,7 +52,7 @@ impl Placement {
         }
     }
 
-    pub(super) fn for_layout(self, layout: &LayoutState, room: Option<Room>) -> Self {
+    pub(super) fn for_layout(self, layout: &LayoutState, room: Option<Rect>) -> Self {
         match self.fit {
             Fit::Stage { stage, band, .. } => Self::staged(layout, room, stage, band),
             Fit::Free | Fit::Screen { .. } => self,
@@ -64,19 +64,16 @@ impl SceneView {
     /// The room `layout`, a later step of this view, holds with every step up to `last` prepared,
     /// and its place: where this view is while they all fit there at its scale, else centered on
     /// them. A declared canvas already holds its place.
-    fn placed_for(&self, layout: &LayoutState, last: &LayoutState) -> (Option<Room>, Placement) {
+    fn placed_for(&self, layout: &LayoutState, last: &LayoutState) -> (Option<Rect>, Placement) {
         let at = |room| (room, self.placement.for_layout(layout, room));
-        let Some((own, last)) = layout.fit_room().zip(last.fit_room()) else {
+        let Some(room) = last.fit_room() else {
             return at(None);
         };
-        let room = own.joined(last);
         // Rounding alone can shrink the scale by a few bits.
-        let least = self.placement.transform.0[0] * (1.0 - 1e-6);
-        let held = self
-            .layout
-            .fit_room()
-            .map(|held| at(Some(held.spread(room))));
-        held.filter(|(_, placement)| placement.transform.0[0] >= least)
+        let kept = self.placement.transform.0[0] * (1.0 - 1e-6);
+        let held = self.layout.fit_room();
+        held.map(|held| at(Some(spread(held, held.union(room)))))
+            .filter(|(_, placement)| placement.transform.0[0] >= kept)
             .unwrap_or_else(|| at(Some(room)))
     }
 

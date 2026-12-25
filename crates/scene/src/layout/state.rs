@@ -171,7 +171,7 @@ pub struct LayoutState {
     /// Everywhere ink can have painted: `content` with its strokes, halos, entrances and tracks.
     pub(super) reach: Option<Rect>,
     /// What a shown copy's fit holds in place of its own content, when no size was declared.
-    pub(crate) room: Option<super::Room>,
+    pub(crate) room: Option<Rect>,
     pub(super) presentation_scale: f32,
     pub(super) presentation_limit: f32,
     /// Removed or cut `set.behind` anchors that live links still reach, directly or through
