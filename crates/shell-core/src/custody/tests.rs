@@ -869,6 +869,23 @@ fn a_clear_or_erase_takes_the_stopped_and_replaced_words_it_covers_and_no_others
     );
 }
 
+/// Words turned down under an unanswered clear or erase keep their New draft from counting as empty, and
+/// come home once with the brain's reason when it no longer covers them. Mutations: call the draft idle;
+/// forget the reason.
+#[test]
+fn turned_down_words_wait_for_the_clear_or_erase_that_covers_them() {
+    let mut c = Custody::default();
+    let new = new_sent(&mut c);
+    let reason = Some(kumochi_protocol::message::ErrorKey::ModelUnavailable);
+    let refused = refused(PAIR, 1, None);
+    assert_eq!(c.heard_under(refused, reason, |_| true), NOTHING);
+    assert_eq!(c.decided(|_| true), None);
+    assert!(!c.idle(new), "its words may still come home");
+    assert_eq!(c.decided(|_| false), Some((vec![home(new)], reason)));
+    assert_eq!(parked(&c, new), "one");
+    assert_eq!(c.decided(|_| false), None, "once");
+}
+
 /// Deleting a task takes the words of its stopped or replaced turn too, and of no other task's, whether
 /// the brain then says it never kept them or is lost first. Mutation: spare a stopped turn's words.
 #[test]

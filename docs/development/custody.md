@@ -527,7 +527,7 @@ already held is dropped.
 |---|---|---|
 | `TurnRefused` | pair, turn and the wire target exactly (`None` included), once | Home as not sent |
 | Named | pair and turn, once | A New draft becomes `Task(thread)` (`Told::Moved`) unless that task already has a slot; the promotion is provisional. |
-| Named, read after the pair closed (`Heard::NamedLate`) | pair and turn, once | The run is the claim's, so its receipt finds it. A New draft stays New. |
+| Named, read after the pair closed (`Heard::NamedLate`; `hold_named` for a hold's, by gesture) | pair and turn, once | The run is the claim's, so the brain's word on it finds it. A New draft stays New. That word also takes a hold's own lost notice, since its words are settled. |
 | Kept (`TurnKept` with `kept`; `HoldStored` for a hold's, by gesture) | pair and run | The claim ends: the words are in the chat, whatever the answer does next. The promotion to the thread its own run named is confirmed, and no other: a turn stopped before its name may have moved with a later one from the same New draft. `HoldStored` comes on the data pipe, so it may be read before the control pipe names the run: the live hold keeps it, and confirms the promotion when the run is named. |
 | Never kept (`TurnKept` without it), then failed (`End::Unkept`; `End::UnkeptLocal` when the error is the model server's on this computer, whose words they then stay) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends or is lost. |
 | The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
@@ -535,7 +535,8 @@ already held is dropped.
 | Answering or done | pair and run | The claim ends, and a promoted New is confirmed. |
 | Failed or interrupted before the brain's word (`End::Other`) | pair and run | The claim waits: the word can still come, since a stopped or replaced run ends before its write is answered. A canned press's ends. |
 | Esc, the box's Stop (`veto`) | — | A sent turn's claim is marked stopped and waits for the same word, a refusal or the pair's loss; it no longer counts as the slot's un-named turn, and a run that names it promotes no New draft. Esc covers every claim, retires any hold and closes the waiting intent; Stop (`Veto::StopFor`) covers only its pair's turns sent by the press; it retires only the hold it was pressed for, by gesture and pair, and leaves the waiting intent to `withdraw_of`. |
-| Delete, main clear, erase (`veto`) | — | The claims end with nothing to return, stopped and replaced ones too, and the slot's item goes. While a confirmed clear or erase is unanswered, a turn it covers that is refused or never kept ends the same way (`heard_under`). |
+| Delete, main clear, erase (`veto`) | — | The claims end with nothing to return, stopped and replaced ones too, and the slot's item goes. While a confirmed clear or erase is unanswered, the words of a turn it covers that is refused or never kept wait for its answer (`heard_under`). |
+| A clear or erase the brain refuses (`decided`, each settle) | slot | The words that waited for it come home as not sent, with the reason the brain gave for their turn. |
 
 **Home** is one rule. If the slot is still at the generation the send spent, untouched, with no item, no
 write in flight and nothing parked: with no editor mounted the words are parked; with one, they are offered
@@ -651,6 +652,8 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   stays the shell's until `LinkEvent::State`, a new `Connected` or the shell's own end of the pair, and
   neither a hold on it nor its words are lost before that. Until then the brain's last frames on it settle
   the turns sent on it as they do while it is open: a run's name, `TurnKept`, a refusal and a run's end.
+  Whether `Runs` applied a run state decides for its name's draft too, so a pair closing meanwhile can't
+  move the tab without its draft.
   Sends and output need an open session (`Shell::open_session`), and another generation's frames settle
   nothing (`Shell::holds_pair`).
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through

@@ -935,6 +935,96 @@ fn a_confirmed_clear_or_erase_takes_stopped_and_replaced_words_it_covers() {
     }
 }
 
+/// How often `told` puts [`MARK`] back in a box.
+fn times_back(told: &[BoxTold]) -> usize {
+    (told.iter())
+        .filter(|told| {
+            matches!(told, BoxTold::Write(write) | BoxTold::Fill(write) if write.words.as_str() == MARK)
+        })
+        .count()
+}
+
+/// Words the brain turned down while a clear or erase of them is unanswered wait for that answer, on
+/// an open pair or behind its close: refused, they come home once; granted, or lost with the brain,
+/// they stay gone. Mutations: drop them as they are turned down; bring them home before the answer.
+#[test]
+fn words_turned_down_under_an_unanswered_clear_or_erase_wait_for_its_answer() {
+    use kumochi_protocol::message::{ClearChatOutcome, EraseState};
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    for (open, erase) in [(true, false), (true, true), (false, false), (false, true)] {
+        for down in ["refused", "unkept", "spoken"] {
+            for answer in ["refused", "granted", "lost"] {
+                let case = format!("open {open}, erase {erase}, {down}, then {answer}");
+                let mut chat = chat_open();
+                let (field, _) = chat.mount(1);
+                if down == "spoken" {
+                    hold_tests::thinking_in_chat(&mut chat.shell);
+                    held_words(&mut chat, MARK);
+                } else {
+                    let _ = chat.sent(field, MARK);
+                }
+                if down == "unkept" {
+                    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+                }
+                let asked = {
+                    let mut runs = chat.shell.chat.runs_mut();
+                    if erase {
+                        (runs.confirm_erase(Models::Keep, &KeyPaste::default(), |_| true)).is_ok()
+                    } else {
+                        runs.confirm_clear_main_chat(|_| true).is_ok()
+                    }
+                };
+                assert!(asked, "{case}");
+                if !open {
+                    chat.shell.session.as_ref().expect("pair 1 is up").close();
+                    let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+                }
+                match down {
+                    "refused" => refused(&mut chat, 1, 1),
+                    "unkept" => settled(&mut chat, false),
+                    _ => unkept(&mut chat, ThreadId(1), None),
+                }
+                let mut told = chat.box_told();
+                assert_eq!(times_back(&told), 0, "{case}: before the answer");
+                let granted = answer == "granted";
+                if answer != "lost" {
+                    let _ = chat.shell.apply(if erase {
+                        LinkEvent::ProfileErase {
+                            generation: 1,
+                            request: Some(1),
+                            state: if granted {
+                                EraseState::Restarting
+                            } else {
+                                EraseState::Busy
+                            },
+                            maintenance: false,
+                        }
+                    } else {
+                        LinkEvent::MainChatCleared {
+                            generation: 1,
+                            request: 1,
+                            thread: ThreadId(1),
+                            outcome: if granted {
+                                ClearChatOutcome::CleanupPending { last_run: None }
+                            } else {
+                                ClearChatOutcome::Busy
+                            },
+                        }
+                    });
+                    told.extend(chat.box_told());
+                }
+                let back = usize::from(answer == "refused");
+                assert_eq!(times_back(&told), back, "{case}: at the answer");
+                let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+                told.extend(chat.box_told());
+                assert_eq!(times_back(&told), back, "{case}: at the loss");
+            }
+        }
+    }
+}
+
 /// A task works, so a press of `words` at the field's first edit asks; returns that source.
 fn asking(chat: &mut Opened, words: &str) -> Source {
     let (field, _) = chat.mount(1);
@@ -2463,6 +2553,60 @@ fn a_receipt_queued_behind_the_pairs_close_settles_its_own_turn() {
         let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
         assert_eq!(written(&chat.box_told()), [""; 0], "{case}: only once");
         assert_eq!(texts(&chat.turns()), [], "{case}: nothing sent by itself");
+    }
+}
+
+/// A hold's run named behind its pair's close settles its words too: an answer proves the brain stored
+/// them, though `HoldStored` went down with the data pipe, and one it never kept gives them back as
+/// not sent. Only named, they come home at the loss. New makes no task of it. Mutation: name a hold's
+/// run only on an open pair.
+#[test]
+fn a_held_run_named_behind_the_pairs_close_settles_its_words() {
+    for (aimed, thread) in [(Some(ThreadId(1)), ThreadId(1)), (None, ThreadId(7))] {
+        for proof in [
+            Some(Phase::Answering),
+            Some(Phase::Done),
+            Some(Phase::Failed),
+            None,
+        ] {
+            let case = format!("{aimed:?}, {proof:?}");
+            let mut chat = chat_open();
+            assert!(chat.shell.chat.runs_mut().select_thread(aimed), "{case}");
+            drop(chat.step());
+            let _ = chat.mount(1);
+            let before = chat.shell.box_slot_for_tests().map(|(slot, _)| slot);
+            hold_tests::sent(&mut chat.shell);
+            held_words(&mut chat, MARK);
+            chat.shell.session.as_ref().expect("pair 1 is up").close();
+            let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+            let state = |phase, origin| LinkEvent::RunState {
+                generation: 1,
+                run: RunId(5),
+                thread,
+                phase,
+                error: None,
+                origin,
+            };
+            let gesture = GestureId(1);
+            let named = state(Phase::Thinking, Some(RunOrigin::Hold { gesture }));
+            let _ = chat.shell.apply(named);
+            match proof {
+                Some(Phase::Failed) => unkept(&mut chat, thread, None),
+                Some(phase) => drop(chat.shell.apply(state(phase, None))),
+                None => {}
+            }
+            let mut told = chat.box_told();
+            let early = usize::from(proof == Some(Phase::Failed));
+            assert_eq!(times_back(&told), early, "{case}: {told:?}");
+            let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            told.extend(chat.box_told());
+            let back = matches!(proof, Some(Phase::Failed) | None);
+            assert_eq!(times_back(&told), usize::from(back), "{case}: {told:?}");
+            let says = back.then_some(Text::HoldLostRestored);
+            assert_eq!(hold_says(&chat), says, "{case}");
+            let slot = chat.shell.box_slot_for_tests().map(|(slot, _)| slot);
+            assert_eq!(slot, before, "{case}");
+        }
     }
 }
 

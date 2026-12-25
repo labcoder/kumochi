@@ -2716,6 +2716,41 @@ fn a_new_tasks_receipt_queued_behind_the_pairs_close_keeps_it_made() {
     }
 }
 
+/// A pair that closes while its run's name is read makes the tab and its draft the task together, so
+/// the loss takes both back to New. Mutation: ask again whether the pair is open for the draft.
+#[test]
+fn a_pair_closing_as_a_name_is_read_moves_the_tab_and_its_draft_together() {
+    use kumochi_shell_core::custody::Why;
+    let (mut shell, visit, sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    assert_eq!(typed(&sent).len(), 1);
+    let drafted = shell.box_slot_for_tests().map(|(slot, _)| slot);
+    let name = LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    };
+    let applied = shell.chat_heard(&name);
+    shell.session.as_ref().expect("pair 1 is up").close();
+    shell.compose_heard(&name, applied.as_ref());
+    shell.chat_settle(Instant::now());
+    let slot = |shell: &Shell| shell.box_slot_for_tests().map(|(slot, _)| slot);
+    assert_eq!(slot(&shell), Some(SlotKey::Task(ThreadId(9))));
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.chat_settle(Instant::now());
+    assert_eq!(slot(&shell), drafted, "back in New");
+    let held = |slot| shell.chat.custody(|custody| custody.held(slot));
+    assert_eq!(
+        held(drafted.expect("a box shows")),
+        Some(Why::DeliveryUnknown)
+    );
+}
+
 /// The same for a spoken new task left for Chat before the loss: Tasks opens New, and its box has
 /// the words once. Mutation: keep the tab on the lost task.
 #[test]

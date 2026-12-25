@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    AppName, ControlToBrain, ErrorKey, GestureId, RunId, RunOrigin, UserError, WorkingTask,
+    AppName, ControlToBrain, ErrorKey, GestureId, Phase, RunId, RunOrigin, UserError, WorkingTask,
 };
 use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
@@ -14,7 +14,7 @@ use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::TaskReplacement;
+use kumochi_shell_core::runs::{Applied, TaskReplacement};
 use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
@@ -626,8 +626,9 @@ impl Shell {
         true
     }
 
-    /// The pair's turn answers that only the box's sends start.
-    pub(crate) fn compose_heard(&mut self, event: &LinkEvent) {
+    /// The pair's answers to the box's turns. `ran` is what `Runs` applied of a run state, which they do
+    /// only on an open pair: read once for both, so a pair closing meanwhile can't split them.
+    pub(crate) fn compose_heard(&mut self, event: &LinkEvent, ran: Option<&Applied>) {
         match *event {
             LinkEvent::TextReady { generation } => {
                 let ready = Heard::Ready { pair: generation };
@@ -642,11 +643,22 @@ impl Shell {
                 ref error,
                 origin,
             } if self.holds_pair(generation) => {
-                let open = self.open_session().is_some();
                 let mut m = self.chat.0.borrow_mut();
+                if ran.is_none() {
+                    let custody = &mut m.compose.boxes.custody;
+                    if let Some(RunOrigin::Hold { gesture }) = origin {
+                        custody.hold_named(gesture, generation, run, thread);
+                    }
+                    // Its words are settled now, so the loss mustn't say they are lost.
+                    if phase != Phase::Thinking
+                        && let Some(gesture) = custody.spoken_as(generation, run)
+                    {
+                        self.hold.state.discard_recovery(gesture);
+                    }
+                }
                 let heard = (m.runs)
                     .heard(generation, run, thread, phase, error.as_ref(), origin)
-                    .map(|heard| if open { heard } else { heard.late() });
+                    .map(|heard| if ran.is_some() { heard } else { heard.late() });
                 m.box_heard(heard, error.as_ref().map(UserError::key));
                 if let Some(RunOrigin::Typed { turn }) = origin {
                     m.carry_on_named(generation, turn);

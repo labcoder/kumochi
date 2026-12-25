@@ -511,7 +511,8 @@ impl Custody {
 
     /// Whether `slot` holds nothing at all: no editor, draft, item, permit or sent turn.
     pub fn idle(&self, slot: SlotKey) -> bool {
-        self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.out_for(slot))
+        let holds = |c: &Claim| c.slot == slot && (c.over.is_none() || c.has_words());
+        self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(holds)
     }
 
     /// The conversation `editor` is mounted on.
@@ -997,6 +998,7 @@ impl Custody {
             run: None,
             stopped: false,
             sent: Draft { words, local },
+            over: None,
             spoken: None,
         });
         Sent { clear }
