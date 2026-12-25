@@ -1106,7 +1106,10 @@ impl Session {
             segment: SegmentId(0),
             step: StepRef { scene, index: 0 },
         };
-        assert!(bridge.promised(assignment) && bridge.announce(assignment));
+        assert!(
+            bridge.promised(assignment) && bridge.announce(assignment),
+            "a new run's first sentence is taken"
+        );
     }
 }
 
