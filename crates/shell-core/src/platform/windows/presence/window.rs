@@ -1,14 +1,16 @@
+use kumochi_protocol::geometry::{DisplayId, monitor};
 use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint,
+    DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW, HMONITOR,
+    MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
-    WS_EX_TOPMOST,
+    EDD_GET_DEVICE_INTERFACE_NAME, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST,
+    IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetWindowPos, WS_EX_TOPMOST,
 };
+use windows::core::PCWSTR;
 
 use super::{WindowError, struct_size};
 
@@ -132,6 +134,52 @@ fn monitor_info(monitor: HMONITOR) -> windows::core::Result<MONITORINFO> {
     Ok(info)
 }
 
+/// The name of the monitor that contains the point, by which the screen worker checks that it is
+/// still the one there; none on no monitor.
+#[must_use]
+pub fn monitor_name_at([x, y]: [i32; 2]) -> Option<DisplayId> {
+    // SAFETY: the point is passed by value and no monitor is returned outside all displays.
+    monitor_name(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) })
+}
+
+// shortcut: a copy of the brain's `platform/windows/capture.rs::monitor_name`; share it once a
+// crate that reads displays sits under both.
+/// `monitor`'s name in a release, read now: its display device and the path of the first active
+/// monitor on it. A path that can't be read leaves the device alone; none for no monitor.
+fn monitor_name(monitor: HMONITOR) -> Option<DisplayId> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = struct_size::<MONITORINFOEXW>();
+    // SAFETY: `info` is writable for the call and names its own, extended size.
+    if !unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) }.as_bool() {
+        return None;
+    }
+    let mut path = [0; 128];
+    for index in 0.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: struct_size::<DISPLAY_DEVICEW>(),
+            ..DISPLAY_DEVICEW::default()
+        };
+        // SAFETY: Windows ended `szDevice` with a NUL, and `device` is writable and names its own
+        // size.
+        let read = unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(info.szDevice.as_ptr()),
+                index,
+                &raw mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        };
+        if !read.as_bool() {
+            break;
+        }
+        if device.StateFlags.contains(DISPLAY_DEVICE_ACTIVE) {
+            path = device.DeviceID;
+            break;
+        }
+    }
+    monitor::name(&info.szDevice, &path)
+}
+
 /// Where the pointer is, `[x, y]` in physical screen pixels.
 ///
 /// # Errors
@@ -150,7 +198,16 @@ mod tests {
     };
     use windows::core::{PCWSTR, w};
 
-    use super::{shown, shown_topmost};
+    use super::{monitor_name_at, shown, shown_topmost};
+
+    /// Mutation: ask for the nearest monitor.
+    #[test]
+    fn only_a_point_on_a_monitor_has_a_name() {
+        let main = monitor_name_at([0, 0]);
+        assert!(main.is_some(), "the main monitor is always at 0,0");
+        assert_eq!(monitor_name_at([0, 0]), main);
+        assert_eq!(monitor_name_at([i32::MIN, i32::MIN]), None);
+    }
 
     #[test]
     fn a_hidden_or_destroyed_window_reads_back_as_not_shown() {

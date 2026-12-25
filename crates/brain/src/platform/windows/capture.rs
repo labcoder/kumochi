@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, monitor};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -25,8 +25,8 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
-    MonitorFromPoint, MonitorFromRect,
+    DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW, HMONITOR,
+    MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromRect,
 };
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
@@ -36,7 +36,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
 };
-use windows::core::{Interface, factory};
+use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
+use windows::core::{Interface, PCWSTR, factory};
 
 use super::clock::{qpc_hns, qpc_hns_up, qpc_now, qpc_ticks};
 use crate::screen::{Acquired, Capturer, Deadline, Failure, RawFrame, Refusal};
@@ -132,7 +133,7 @@ fn physical_pixels() {
 }
 
 /// The screen marks replay's capturer: it captures nothing, and fills the frame with a generated
-/// pattern the size of the monitor nearest the point, with that monitor's bounds and DPI, so
+/// pattern the size of the monitor that holds the point, with that monitor's bounds and DPI, so
 /// recorded marks are placed as on a real hold's picture.
 #[cfg(draw_replay)]
 struct Pattern;
@@ -142,7 +143,7 @@ impl Capturer for Pattern {
     fn capture_display(
         &mut self,
         point: PhysicalPoint,
-        _: Option<DisplayId>,
+        named: Option<DisplayId>,
         _: u32,
         excluded: u64,
         deadline: Deadline,
@@ -152,10 +153,7 @@ impl Capturer for Pattern {
             return Err(Refusal::Expired.into());
         }
         deadline.tighten(Instant::now()).ok_or(Refusal::Expired)?;
-        let [x, y] = point.0;
-        // SAFETY: asks which monitor is nearest a point; no pointers.
-        let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
-        let (bounds, dpi) = geometry(monitor).ok_or(Refusal::DisplayChanged)?;
+        let Aimed { bounds, dpi, .. } = aimed(point, named)?;
         frame.fill(|frame| checkerboard(frame, bounds.size))?;
         let arrived = Instant::now();
         Ok((Acquired { arrived, dpi }, bounds))
@@ -418,6 +416,76 @@ pub(crate) fn display_at(bounds: PhysicalRect) -> Option<(PhysicalRect, u32)> {
     geometry(monitor)
 }
 
+/// The monitor a release means, as it is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Aimed {
+    monitor: HMONITOR,
+    name: Option<DisplayId>,
+    bounds: PhysicalRect,
+    dpi: u32,
+}
+
+/// The monitor under `point`, which the shell named `named`: another one can take over its
+/// rectangle. A release with no name, as the GPUI shell sends, takes the monitor that is there.
+///
+/// # Errors
+/// `DisplayChanged` when no monitor holds the point, or the one there isn't the one named.
+fn aimed(point: PhysicalPoint, named: Option<DisplayId>) -> Result<Aimed, Refusal> {
+    let [x, y] = point.0;
+    // SAFETY: asks which monitor holds a point; no pointers.
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
+    let (bounds, dpi) = geometry(monitor).ok_or(Refusal::DisplayChanged)?;
+    let name = monitor_name(monitor);
+    if named
+        .zip(name)
+        .is_some_and(|(named, name)| !monitor::same(named, name))
+    {
+        return Err(Refusal::DisplayChanged);
+    }
+    Ok(Aimed {
+        monitor,
+        name,
+        bounds,
+        dpi,
+    })
+}
+
+/// `monitor`'s name in a release, read now: its display device and the path of the first active
+/// monitor on it. A path that can't be read leaves the device alone; none for no monitor.
+fn monitor_name(monitor: HMONITOR) -> Option<DisplayId> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = u32::try_from(size_of::<MONITORINFOEXW>()).ok()?;
+    // SAFETY: `info` is writable for the call and names its own, extended size.
+    if !unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) }.as_bool() {
+        return None;
+    }
+    let mut path = [0; 128];
+    for index in 0.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: u32::try_from(size_of::<DISPLAY_DEVICEW>()).ok()?,
+            ..DISPLAY_DEVICEW::default()
+        };
+        // SAFETY: Windows ended `szDevice` with a NUL, and `device` is writable and names its own
+        // size.
+        let read = unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(info.szDevice.as_ptr()),
+                index,
+                &raw mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        };
+        if !read.as_bool() {
+            break;
+        }
+        if device.StateFlags.contains(DISPLAY_DEVICE_ACTIVE) {
+            path = device.DeviceID;
+            break;
+        }
+    }
+    monitor::name(&info.szDevice, &path)
+}
+
 /// A monitor's physical bounds and effective DPI, or none for no monitor.
 fn geometry(monitor: HMONITOR) -> Option<(PhysicalRect, u32)> {
     if monitor.is_invalid() {
@@ -572,7 +640,7 @@ impl Capturer for Wgc {
     fn capture_display(
         &mut self,
         point: PhysicalPoint,
-        _: Option<DisplayId>,
+        named: Option<DisplayId>,
         _: u32,
         excluded: u64,
         deadline: Deadline,
@@ -583,7 +651,7 @@ impl Capturer for Wgc {
                 .tighten(Instant::now())
                 .ok_or(Refusal::Expired)?
                 .until;
-            self.display_frame(point, excluded, until, frame)
+            self.display_frame(point, named, excluded, until, frame)
         })
     }
 }
@@ -592,15 +660,18 @@ impl Wgc {
     fn display_frame(
         &self,
         point: PhysicalPoint,
+        named: Option<DisplayId>,
         excluded: u64,
         until: Instant,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         let not_before = not_before(excluded, redraw()?)?;
-        let [x, y] = point.0;
-        // SAFETY: asks which monitor is nearest a point; no pointers.
-        let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
-        let (bounds, dpi) = geometry(monitor).ok_or(Refusal::DisplayChanged)?;
+        let Aimed {
+            monitor,
+            name,
+            bounds,
+            dpi,
+        } = aimed(point, named)?;
         let interop: IGraphicsCaptureItemInterop =
             factory::<GraphicsCaptureItem, _>().map_err(|e| fault(&e))?;
         // SAFETY: `monitor` came from MonitorFromPoint just now.
@@ -615,6 +686,10 @@ impl Wgc {
             not_before: Some(not_before),
         };
         let arrived = self.grab(&item, size, bounds.size, shot, until, frame)?;
+        let now = aimed(point, name)?;
+        if (now.bounds, now.dpi) != (bounds, dpi) {
+            return Err(Refusal::DisplayChanged.into());
+        }
         Ok((Acquired { arrived, dpi }, bounds))
     }
 }
@@ -624,12 +699,42 @@ mod tests {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
-    use kumochi_protocol::geometry::PhysicalRect;
+    use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, monitor};
     use windows::Win32::Graphics::Direct3D11::D3D11_MAPPED_SUBRESOURCE;
 
-    use super::{copy_rows, drawn_after, fault, not_before, poll, start_after, supported};
+    use super::{aimed, copy_rows, drawn_after, fault, not_before, poll, start_after, supported};
     use crate::platform::windows::clock::qpc_hns_up;
     use crate::screen::{CaptureId, Failure, FrameMeta, RawFrame, Refusal};
+
+    /// The main monitor's rectangle passes to whichever monitor becomes the main one, so a name
+    /// that isn't the one there now refuses. Mutation: compare no names.
+    #[test]
+    fn a_monitor_that_took_the_named_ones_place_refuses() {
+        let main = PhysicalPoint([0, 0]);
+        let there = aimed(main, None).expect("the main monitor is always at 0,0");
+        assert_eq!(there.bounds.origin, [0, 0]);
+        assert!(there.name.is_some());
+        assert_eq!(aimed(main, there.name), Ok(there));
+        let gone: Vec<u16> = r"\\.\DISPLAY77".encode_utf16().collect();
+        let path: Vec<u16> = r"\\?\DISPLAY#AAA0001#1&2&0&UID1#{0}"
+            .encode_utf16()
+            .collect();
+        assert_eq!(
+            aimed(main, monitor::name(&gone, &path)),
+            Err(Refusal::DisplayChanged)
+        );
+    }
+
+    /// Once its monitor has left, the pointer's place is on none, and the nearest one isn't what
+    /// the person pointed at. Mutation: capture the nearest.
+    #[test]
+    fn a_point_on_no_monitor_refuses_rather_than_take_the_nearest() {
+        let nowhere = PhysicalPoint([i32::MIN, i32::MIN]);
+        let main = aimed(PhysicalPoint([0, 0]), None).expect("a main monitor");
+        for named in [None, main.name] {
+            assert_eq!(aimed(nowhere, named), Err(Refusal::DisplayChanged));
+        }
+    }
 
     #[test]
     fn only_the_systems_no_reads_as_unsupported() {

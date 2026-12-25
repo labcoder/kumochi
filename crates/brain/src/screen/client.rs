@@ -166,7 +166,7 @@ impl HoldClient {
         self.inner.lost()
     }
 
-    /// Captures the display nearest `point`, which the shell named `display`, for `owner`,
+    /// Captures the display that holds `point`, which the shell named `display`, for `owner`,
     /// drawn after `excluded`, the shell's exclusion stamp, with `ink` to paint when it's sealed,
     /// under a ticket that runs out at `deadline` or [`MAX_TTL`] after the worker receives it,
     /// whichever is sooner.

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use async_channel::Sender;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::presence;
 use kumochi_shell_core::platform::screen_watch::{
     Changed, MouseTriggers, ScreenSources, Sources, Unstarted,
@@ -138,6 +138,12 @@ impl crate::platform::Watch for super::Windows {
         presence::cursor_position().ok().map(PhysicalPoint)
     }
 
+    // shortcut: Windows has no one call for both, so a change in the microseconds between them
+    // could name the wrong monitor; read the pointer again after the name if that is ever seen.
+    fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
+        Self::cursor().map(|point| (ReleasePointer(point), presence::monitor_name_at(point.0)))
+    }
+
     fn primary_display() -> Option<(PhysicalRect, f32)> {
         let (size, scale) = presence::primary_monitor().ok()?;
         Some((
@@ -163,6 +169,26 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
 
     use super::*;
+
+    /// The read runs on the UI thread as the keys come up. Mutation: leave `pointed` at its
+    /// default, which names none.
+    #[test]
+    #[ignore = "reads the real pointer, so needs an unlocked, quiet desktop: cargo test -p kumochi-shell-nsh -- --ignored --nocapture a_release_names_its_monitor_within_a_millisecond"]
+    fn a_release_names_its_monitor_within_a_millisecond() {
+        let mut took: Vec<_> = (0..1000)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let pointed =
+                    <crate::platform::windows::Windows as crate::platform::Watch>::pointed();
+                let took = start.elapsed();
+                assert!(matches!(pointed, Some((_, Some(_)))), "{pointed:?}");
+                took
+            })
+            .collect();
+        took.sort_unstable();
+        println!("median {:?}, slowest {:?}", took[500], took[999]);
+        assert!(took[999] < std::time::Duration::from_millis(1));
+    }
 
     #[test]
     fn the_ui_acknowledges_the_synchronous_source_result_and_stops_if_the_pump_is_gone() {

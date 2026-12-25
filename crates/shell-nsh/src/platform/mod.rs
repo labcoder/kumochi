@@ -486,10 +486,8 @@ pub(crate) trait Watch {
         Self::primary_display().filter(|(display, _)| display.contains(point))
     }
 
-    /// Where the pointer is, with the display it's on named in the same read, so that another one
-    /// can't pass for it once the displays change. Any thread.
-    // shortcut: Windows names none, so a monitor that takes another's rectangle passes for it;
-    // name its monitors here and check the name in the worker (OSC-1994).
+    /// Where the pointer is, with the display it's on named as it's read, so that another one can't
+    /// pass for it once the displays change; no name where the system has none. Any thread.
     fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
         Self::cursor().map(|point| (ReleasePointer(point), None))
     }
