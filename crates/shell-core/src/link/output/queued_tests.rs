@@ -912,6 +912,7 @@ fn a_released_runs_stop_does_not_release_its_successor() {
         ..assignment
     };
     assert!(bridge.promised(successor));
+    bridge.run_end(successor.run);
     assert_eq!(
         owner.try_preview_ready(1),
         Ok(false),
