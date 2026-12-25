@@ -32,32 +32,27 @@ const ADMIT: &str = concat!(
     "printf '\\003' >&3\n",
 );
 
-/// The lock file and an executable leaf image in a fresh scratch folder.
+/// The lock file and an executable leaf image in a fresh scratch folder. The image has already run
+/// once: macOS checks a new executable the first time it runs, one at a time across the whole Mac,
+/// and on a busy one that can outlast a test's deadline. A shipped leaf runs its brain's own image,
+/// which has passed.
 fn fixture(label: &str, leaf: &str) -> (Scratch, PathBuf, PathBuf) {
     let scratch = Scratch::new(label);
     std::fs::create_dir_all(scratch.dir()).expect("scratch");
     let lock = scratch.dir().join("edition.helpers.lock");
     let image = scratch.dir().join("leaf");
-    std::fs::write(&image, format!("#!/bin/sh\n{leaf}")).expect("the leaf image");
+    let script = format!("#!/bin/sh\n[ $# -gt 0 ] || exit 0\n{leaf}");
+    std::fs::write(&image, script).expect("the leaf image");
     std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o700)).expect("executable");
-    (scratch, lock, image)
-}
-
-/// A [`fixture`] whose image has already run once, for a leaf that must answer its admission in
-/// time. macOS checks a new executable the first time it runs, one at a time across the whole Mac,
-/// and on a busy one that can outlast the deadline. A shipped leaf runs its brain's own image,
-/// which has passed.
-fn admission_fixture(label: &str, leaf: &str) -> (Scratch, PathBuf, PathBuf) {
-    let fixture = fixture(label, &format!("[ $# -gt 0 ] || exit 0\n{leaf}"));
     let spawning = crate::platform::spawn_lock();
     #[expect(
         clippy::disallowed_methods,
         reason = "one child, started under the spawn lock and reaped here"
     )]
-    let mut first = Command::new(&fixture.2).spawn().expect("the first run");
+    let mut first = Command::new(&image).spawn().expect("the first run");
     drop(spawning);
     assert!(first.wait().expect("its end").success());
-    fixture
+    (scratch, lock, image)
 }
 
 fn open(path: &Path) -> File {
@@ -130,7 +125,7 @@ fn an_admitted_job_starts_only_its_own_image_in_a_leaf_role() {
 
 #[test]
 fn a_leaf_can_acknowledge_and_then_observe_framing_eof() {
-    let (_scratch, path, image) = admission_fixture(
+    let (_scratch, path, image) = fixture(
         "helpers-admission",
         &format!("{ADMIT}if ! read line; then printf 'eof'; fi\n"),
     );
@@ -155,7 +150,7 @@ fn a_leaf_can_acknowledge_and_then_observe_framing_eof() {
 async fn speech_fixture_confirms_loss_without_launching_a_replacement() {
     use crate::speech::{Generation, SpeechError, SpeechSupervisor};
 
-    let (_scratch, path, image) = admission_fixture(
+    let (_scratch, path, image) = fixture(
         "single-speech-leaf",
         &format!(
             "printf 'start\\n' >> \"${{0%/*}}/starts\"\n{ADMIT}/bin/dd bs=1 count=1 >/dev/null 2>/dev/null\nexit 1\n"
@@ -185,7 +180,7 @@ async fn speech_fixture_confirms_loss_without_launching_a_replacement() {
 
 #[tokio::test]
 async fn the_supervisor_abandons_and_reaps_a_leaf_that_refuses_admission() {
-    let (_scratch, path, image) = admission_fixture(
+    let (_scratch, path, image) = fixture(
         "helpers-supervisor-refusal",
         "printf '\\3770123456789abcdef' >&3\nread line\n",
     );

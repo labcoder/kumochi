@@ -841,6 +841,16 @@ mod tests {
         .expect("fixture");
         std::fs::set_permissions(&brain, std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .expect("executable");
+        // macOS checks a new executable the first time it runs, and on a busy Mac that can outlast
+        // `BOUND`.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Rust opens descriptors close-on-exec, so this start inherits only its own stdio"
+        )]
+        let first = std::process::Command::new(&brain)
+            .status()
+            .expect("the first run");
+        assert_eq!(first.code(), Some(1));
         let (owner, shell) = start_brain(
             &brain,
             Arc::new(SpawnWord::default()),
