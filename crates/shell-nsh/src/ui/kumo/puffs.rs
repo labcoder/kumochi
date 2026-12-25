@@ -22,7 +22,7 @@ use nsh_core::shader::Shader;
 use nsh_core::time::now;
 
 use super::away::Picture;
-use super::view::{LateFrame, cloud};
+use super::view::{LateFrame, cloud, hertz};
 use super::{BODY, NOBODY, Place, Words};
 use crate::platform::app::dock_window_attributes;
 use crate::platform::shell::pull::{KumoPull, Off};
@@ -32,6 +32,8 @@ use crate::platform::{ADOPTED, Dock as _, Os, PUFF_MARKER};
 const BOX_POINTS: [f32; 2] = [32.0, 24.0];
 /// How far a cloud's floor is below the middle of what is drawn, as a share of its width.
 const FLOOR_BELOW: f32 = 0.295;
+/// The fewest times a second a puff that shows changes.
+const CHANGES: f32 = 48.0;
 
 type Puffs = [Option<Puff>; 3];
 
@@ -56,7 +58,10 @@ struct Shown {
     /// The frame the latest move took the sheet to, where the system took it.
     placed: Signal<Option<[i32; 4]>>,
     puffs: Signal<Puffs>,
-    words: Signal<Words>,
+    /// The light each puff was last drawn in.
+    words: [Signal<Words>; 3],
+    /// Which puffs' turn to change has come since they last did.
+    due: Signal<[bool; 3]>,
 }
 
 /// One mount's trail and the sheet it shows on.
@@ -203,14 +208,28 @@ impl Behind {
             .get_untracked()
             .map(|display| frame(display.0));
         let live = there.is_some() && self.shown.placed.get_untracked() == there;
-        let puffs = if live { puffs } else { Puffs::default() };
-        if self.shown.puffs.get_untracked() != puffs {
+        let next = if live { puffs } else { Puffs::default() };
+        let was = self.shown.puffs.get_untracked();
+        let light = self.picture.words.get_untracked();
+        let mut puffs = was;
+        let mut due = self.shown.due.get_untracked();
+        for (i, words) in self.shown.words.into_iter().enumerate() {
+            // Its first and last pictures wait for no turn: one would show late, the other stay.
+            if !due[i] && next[i].is_some() == was[i].is_some() {
+                continue;
+            }
+            due[i] = false;
+            puffs[i] = next[i];
+            // His light changes with every pose, and nothing here redraws for it once it is gone.
+            if next[i].is_some() && words.get_untracked() != light {
+                words.set(light);
+            }
+        }
+        if was != puffs {
             self.shown.puffs.set(puffs);
         }
-        // His light changes with every pose, and nothing here redraws for it once they are gone.
-        let words = self.picture.words.get_untracked();
-        if puffs.iter().any(Option::is_some) && self.shown.words.get_untracked() != words {
-            self.shown.words.set(words);
+        if self.shown.due.get_untracked() != due {
+            self.shown.due.set(due);
         }
     }
 }
@@ -233,7 +252,8 @@ pub(super) fn behind(
         display: signal(None),
         placed: signal(None),
         puffs: signal(Puffs::default()),
-        words: signal(picture.words.get_untracked()),
+        words: [(); 3].map(|()| signal(picture.words.get_untracked())),
+        due: signal([true; 3]),
     };
     let clear = signal(false);
     effect(move || {
@@ -278,6 +298,18 @@ pub(super) fn behind(
             }
         });
     });
+}
+
+/// How many frames the three puffs share their changes over on a display of `hertz`, or 1 if it
+/// doesn't tell: as many as leave each its `CHANGES`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "clamped to 1 to 3"
+)]
+fn turns(hertz: Option<f32>) -> usize {
+    hertz.map_or(1.0, |hertz| (hertz / CHANGES).clamp(1.0, 3.0)) as usize
 }
 
 /// `rect` as a window's frame.
@@ -376,6 +408,26 @@ fn content(
             });
         }
     });
+    // Shading all three in one frame is a fifth of its work, so they take turns.
+    let turns = computed(|| turns(hertz()));
+    let showing = computed(move || shown.puffs.with(|puffs| puffs.iter().any(Option::is_some)));
+    effect(move || {
+        let turns = turns.get();
+        if !showing.get() {
+            return;
+        }
+        spawn(async move {
+            for turn in (0..turns).cycle() {
+                let mut due = shown.due.get_untracked();
+                due.iter_mut()
+                    .skip(turn)
+                    .step_by(turns)
+                    .for_each(|due| *due = true);
+                shown.due.set(due);
+                next_frame().await;
+            }
+        });
+    });
     let puffs = [0, 1, 2].map(|i| {
         let program = program.cloned();
         when(
@@ -437,7 +489,7 @@ fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> V
         .child(cloud(
             program,
             place,
-            shown.words,
+            shown.words[i],
             (computed(move || drawn.get() && !refused.get()), refused),
             LateFrame::Elsewhere,
             || {},
