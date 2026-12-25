@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_channel::Sender;
+use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{AppearanceSettings, DockPosition, GestureId, LeaseGeneration};
 use kumochi_scene::theme::Theme;
@@ -200,6 +201,8 @@ pub(crate) enum NativeEvent {
     DocumentFailed,
     /// The sign-in entry as the system read it back, and whether it refused the change asked.
     Login(Option<LoginState>, bool),
+    /// The monitors a hold asked for, from the blocking pool; none when they can't be read.
+    Monitors(GestureId, Option<Vec<Monitor>>),
     /// The profile's folder wasn't there to open, or the system didn't open it.
     ProfileFolderFailed,
     PreviewSubmitted(voice_settings::PreviewReceipt),
@@ -308,6 +311,7 @@ impl fmt::Debug for NativeEvent {
             Self::Documents(_) => "Documents",
             Self::DocumentFailed => "DocumentFailed",
             Self::Login(..) => "Login",
+            Self::Monitors(..) => "Monitors",
             Self::ProfileFolderFailed => "ProfileFolderFailed",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
@@ -398,7 +402,8 @@ pub(crate) enum HoldKey {
         qpc: u64,
         /// Where the pointer was as the keys came up; none for an end the keys didn't see.
         pointer: Option<ReleasePointer>,
-        /// The display that pointer was on; none where the system names none.
+        /// The display that pointer was on; none where the system names none, or the hold listed
+        /// its monitors.
         display: Option<DisplayId>,
         /// The chord's keys still down through the release, which the screen watch ignores.
         held: TalkHeld,
@@ -447,6 +452,8 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::GeneralPress,
     },
+    /// Esc in this focused field of General, which alone hears the key.
+    Escape(crate::platform::settings_view::TextField),
     Privacy {
         generation: u64,
         press: crate::platform::settings_view::PrivacyPress,
@@ -574,6 +581,8 @@ pub(crate) enum Next {
     Document(crate::platform::settings_view::Document),
     /// Read the system's sign-in entry, after making it `On` or `Off` when one is asked.
     Login(Option<crate::platform::LoginChange>),
+    /// List the monitors for this hold with `Watch::MONITORS`.
+    Monitors(GestureId),
     /// Open the profile's folder in the system's file manager.
     ProfileFolder,
     /// The bind's first final outcome, for its log line.

@@ -6,9 +6,10 @@
 //! point names the same pixel to both. A display that doesn't map is left out alone; only a
 //! primary that doesn't map leaves nothing to place onto.
 
+use kumochi_protocol::geometry::monitor::{self, Monitor};
 use kumochi_protocol::geometry::quartz;
 pub use kumochi_protocol::geometry::quartz::{Display, Screen};
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
 
 use super::geometry::peek::DisplayTop;
 
@@ -31,12 +32,34 @@ pub struct Desktop {
 /// after it, and the two must agree, or a pointer read before the displays changed would be placed
 /// on the ones after. None when they differ or a read fails.
 pub fn steady<A: PartialEq, S>(
-    mut arrangement: impl FnMut() -> Option<A>,
+    arrangement: impl FnMut() -> Option<A>,
     sample: impl FnOnce() -> Option<S>,
 ) -> Option<(A, S)> {
+    bracketed(arrangement, sample).map(|([before, _], read)| (before, read))
+}
+
+/// [`steady`], with both reads of the arrangement.
+fn bracketed<A: PartialEq, S>(
+    mut arrangement: impl FnMut() -> Option<A>,
+    sample: impl FnOnce() -> Option<S>,
+) -> Option<([A; 2], S)> {
     let before = arrangement()?;
     let read = sample()?;
-    (arrangement()? == before).then_some((before, read))
+    let after = arrangement()?;
+    (after == before).then_some(([before, after], read))
+}
+
+/// Where `cursor` reads the pointer, with the monitor it's on among those `monitors` lists before
+/// and after, by the fuller of its two names. None when the two lists differ, a read fails or no
+/// monitor holds the pointer.
+pub fn pointed_among(
+    monitors: impl FnMut() -> Option<Vec<Monitor>>,
+    cursor: impl FnOnce() -> Option<PhysicalPoint>,
+) -> Option<(PhysicalPoint, Option<DisplayId>)> {
+    let ([before, after], at) = bracketed(monitors, cursor)?;
+    let mut both = before.iter().zip(&after);
+    let (one, other) = both.find(|(monitor, _)| monitor.bounds.contains(at))?;
+    Some((at, monitor::follow(one.name, other.name).ok()?))
 }
 
 impl Desktop {

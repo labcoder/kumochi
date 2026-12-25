@@ -28,6 +28,8 @@ pub enum Back {
     Turn(Option<ErrorKey>),
     /// A Restore, of a lost hold's words whose picture didn't come back.
     Restored,
+    /// The brain was lost before it said whether it kept the typed turn.
+    Unknown,
 }
 
 /// How a named run ended, as the pump classifies its terminal state.
@@ -361,11 +363,16 @@ impl Slot {
         (at == self.generation && self.seen == 0).then_some((back, pictured))
     }
 
+    /// The chat's history is gone, so nothing there says whether words that came back were delivered.
+    pub(super) fn history_cleared(&mut self) {
+        self.given_back = (self.given_back).filter(|(_, back, _)| *back != Back::Unknown);
+    }
+
     /// The brain's reason for turning down the unsent item.
     pub(super) fn held_for(&self) -> Option<ErrorKey> {
         match self.unsent.as_ref()?.back? {
             Back::Turn(reason) => reason,
-            Back::Hold | Back::Restored => None,
+            Back::Hold | Back::Restored | Back::Unknown => None,
         }
     }
 
@@ -918,6 +925,7 @@ impl Slot {
             self.keep(why, draft);
             return None;
         }
+        let back = (why == Why::DeliveryUnknown).then_some(Back::Unknown);
         let Draft { words, local } = draft;
         let (id, generation) = fresh();
         let Some(editor) = self.writer else {
@@ -926,6 +934,7 @@ impl Slot {
             }
             self.parked = words;
             self.adopt(generation);
+            self.given_back = back.map(|back| (generation, back, false));
             return None;
         };
         let cond = Source {
@@ -937,7 +946,7 @@ impl Slot {
             words: words.clone(),
             why,
             local,
-            back: None,
+            back,
             pictures: 0,
         });
         Some(self.offer(

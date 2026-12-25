@@ -881,6 +881,10 @@ impl Mount {
         ));
         let dismiss: Rc<dyn Fn()> = Rc::new(dismiss);
         provide_context(focus::Escape(Rc::clone(&dismiss)));
+        let fields = press.clone();
+        provide_context(settings_view::FieldEscape(Rc::new(move |field| {
+            fields(ViewPress::Settings(SettingsPress::Escape(field)));
+        })));
         let stays = Owner::current();
         let carry = overview.clone();
         let open_connections = move || {
