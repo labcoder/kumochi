@@ -867,8 +867,8 @@ pub(super) mod native {
 
     use super::super::dock;
     use super::{
-        Contact, DockGeometry, Left, POINTER, PanelInput, Regions, act, confirmed, escape_pressed,
-        physical, watched, with_pointer,
+        Contact, DockGeometry, Left, POINTER, PanelInput, Regions, answer, confirmed,
+        escape_pressed, physical, watched, with_pointer,
     };
 
     mod alpha;
