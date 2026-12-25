@@ -539,12 +539,17 @@ fn a_replaced_messages_words_wait_behind_restore_unless_the_brain_kept_it() {
 }
 
 /// A second message the brain didn't keep, then lost, joins the first one's words behind Restore and
-/// leaves what they say: the brain's own reason, or that their delivery is unknown. Mutation: say "Not
-/// sent" of both.
+/// leaves the brain's own reason. If either may be delivered, both say their delivery is unknown, once
+/// restored too. Mutations: say "Not sent" of both; say only what the first one does.
 #[test]
 fn an_unkept_message_that_joins_a_first_leaves_what_that_one_says() {
     let reason = ErrorKey::ModelUnavailable;
-    for known in [true, false] {
+    for (known, first, second) in [
+        (true, false, true),
+        (false, false, true),
+        (false, true, false),
+    ] {
+        let case = format!("reason {known}, unkept {first} and {second}");
         let mut chat = chat_open();
         let (field, _) = chat.mount(1);
         let field = chat.sent(field, "first");
@@ -555,34 +560,39 @@ fn an_unkept_message_that_joins_a_first_leaves_what_that_one_says() {
         if known {
             unkept(&mut chat, ThreadId(1), Some(reason));
         }
-        let _ = chat.shell.apply(LinkEvent::TurnKept {
-            generation: 1,
-            run: RunId(6),
-            kept: false,
-        });
+        for (run, unkept) in [(5, first), (6, second)] {
+            if unkept {
+                let _ = chat.shell.apply(LinkEvent::TurnKept {
+                    generation: 1,
+                    run: RunId(run),
+                    kept: false,
+                });
+            }
+        }
         let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
         let told = chat.box_told();
-        assert_eq!(written(&told), [""; 0], "known {known}: {told:?}");
+        assert_eq!(written(&told), [""; 0], "{case}: {told:?}");
         let (why, held_for) = if known {
             (Why::NotSent, Some(reason))
         } else {
             (Why::DeliveryUnknown, None)
         };
         let says = chat.shell.box_says_for_tests();
-        assert_eq!(says, (None, Some(why)), "known {known}");
+        assert_eq!(says, (None, Some(why)), "{case}");
         let told_for = (chat.shell.chat).custody(|custody| custody.held_for(SlotKey::Kumo));
-        assert_eq!(told_for, held_for, "known {known}");
+        assert_eq!(told_for, held_for, "{case}");
         let told = chat.boxed(BoxInput::Restore {
             source: field,
             field: String::new(),
         });
         let [BoxTold::Write(write)] = told.as_slice() else {
-            panic!("known {known}: {told:?}");
+            panic!("{case}: {told:?}");
         };
-        assert_eq!(write.words.as_str(), "first\n\nsecond", "known {known}");
+        assert_eq!(write.words.as_str(), "first\n\nsecond", "{case}");
         chat.apply(write);
+        let restored = held_for.map_or(Text::TurnDeliveryUnknown.into(), Said::Error);
         let says = chat.shell.box_says_for_tests();
-        assert_eq!(says, (held_for.map(Said::Error), None), "known {known}");
+        assert_eq!(says, (Some(restored), None), "{case}: restored");
     }
 }
 
