@@ -78,14 +78,10 @@ struct Turns {
 }
 
 impl Turns {
-    /// Which puffs may change at `now`: those whose turn it is, one frame in `turns`, and any that by
-    /// half a frame more would fall short of `CHANGES`. That is best effort: with frames a little
-    /// slower than the display says, one can wait a few milliseconds longer. A step that isn't
-    /// `framed` comes between two frames and goes by the first one's turn.
-    fn due(&mut self, now: Instant, turns: usize, framed: bool) -> [bool; 3] {
-        if !framed {
-            return self.due;
-        }
+    /// Takes the turn of the frame at `now`. Those may change whose turn it is, one frame in `turns`,
+    /// and any that by half a frame more would fall short of `CHANGES`. That is best effort: with
+    /// frames a little slower than the display says, one can wait a few milliseconds longer.
+    fn advance(&mut self, now: Instant, turns: usize) {
         let since = |then: Instant| now.saturating_duration_since(then).as_secs_f32();
         let frame = self.began.replace(now).map_or(0.0, since);
         self.turn = (self.turn + 1) % turns;
@@ -93,7 +89,6 @@ impl Turns {
             let waited = self.changed[i].map_or(0.0, since);
             i % turns == self.turn || waited + frame / 2.0 > CHANGES.recip()
         });
-        self.due
     }
 }
 
@@ -266,8 +261,11 @@ impl Behind {
         let turns = turns(self.shown.hertz.get_untracked());
         // With nothing out, nothing asks for a frame.
         let due = if turns > 1 && self.trail.has_puffs() {
-            let framed = self.framed();
-            self.turns.due(now, turns, framed)
+            // A step between two frames goes by the first one's turn.
+            if self.framed() {
+                self.turns.advance(now, turns);
+            }
+            self.turns.due
         } else {
             [true; 3]
         };

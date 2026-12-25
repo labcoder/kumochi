@@ -694,8 +694,8 @@ fn a_missed_frame_holds_up_one_change_at_most() {
     let mut waits = Vec::new();
     for at in (0..60).filter(|at| *at != 30) {
         let now = start + frame * at;
-        let due = turns.due(now, 3, true);
-        for i in (0..3).filter(|i| due[*i]) {
+        turns.advance(now, 3);
+        for i in (0..3).filter(|i| turns.due[*i]) {
             if let Some(last) = turns.changed[i].replace(now) {
                 waits.push((now - last).as_secs_f32() * 144.0);
             }
@@ -732,7 +732,7 @@ fn a_step_between_two_frames_goes_by_the_turn_of_the_first() {
         held.desktop.core.run_component_tasks();
         held.desktop.settle();
         let between = held.desktop.changed;
-        let second = frame(&mut held, whole - late);
+        let second = frame(&mut held, whole.saturating_sub(late));
         let third = frame(&mut held, whole);
         assert_eq!(between, first, "{late:?} after the first");
         let mut slots = [first, second, third].map(|slots| slots.iter().position(|drawn| *drawn));
