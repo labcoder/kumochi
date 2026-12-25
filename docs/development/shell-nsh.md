@@ -704,11 +704,17 @@ UI thread. Missing documents aren't offered, so a loose build with no packaged d
 such list; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
-shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
-shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and the next follows the
-order (stop, clear, then dismiss); the help box, which saves on leaving it, holds its own draft
-in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
-`MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
+shell-core's `Field` drafts as Welcome's do. NativeShell gives a focused field's keys to that field
+alone, so each reports its own Esc (`SettingsPress::Escape`): one that would dismiss cancels that
+field's unsaved text, and the next follows the order (stop, clear, then dismiss). No other Esc
+cancels a draft, so one that never saved waits there. The engine would also take the focus at Esc,
+and the blur would save the text, so General binds the key while a field is in use (`editing`): the
+binding comes first and leaves the focus, and an input method's composition keeps its Esc. The
+window learns of the binding about one turn of the UI after a field takes the focus or a composition
+ends, so an Esc within that turn still saves the text. The help box, which
+saves on leaving it, holds its own draft in shell-core's `Settings` (not a `Field`) with the same
+Esc cancel, refuses text over `MAX_HELP_CHARS` at the field, and shows a live count and the save's
+status. The rest are Language, English
 alone; Bar position, which takes the tray's position path and so moves the dock, and says so when
 the dock didn't get there (`presence::dock::Dock::failed`: the person's newest pick failed or went
 unanswered); Kumo's
@@ -716,7 +722,7 @@ frame rate and, apart from it, Max frame rate, which paces only the drawings and
 that comes to on the window's display; and Quit, the
 tray's quit with its working-task question.
 Ctrl+Tab and Ctrl+Shift+Tab step through the sections from either Settings host, a text field
-included: General's field with the focus is asked to save first, as switching takes it away before
+included: General's field in use (`editing`) is asked to save first, as switching takes it away before
 its blur could. A draft in any other field isn't sent again. Each of Settings' own questions binds them too
 (`ui::question::hold_section_keys`), and the handler waits while the quit question, a window of
 its own, is pending, so the page behind a question stays. The shared Settings picker projection separates exact named positions from custom
