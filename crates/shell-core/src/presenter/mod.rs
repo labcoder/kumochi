@@ -159,6 +159,15 @@ pub enum Effect {
     },
 }
 
+/// How much the system lets drawings move.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    #[default]
+    Full,
+    /// Reduce motion is on: each step appears finished at its start time.
+    Reduced,
+}
+
 /// Every v1 scene the shell mirrors, and the work preparing them.
 pub struct Presenter {
     draw_timing: Option<Box<dyn FnMut(DrawTiming)>>,
@@ -168,8 +177,7 @@ pub struct Presenter {
     drawing_stage: Option<kumochi_scene::geom::Rect>,
     selected_cards: [Option<SceneId>; MAX_VISIBLE_SCENES],
     theme: Arc<Theme>,
-    /// The system asks for less motion: a step's view settles as it starts.
-    reduce_motion: bool,
+    motion: Motion,
     generation: Option<u64>,
     phase: Phase,
     assembler: Assembler,
@@ -233,7 +241,7 @@ impl Presenter {
             drawing_stage: None,
             selected_cards: [None; MAX_VISIBLE_SCENES],
             theme,
-            reduce_motion: false,
+            motion: Motion::default(),
             generation: None,
             phase: Phase::Offline,
             assembler: Assembler::default(),
@@ -283,12 +291,12 @@ impl Presenter {
         self.theme = theme;
     }
 
-    /// The system's Reduce motion setting, kept across connections. While it's on, each step
-    /// appears finished at its start time. Turning it on finishes what still moves, in place;
-    /// turning it off changes only the steps that start later. The caller draws the change.
-    pub fn set_reduce_motion(&mut self, on: bool) {
-        self.reduce_motion = on;
-        if !on {
+    /// Follows the system's setting, kept across connections. [`Motion::Reduced`] finishes what
+    /// still moves, in place; [`Motion::Full`] changes only the steps that start later. The
+    /// caller draws the change.
+    pub fn set_motion(&mut self, motion: Motion) {
+        self.motion = motion;
+        if motion == Motion::Full {
             return;
         }
         let mut frames = self.frames.borrow_mut();

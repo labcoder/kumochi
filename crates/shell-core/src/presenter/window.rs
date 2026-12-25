@@ -16,7 +16,7 @@ use std::{
 use kumochi_protocol::message::{RunId, SceneId};
 use kumochi_scene::{deferred::Deferred, layout::PreparedStep, limits::MAX_RESIDENT_BYTES};
 
-use super::{Broken, DrawKey, DrawTiming, Effect, Out, Presenter, Ready};
+use super::{Broken, DrawKey, DrawTiming, Effect, Motion, Out, Presenter, Ready};
 
 /// Why nothing was consumed; each leaves the presenter unchanged, except that `Busy` keeps the
 /// request.
@@ -160,7 +160,7 @@ impl Presenter {
             .entrance_end()
             .map_or(0, |end| end.saturating_sub(scene_time));
         // After its entrance is measured, so the steps that follow keep their start times.
-        if self.reduce_motion {
+        if self.motion == Motion::Reduced {
             activation.settle(scene_time);
         }
         let cache = self.stage.stage(activation.view());

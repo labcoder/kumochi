@@ -11,7 +11,7 @@ use kumochi_shell_core::link::policy::{self, Sent};
 use kumochi_shell_core::link::{LinkHandle, NarrationWake, Session};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presenter::owner::{self, Port, WakeKind};
-use kumochi_shell_core::presenter::{Completion, Presenter, PreviewRefused, Sample};
+use kumochi_shell_core::presenter::{Completion, Motion, Presenter, PreviewRefused, Sample};
 use kumochi_shell_core::runs::{Applied, Registration};
 use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::threads::StoredDrawing;
@@ -61,13 +61,11 @@ impl Driver<'_> {
         owner::draw_changed(self);
     }
 
-    /// The system's Reduce motion setting, at start and on each change. What it finishes is drawn
-    /// now; turning it off changes nothing on screen.
-    pub(crate) fn reduce_motion(&mut self, on: bool) {
-        self.drawings.presenter.set_reduce_motion(on);
-        if on {
-            owner::draw_changed(self);
-        }
+    /// How much the system lets drawings move, at start and on each change. What a reduced motion
+    /// finished is drawn now.
+    pub(crate) fn motion(&mut self, motion: Motion) {
+        self.drawings.presenter.set_motion(motion);
+        owner::draw_changed(self);
     }
 
     /// A task was deleted: a drawing kept for its replacement goes, since none will come.

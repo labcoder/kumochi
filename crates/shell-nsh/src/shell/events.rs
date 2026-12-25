@@ -24,7 +24,7 @@ use kumochi_shell_core::presence::surface::{Receipt, Request, SurfaceId};
 use kumochi_shell_core::presence::wanted::{
     Front, Generation, Landing, PeekEvent, Primary, Tab, WindowReport,
 };
-use kumochi_shell_core::presenter::Completion;
+use kumochi_shell_core::presenter::{Completion, Motion};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::AppearanceChange;
 use kumochi_shell_core::voice::level::VoiceLevel;
@@ -267,8 +267,8 @@ pub(crate) enum NativeEvent {
     Drawable(Backdrop),
     /// The scene palette of the look as shown, Match system resolved.
     Palette(Arc<Theme>),
-    /// Whether the system asks for less motion.
-    ReduceMotion(bool),
+    /// How much the system lets drawings move.
+    Motion(Motion),
     /// A drawing's preparation finished off the engine thread.
     Prepared(Box<Completion>),
     /// The wait for this pair's busy narration is over.
@@ -346,7 +346,7 @@ impl fmt::Debug for NativeEvent {
             Self::Woke(_) => "Woke",
             Self::Drawable(_) => "Drawable",
             Self::Palette(_) => "Palette",
-            Self::ReduceMotion(_) => "ReduceMotion",
+            Self::Motion(_) => "Motion",
             Self::Prepared(_) => "Prepared",
             Self::NarrationRetried(_) => "NarrationRetried",
             Self::KumoApp(..) => "KumoApp",

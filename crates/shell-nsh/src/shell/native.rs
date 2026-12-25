@@ -502,8 +502,8 @@ impl Shell {
                 }
                 None
             }
-            NativeEvent::ReduceMotion(on) => {
-                self.drive(|driver| driver.reduce_motion(on));
+            NativeEvent::Motion(motion) => {
+                self.drive(|driver| driver.motion(motion));
                 None
             }
             NativeEvent::Exclusion(mut answer) => {

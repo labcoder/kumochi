@@ -1442,14 +1442,14 @@ fn the_pump_hears_reduce_motion_at_start_and_when_it_changes() {
         core.run_component_tasks();
         std::iter::from_fn(|| heard.try_recv().ok())
             .map(|event| match event {
-                NativeEvent::ReduceMotion(on) => on,
+                NativeEvent::Motion(motion) => motion,
                 other => panic!("{other:?}"),
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(told(true, 1.0), [true], "the setting at launch");
+    assert_eq!(told(true, 1.0), [Motion::Reduced], "at launch");
     assert!(told(true, 1.5).is_empty(), "another setting");
-    assert_eq!(told(false, 1.5), [false]);
+    assert_eq!(told(false, 1.5), [Motion::Full]);
 }
 
 #[test]

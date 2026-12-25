@@ -24,6 +24,7 @@ use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::presenter::Motion;
 use kumochi_shell_core::settings::TaskbarApplication;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
@@ -980,13 +981,16 @@ fn shown_palette(route: Sender<NativeEvent>) {
     });
 }
 
-/// Tells the pump whether the system asks for less motion, now and whenever that changes.
+/// Tells the pump how much the system lets drawings move, now and whenever that changes.
 fn shown_motion(route: Sender<NativeEvent>) {
     let reduced = computed(reduce_motion);
     effect(move || {
-        route
-            .try_send(NativeEvent::ReduceMotion(reduced.get()))
-            .ok();
+        let motion = if reduced.get() {
+            Motion::Reduced
+        } else {
+            Motion::Full
+        };
+        route.try_send(NativeEvent::Motion(motion)).ok();
     });
 }
 

@@ -8,7 +8,7 @@ use std::{
 use kumochi_protocol::message::{ControlToBrain, RunId, SceneFailure, SceneId};
 use kumochi_scene::{Step, limits::MAX_RESIDENT_BYTES, record::Start};
 
-use super::super::{DrawKey, DrawTiming, activation::Shown, scene::Cut};
+use super::super::{DrawKey, DrawTiming, Motion, activation::Shown, scene::Cut};
 use super::{
     GENERATION, LIVE, Presenter, RUN, Shaper, acknowledge, arrive, begin, commit_as, commit_frame,
     controls, jobs, live, ms, only_admission, only_job, paint_shown, recovering, rect, step,
@@ -717,7 +717,11 @@ fn reduce_motion_shows_each_step_finished_at_the_start_time_it_has_without_it() 
     .map(|source| (RUN, step(source)));
     for reduced in [false, true] {
         let (mut presenter, now) = prepared(&steps);
-        presenter.set_reduce_motion(reduced);
+        presenter.set_motion(if reduced {
+            Motion::Reduced
+        } else {
+            Motion::Full
+        });
         // The lines end at 960 ms, then the fade at 1,460, then 200 ms pass.
         for (index, (start, objects)) in [(0, 2), (960, 3), (1660, 4)].into_iter().enumerate() {
             let before = u32::try_from(index).expect("index");
@@ -759,7 +763,7 @@ fn turning_reduce_motion_on_finishes_the_drawing_in_place_and_off_moves_only_lat
         let changed = ms(now, 100);
         presenter.sample_at(changed).expect("a sample");
         assert_ne!(poses(&presenter), [finished]);
-        presenter.set_reduce_motion(true);
+        presenter.set_motion(Motion::Reduced);
         assert!(presenter.sample_at(changed).expect("a sample").0.changed);
         assert_eq!(poses(&presenter), [finished], "{painted_first}");
         assert!(!presenter.animating(changed));
@@ -768,7 +772,7 @@ fn turning_reduce_motion_on_finishes_the_drawing_in_place_and_off_moves_only_lat
         let due = if painted_first { 400 } else { 500 };
         assert_eq!(presenter.next_wake(changed), Some(ms(now, due)));
 
-        presenter.set_reduce_motion(false);
+        presenter.set_motion(Motion::Full);
         presenter.sample_at(ms(now, 200)).expect("a sample");
         assert_eq!(poses(&presenter), [finished], "nothing restarts");
         presenter.advance(GENERATION, ms(now, due)).expect("next");
@@ -790,7 +794,7 @@ fn reduce_motion_leaves_a_stopped_picture_where_it_stopped() {
     paint_shown(&mut presenter, now);
     presenter.sample_at(ms(now, 100)).expect("a sample");
     presenter.stop(RUN, ms(now, 100)).expect("stop");
-    presenter.set_reduce_motion(true);
+    presenter.set_motion(Motion::Reduced);
     assert!(
         !presenter
             .sample_at(ms(now, 200))

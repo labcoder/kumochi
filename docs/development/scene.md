@@ -1732,7 +1732,7 @@ spin stays at the angle it showed at `now`. A settled view ignores `delay_entran
 step moves only what it puts or changes itself.
 
 **Reduce motion** is applied once, in shell-core's `Presenter`, for every shell that passes the
-system's setting to `set_reduce_motion`. While it's on, `consume_ready_into` settles each step's
+system's setting to `set_motion`. While it's on, `consume_ready_into` settles each step's
 view before it is installed. It reads `entrance_end()` first, so the step still ends when its
 entrance would have and the steps after it keep their start times. Turning it on settles each open
 scene where it was last sampled and samples its frame again in place, including one still waiting

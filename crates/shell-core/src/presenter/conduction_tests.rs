@@ -1139,7 +1139,7 @@ fn onset_installs_once_and_only_accepted_paint_reports_shown() {
 #[test]
 fn with_reduce_motion_a_spoken_step_still_waits_for_its_onset_then_appears_finished() {
     let (mut p, now) = fixture([assignment(LIVE, 0)]);
-    p.set_reduce_motion(true);
+    p.set_motion(crate::presenter::Motion::Reduced);
     begin(&mut p, LIVE, now);
     let fading = step(
         r#"{"step":{"id":"s","start":"speech","say":"words","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,10,10],"enter":"fade"}}]}}"#,

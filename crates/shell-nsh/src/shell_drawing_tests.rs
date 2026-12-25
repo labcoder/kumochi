@@ -2587,7 +2587,10 @@ fn turning_reduce_motion_on_draws_the_finished_picture_once_and_rests() {
     let dock = overlapping_dock();
     let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, RESTLESS);
     assert!((0..4).map(|_| refresh(&mut shell, &stage)).sum::<usize>() > 1);
-    shell.native(NativeEvent::ReduceMotion(true), Instant::now());
+    shell.native(
+        NativeEvent::Motion(kumochi_shell_core::presenter::Motion::Reduced),
+        Instant::now(),
+    );
     shell.drawn();
     let ink = shell
         .drive(|driver| {
