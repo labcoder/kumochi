@@ -209,31 +209,24 @@ impl Queued {
     }
 
     fn preview_ready(&self) -> bool {
-        let ended = DATA_ENDED | CONTROL_ENDED;
         self.ready()
             && self.pending.is_none()
             && self.preview.is_none()
             && self.preview_completion.is_none()
             && self.predecessor.is_none()
-            && !self.owes_proof(RECEIPT_QUEUED)
-            && self
-                .active
-                .as_ref()
-                .is_none_or(|run| run.proof.load(Ordering::Acquire) & ended == ended)
-            && (self.narrated.is_none() || self.narration_ended(Narrated::idle))
+            && self.preview_idle()
     }
 
     /// A Conducted pair is idle for a Plain audition only between narration runs: the last one
     /// ended, quiet where it owes a receipt, its promise handed off, and nothing left to deliver.
-    /// `idle` is nonblocking for admission; a bind on the control thread waits out contention.
-    fn preview_idle(&self, idle: fn(&Narrated) -> bool) -> bool {
+    fn preview_idle(&self) -> bool {
         let ended = DATA_ENDED | CONTROL_ENDED;
-        self.narration_ended(idle)
-            && !self.owes_proof(RECEIPT_QUEUED)
+        !self.owes_proof(RECEIPT_QUEUED)
             && self
                 .active
                 .as_ref()
                 .is_none_or(|run| run.proof.load(Ordering::Acquire) & ended == ended)
+            && (self.narrated.is_none() || self.narration_ended())
     }
 
     /// Whether `run` is the active preview, whose deadline `stop` armed.
@@ -382,15 +375,15 @@ impl Queued {
                 || self.pending.is_none()
                     && self.predecessor.is_none()
                     && !self.owes_proof(RECEIPT_QUEUED)
-                    && self.narration_ended(Narrated::idle))
+                    && self.narration_ended())
     }
 
     /// A narrated run is over once its exact `RunEnd` cleared its delivery and its promise handed off.
-    fn narration_ended(&self, idle: fn(&Narrated) -> bool) -> bool {
+    fn narration_ended(&self) -> bool {
         self.active
             .as_ref()
             .is_none_or(|run| run.delivery.is_none())
-            && self.narrated.as_deref().is_none_or(idle)
+            && self.narrated.as_deref().is_none_or(Narrated::idle)
     }
 
     fn delivery(&mut self, run: RunId, hold: &AtomicBool) -> Result<DeliveryTarget<'_>, ()> {
@@ -1009,15 +1002,14 @@ impl OutputOwner {
                 BindingOrigin::Run(RunOrigin::Hold { .. }) => {
                     owner.pending.is_none()
                         && owner.preview.is_none()
-                        && (owner.talk_back == Some(false)
-                            || owner.narration_ended(Narrated::wait_idle))
+                        && (owner.talk_back == Some(false) || owner.narration_ended())
                 }
                 BindingOrigin::Preview(request) => {
                     owner
                         .preview
                         .is_some_and(|preview| preview.request == request && preview.run.is_none())
                         && owner.active.as_ref().is_none_or(|active| active.id < run)
-                        && (owner.narrated.is_none() || owner.preview_idle(Narrated::wait_idle))
+                        && (owner.narrated.is_none() || owner.preview_idle())
                 }
             };
             if !offered {

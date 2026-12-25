@@ -269,7 +269,7 @@ fn a_full_absence_table_keeps_the_unbound_step_s_fallback_through_run_end_and_ro
         Ok(None),
         "B shows on its authored timing"
     );
-    bridge.state.lock().unwrap().handed_off = true;
+    bridge.handed_off.store(b.run.0, Ordering::Release);
     let c = Assignment {
         run: RunId(9),
         step: StepRef {

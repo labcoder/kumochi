@@ -1109,10 +1109,12 @@ the default communications microphone, not the saved selection.
 
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
-threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
-shell's output registration, speech packets, retirement and cancellation, without synchronizing
-speech to drawing steps. The [drawing owner](#the-drawing-owners-port) can already follow a
-`Conducted` pair, but nothing asks for one yet. The drawing owner's
+threads. It uses `AudioSession::QueuedRequired`, and `shell::narration` picks what each pair asks:
+`Conducted` where the host speaks replies (`Host::VOICE_MODELS`, so Windows) and the shell draws,
+otherwise `Plain`. On a `Conducted` pair an English drawing step waits for its
+sentence ([narration](#the-drawing-owners-port), [languages](voice.md#a-spoken-run)). A shell that doesn't draw has no presenter to answer for a
+step, so narrated speech would end its pair. The rest is the GPUI shell's: output registration,
+speech packets, retirement and cancellation. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
@@ -1409,8 +1411,8 @@ flowchart LR
   attaches its own narration to the presenter, so no step waits for the last pair's voice.
   `NarrationReady` runs the owner's pass on the pair that sent it. A narration too busy to answer
   is waited for on the blocking pool (`Act::RetryNarration`), then `NarrationRetried` runs the
-  pass again, on that same pair only. A refused update seals the pair and ends it once. This
-  shell asks for `Plain`, so none of this runs yet.
+  pass again, on that same pair only. A refused update seals the pair and ends it once. Windows
+  asks for `Conducted` where it draws; the Mac asks for `Plain`, so none of this runs there.
 - **Not wired yet.** The plain escape, activity and run changes do nothing: this shell has no run
   state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures

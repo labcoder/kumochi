@@ -150,7 +150,7 @@ use std::sync::{Arc, Weak};
 use async_channel::Sender;
 use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
-use kumochi_protocol::message::{GestureId, ModelChoice};
+use kumochi_protocol::message::{GestureId, ModelChoice, Narration};
 use kumochi_shell_core::grants::place::Area;
 use kumochi_shell_core::grants::{
     AttemptId, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
@@ -210,9 +210,10 @@ pub(crate) trait Host {
     /// Admits the launch before the backstop arms; an `Err` is the process's exit code.
     fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, Self::Held), ExitCode>;
 
-    /// Prepares the root's link, which reports on `events`.
+    /// Prepares the root's link, which reports on `events` and asks each pair for `narration`.
     fn link(
         events: Sender<LinkEvent>,
+        narration: Narration,
         live_budget: Option<u32>,
     ) -> std::io::Result<(LinkHandle, LinkStart)>;
 

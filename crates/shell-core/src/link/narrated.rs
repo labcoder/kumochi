@@ -66,6 +66,7 @@ pub(crate) struct Narrated {
     stopped: AtomicU64,
     current: AtomicU64,
     wire_ended: AtomicU64,
+    handed_off: AtomicU64,
     consumed_retirements: [AtomicU64; 2],
     busy: AtomicBool,
     retrying: AtomicBool,
@@ -83,7 +84,6 @@ struct State {
     absences: Absences,
     /// Scenes the data reader saw begin, or open in a recovered snapshot, and not yet retire.
     live: Vec<SceneId>,
-    handed_off: bool,
     view: Option<ViewLevel>,
     unacked: Option<(u64, SpeechDispatch)>,
     worker_ended: bool,
@@ -251,6 +251,7 @@ impl Narrated {
             stopped: AtomicU64::new(0),
             current: AtomicU64::new(0),
             wire_ended: AtomicU64::new(0),
+            handed_off: AtomicU64::new(0),
             consumed_retirements: Default::default(),
             busy: AtomicBool::new(false),
             retrying: AtomicBool::new(false),
@@ -315,10 +316,10 @@ impl Narrated {
                 .first()
                 .is_some_and(|e| e.assignment.run == run)
         {
-            self.wire_ended.store(run.0, Ordering::Release);
             state.settle(self.consumed(), |run| self.stopped(run));
-            if self.stopped(run) && !state.handed_off {
-                state.handed_off = true;
+            self.wire_ended.store(run.0, Ordering::Release);
+            if self.stopped(run) && !self.handed_off(run) {
+                self.handed_off.store(run.0, Ordering::Release);
                 self.unpark_reader();
             }
             self.notify();
@@ -357,7 +358,7 @@ impl Narrated {
                 if !(run < old
                     || self.stopped(old)
                     || self.wire_ended.load(Ordering::Acquire) != old.0
-                    || state.handed_off)
+                    || self.handed_off(old))
                 {
                     return Ok(false);
                 }
@@ -391,12 +392,12 @@ impl Narrated {
         if run == 0 || self.wire_ended.load(Ordering::Acquire) != run || !session.open() {
             return;
         }
-        if let Ok(mut state) = self.try_state()
+        if let Ok(state) = self.try_state()
             && state
                 .entries
                 .first()
                 .is_some_and(|e| e.assignment.run.0 == run)
-            && !state.handed_off
+            && !self.handed_off(RunId(run))
             && (self.stopped(RunId(run))
                 || state
                     .entries
@@ -407,7 +408,7 @@ impl Narrated {
                         .iter()
                         .all(|e| presenter.conductor_handoff(e.assignment)))
         {
-            state.handed_off = true;
+            self.handed_off.store(run, Ordering::Release);
             self.unpark_reader();
         }
     }
@@ -456,24 +457,16 @@ impl Narrated {
         }
     }
 
-    /// Whether the promised run, if any, has handed off: the presenter finished it, or its exact
-    /// `RunEnd` and a local `Stop` both arrived, in either order.
-    fn handed(&self, state: &State) -> bool {
-        state.handed_off
-            || state.entries.first().is_none_or(|entry| {
-                let run = entry.assignment.run;
-                self.wire_ended.load(Ordering::Acquire) == run.0 && self.stopped(run)
-            })
+    fn handed_off(&self, run: RunId) -> bool {
+        self.handed_off.load(Ordering::Acquire) == run.0
     }
 
-    /// The last promised step, if any, has been handed off. Contention reads as busy.
+    /// The current promise is handed off by the presenter or by its exact `RunEnd` and a local
+    /// `Stop` in either order. Unrelated access to the bridge state does not change that fact.
     pub(super) fn idle(&self) -> bool {
-        self.state.try_lock().is_ok_and(|state| self.handed(&state))
-    }
-
-    /// `idle` that waits out contention, where a refusal would end the pair.
-    pub(super) fn wait_idle(&self) -> bool {
-        self.state.lock().is_ok_and(|state| self.handed(&state))
+        let run = RunId(self.current.load(Ordering::Acquire));
+        self.handed_off(run)
+            || self.wire_ended.load(Ordering::Acquire) == run.0 && self.stopped(run)
     }
 
     /// Each promised step with whether it was narrated and fenced.
@@ -546,7 +539,7 @@ impl Narrated {
                         if old > assignment.run
                             || (!self.stopped(old)
                                 && (self.wire_ended.load(Ordering::Acquire) != old.0
-                                    || !state.handed_off))
+                                    || !self.handed_off(old)))
                         {
                             return false;
                         }
@@ -719,7 +712,7 @@ impl Narrated {
             .find(|(at, e)| {
                 draw_key(e.assignment) == key
                     && !e.retired
-                    && !state.handed_off
+                    && !self.handed_off(key.run)
                     && (head == Some(*at)
                         || state
                             .view
@@ -811,11 +804,16 @@ impl Narrated {
             let Ok(mut state) = self.try_state() else {
                 return Ok(());
             };
-            let Some(run) = state.entries.first().map(|e| e.assignment.run).filter(|_| {
-                session.open()
-                    && state.entries[0].assignment.session == session.generation()
-                    && !state.handed_off
-            }) else {
+            let Some(run) = state
+                .entries
+                .first()
+                .filter(|entry| {
+                    session.open()
+                        && entry.assignment.session == session.generation()
+                        && !self.handed_off(entry.assignment.run)
+                })
+                .map(|entry| entry.assignment.run)
+            else {
                 return Ok(());
             };
             if self.stopped(run) {

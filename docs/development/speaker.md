@@ -42,7 +42,8 @@ The NativeShell Voice preview reserves one Plain queue on an idle pair, independ
 Talk-back preference. On a Conducted pair that means between narration runs: the last run's
 exact `RunEnd`, its queued quiet receipt where it owes one, its promise handed off, and no
 pending delivery. A local `Stop` and that `RunEnd` together also hand the promise off, in
-either order. The preview then speaks plainly and exclusively, and narration resumes after
+either order. Admission reads the bridge's run-stamped handoff without waiting on its
+state lock. The preview then speaks plainly and exclusively, and narration resumes after
 it. It owns a transient speech ID and cannot displace another run. The ordinary
 queued PCM, retirement, revoke and quiet receipts carry the sample. Terminal control cannot
 release the speaker until its exact data end and a queued quiet receipt. A local deadline ends
@@ -116,8 +117,8 @@ admitting another turn; a refused live report ends the pair. After an earlier re
 is refused, the original worker can observe its fenced callback for at most 500 ms without
 feeding audio or sending another report. That local proof doesn't release the device permit;
 the backend still owns disposal. Unknown tails still block replacement. An
-absolute startup deadline ends the same pair even while control traffic continues. The Windows
-connected launcher selects queued Conducted, with no Legacy fallback. A Legacy session starts
+absolute startup deadline ends the same pair even while control traffic continues. Both
+Windows shells select queued Conducted when they draw, with no Legacy fallback. A Legacy session starts
 quiet and never opens a playback device; unexpected speech PCM is wiped, credited and dropped.
 
 ## Measured on Windows
@@ -231,7 +232,7 @@ full worker mailbox defers the bridge to its next wake without publishing anythi
 whose speaker input isn't installed yet waits for the install's wake. An Allow whose run the
 brain revokes, or whose exact `RunEnd` arrives, before it reaches the worker is dropped without
 a decision, and the pair stays up; a failed command or wire decision still ends it. A queued pair prepared as
-`Conducted` selects the adapter, and the Windows connected launcher prepares that pair.
+`Conducted` selects the adapter, and both Windows shells prepare that pair when they draw.
 
 ## The output owner
 
