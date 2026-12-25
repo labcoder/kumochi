@@ -2610,6 +2610,154 @@ fn a_held_run_named_behind_the_pairs_close_settles_its_words() {
     }
 }
 
+/// What the brain puts out of a run comes only once the run's turn is stored, so any of it queued
+/// behind a close settles the turn though its receipt went down with the other pipe: nothing comes home
+/// and nothing is said to be lost. The end of a run's data and what a hold's screen carried come for a
+/// turn never stored too, so they settle nothing. Mutations: hear only a receipt; settle on a run's end;
+/// settle another run's.
+#[test]
+fn a_runs_output_queued_behind_the_pairs_close_proves_its_turn_was_stored() {
+    use kumochi_protocol::message::{HeldScreen, ModelName};
+
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    };
+    let page = |run| {
+        data(DataToShell::Page {
+            request: 90,
+            thread: ThreadId(1),
+            next: None,
+            events: vec![PageEvent {
+                id: EventId(1),
+                created_ms: 0,
+                run: Some(RunId(run)),
+                kind: PageEventKind::User,
+                text: MARK.into(),
+                cut: false,
+                written: true,
+            }],
+        })
+    };
+    let said = |run| {
+        data(DataToShell::AssistantText {
+            run: RunId(run),
+            delta: "an answer".into(),
+        })
+    };
+    let moved = || LinkEvent::MovedToLocal {
+        generation: 1,
+        run: RunId(5),
+        model: ModelName::new("Qwen").expect("a name"),
+    };
+    let slow = || LinkEvent::LocalSlow {
+        generation: 1,
+        run: RunId(5),
+    };
+    let undrawn = || LinkEvent::DrawingNotice {
+        generation: 1,
+        key: ErrorKey::DrawingNotReturned,
+        thread: ThreadId(1),
+        run: RunId(5),
+    };
+    let ended = || data(DataToShell::RunEnd { run: RunId(5) });
+    let screen = || LinkEvent::HoldScreen {
+        generation: 1,
+        gesture: GestureId(1),
+        outcome: HeldScreen::Unsent,
+    };
+    let gesture = GestureId(1);
+    let events: [(&str, &dyn Fn() -> LinkEvent, bool); 9] = [
+        ("moved to local", &moved, true),
+        ("local slow", &slow, true),
+        ("not drawn", &undrawn, true),
+        ("answer text", &|| said(5), true),
+        ("history", &|| page(5), true),
+        ("another run's text", &|| said(4), false),
+        ("another run's history", &|| page(4), false),
+        ("run end", &ended, false),
+        ("hold screen", &screen, false),
+    ];
+    for spoken in [true, false] {
+        for (name, event, stored) in events {
+            let case = format!("{name}, spoken {spoken}");
+            let mut chat = chat_open();
+            let (field, _) = chat.mount(1);
+            let origin = if spoken {
+                hold_tests::sent(&mut chat.shell);
+                held_words(&mut chat, MARK);
+                RunOrigin::Hold { gesture }
+            } else {
+                let _ = chat.sent(field, MARK);
+                RunOrigin::Typed { turn: 1 }
+            };
+            chat.shell.session.as_ref().expect("pair 1 is up").close();
+            let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+            let _ = chat.shell.apply(LinkEvent::RunState {
+                generation: 1,
+                run: RunId(5),
+                thread: ThreadId(1),
+                phase: Phase::Thinking,
+                error: None,
+                origin: Some(origin),
+            });
+            let _ = chat.shell.apply(event());
+            let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            let told = chat.box_told();
+            assert_eq!(times_back(&told), usize::from(!stored), "{case}: {told:?}");
+            let says = (spoken && !stored).then_some(Text::HoldLostRestored);
+            assert_eq!(hold_says(&chat), says, "{case}");
+        }
+    }
+}
+
+/// A hold's run that ends behind its pair's close, its words lost with the data pipe, still says it
+/// wasn't sent, since there is nothing to give back. Its words heard after all come home once, and the
+/// peek says that instead. Mutations: drop the notice at any end of the run; keep it once the words are
+/// home.
+#[test]
+fn a_hold_whose_words_never_came_still_says_it_was_not_sent() {
+    let gesture = GestureId(1);
+    for kept in [Some(false), None] {
+        for heard in [false, true] {
+            let case = format!("kept {kept:?}, heard {heard}");
+            let mut chat = chat_open();
+            let _ = chat.mount(1);
+            hold_tests::sent(&mut chat.shell);
+            chat.shell.session.as_ref().expect("pair 1 is up").close();
+            let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+            let state = |phase, origin| LinkEvent::RunState {
+                generation: 1,
+                run: RunId(5),
+                thread: ThreadId(1),
+                phase,
+                error: None,
+                origin,
+            };
+            let named = state(Phase::Thinking, Some(RunOrigin::Hold { gesture }));
+            let _ = chat.shell.apply(named);
+            if kept.is_some() {
+                unkept(&mut chat, ThreadId(1), None);
+            } else {
+                let _ = chat.shell.apply(state(Phase::Interrupted, None));
+            }
+            if heard {
+                held_words(&mut chat, MARK);
+            }
+            let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            let told = chat.box_told();
+            assert_eq!(times_back(&told), usize::from(heard), "{case}: {told:?}");
+            let says = if heard {
+                Text::HoldLostRestored
+            } else {
+                Text::HoldLost
+            };
+            assert_eq!(hold_says(&chat), Some(says), "{case}");
+        }
+    }
+}
+
 /// Once the brain says it stored the held turn, a loss gives nothing back and says nothing was
 /// lost. Mutation: drop the `HoldStored` route.
 #[test]

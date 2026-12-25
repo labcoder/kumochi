@@ -4894,6 +4894,64 @@ fn a_stopped_sends_check_never_comes_back_beside_an_image() {
     }
 }
 
+/// Words of a pictured send the person stopped that wait for an Erase the brain then refuses come back
+/// without their check, and the box says the screen came off. Erased, or lost before its answer, nothing
+/// comes back and nothing is said. Mutations: say nothing of the check; tick it again.
+#[test]
+fn a_stopped_sends_words_back_after_a_refused_erase_say_the_screen_came_off() {
+    use chat::boxed::BoxTold;
+    use kumochi_protocol::message::EraseState;
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    for answer in [Some(EraseState::Busy), None] {
+        let now = Instant::now();
+        let mut typed = typed_ready(now);
+        typed.send_pictured(WORDS, now);
+        let lease = typed.covered(now);
+        watch_started(&mut typed.shell, lease, now);
+        assert_eq!(typed.turns().len(), 1, "{answer:?}: it went");
+        drop(typed.told_box(now));
+        assert!(!typed.shell.escape(Panel::Open, now));
+        let asked = (typed.shell.chat.runs_mut())
+            .confirm_erase(Models::Keep, &KeyPaste::default(), |_| true)
+            .is_ok();
+        assert!(asked, "{answer:?}");
+        typed.shell.apply(LinkEvent::TurnRefused {
+            generation: 1,
+            turn: 1,
+            thread: Some(ThreadId(1)),
+            reason: None,
+        });
+        let told = typed.told_box(now);
+        assert!(told.is_empty(), "{answer:?}: they wait: {told:?}");
+        let Some(state) = answer else {
+            (typed.shell).apply(LinkEvent::State(LinkState::Reconnecting));
+            let told = typed.told_box(now);
+            assert!(told.is_empty(), "nothing comes back: {told:?}");
+            continue;
+        };
+        typed.shell.apply(LinkEvent::ProfileErase {
+            generation: 1,
+            request: Some(1),
+            state,
+            maintenance: false,
+        });
+        // The chat left while the erase was unanswered; it shows again.
+        let enter = NativeEvent::Chat(typed.visit.clone(), chat::Input::Enter);
+        assert!(typed.shell.native(enter, now).is_none());
+        let told = typed.told_box(now);
+        let [chat::compose::Told::Box(BoxTold::Write(refill))] = &told[..] else {
+            panic!("the words alone: {told:?}");
+        };
+        assert_eq!(refill.words.as_str(), WORDS);
+        typed.apply(refill, now);
+        let shown = typed.screen(now).expect("the button shows");
+        assert_eq!(shown.included, None, "never ticked by itself");
+        assert_eq!(shown.gone, Some(Text::TypedScreenRemoved));
+    }
+}
+
 /// The words and check a stopped send gave back go as the next turn, under a lease that isn't `first`.
 fn goes_again(typed: &mut Typed, first: LeaseGeneration, state: &str, now: Instant) {
     restored(typed, now);
