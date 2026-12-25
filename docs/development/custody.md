@@ -529,7 +529,7 @@ already held is dropped.
 | Named | pair and turn, once | A New draft becomes `Task(thread)` (`Told::Moved`) unless that task already has a slot; the promotion is provisional. |
 | Named, read after the pair closed (`Heard::NamedLate`; `hold_named` for a hold's, by gesture) | pair and turn, once | The run is the claim's, so the brain's word on it finds it. A New draft stays New. A hold's own lost notice goes only once that word stores its turn, or its words are here; a loss before either still says it wasn't sent. |
 | Kept (`TurnKept` with `kept`; `HoldStored` for a hold's, by gesture) | pair and run | The claim ends: the words are in the chat, whatever the answer does next. The promotion to the thread its own run named is confirmed, and no other: a turn stopped before its name may have moved with a later one from the same New draft. `HoldStored` comes on the data pipe, so it may be read before the control pipe names the run: the live hold keeps it, and confirms the promotion when the run is named. |
-| Shown stored (`shown_stored`): text, work, a step or a notice from the run, its move to the model on this computer, or a history page naming it (`LinkEvent::shows_stored`); a list row or a notice of the task the turn made (`LinkEvent::lists`) | pair and run; pair and thread for a row | As kept, since the brain asks the model nothing before the turn is stored. The receipt may have gone down with the other pipe; a hold's goes ahead of its run's data on the same one, so only the control events count for it. A row proves only the turn that made its task. |
+| Shown stored (`shown_stored`): text, work, a step or a notice from the run, its move to the model on this computer, or a history page naming it (`LinkEvent::shows_stored`); a list row or a notice of the task the turn made (`LinkEvent::lists`) | pair and run; pair and thread for a row | As kept, since the brain asks the model nothing before the turn is stored. The receipt may have gone down with the other pipe; a hold's goes ahead of its run's data on the same one, so only the control events count for it. A row proves only the turn that made its task. Output read before its run is named isn't counted, so if the rest is lost those words can come back as delivery unknown though they were saved. |
 | Thinking, `RunEnd` and what a hold's screen carried | — | Nothing: they come for a turn never stored too. |
 | Never kept (`TurnKept` without it), then failed (`End::Unkept`; `End::UnkeptLocal` when the error is the model server's on this computer, whose words they then stay) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends or is lost. |
 | The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
@@ -621,7 +621,10 @@ A hold stopped before the brain recognized it has no words to give back.
 - otherwise they join the item.
 
 `given_back(slot)` says what brought the slot's draft back (`Back`), while the draft is those words, untouched
-as far as custody has heard: such a hold, or a turn the brain turned down, with its reason if it gave one. The
+as far as custody has heard: such a hold, a turn the brain turned down, with its reason if it gave one, or a
+typed turn a lost brain never answered for (`Back::Unknown`), when the words went back into an untouched box
+or its parked draft. A lost picture never hides that last one, and a committed clear of Kumo's chat ends it,
+since there is no history left to check. The
 draft still stands at the generation they landed at, with no edits counted. It outlives a leave and a
 takeover. An edit, any other draft and a send end it, as does a `Reminder` for them ("Words for the model on
 this computer"), whatever becomes of the press under it; a press the brain then turns down begins it anew.
