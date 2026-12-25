@@ -832,10 +832,10 @@ pub(super) mod tests {
     use super::super::keys::tests as keys;
     use super::super::tray::tests::NOTIFY;
     use super::*;
-    use crate::platform::Os;
     use crate::platform::shell::peek::sizes_changed;
     use crate::platform::shell::pointer::PullInput;
     use crate::platform::shell::{KeyEffect, Pick};
+    use crate::platform::{Dock as _, Os};
 
     pub(super) const DOCK_SURFACE: SurfaceId = SurfaceId {
         slot: Slot::Dock,
