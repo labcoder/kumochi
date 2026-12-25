@@ -168,18 +168,15 @@ fn hint_row(hint: &Hint) -> View {
 /// card keeps its height from one state to the next.
 pub(crate) fn measured_hint(
     geometry: Signal<Option<DockGeometry>>,
-    copy: Signal<PeekCopy>,
+    shown: impl Fn() -> Option<Hint> + 'static,
     report: impl Fn(u16) + Clone + 'static,
 ) -> View {
     let last = RefCell::new(None);
     let hint = computed(move || {
-        let mut last = last.borrow_mut();
-        copy.with(|c| {
-            if c.hint.is_some() {
-                last.clone_from(&c.hint);
-            }
-        });
-        last.clone()
+        if let Some(shown) = shown() {
+            last.replace(Some(shown));
+        }
+        last.borrow().clone()
     });
     let across = computed(move || geometry.get().map(|g| g.local_shape(g.shapes.card())[2]));
     view()
@@ -630,14 +627,18 @@ pub(crate) mod tests {
             });
             view()
                 .size_full()
-                .child(measured_hint(geometry, copy, move |taller| {
-                    let area = DockArea {
-                        taller,
-                        ..placed().area
-                    };
-                    let open = Some(Visibility::Open);
-                    geometry.set(DockGeometry::new(Position::TopCenter, area, 1.0, open));
-                }))
+                .child(measured_hint(
+                    geometry,
+                    move || copy.with(|c| c.hint.clone()),
+                    move |taller| {
+                        let area = DockArea {
+                            taller,
+                            ..placed().area
+                        };
+                        let open = Some(Visibility::Open);
+                        geometry.set(DockGeometry::new(Position::TopCenter, area, 1.0, open));
+                    },
+                ))
                 .child(lines(
                     card,
                     computed(move || copy.get()),
