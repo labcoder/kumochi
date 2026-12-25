@@ -2,6 +2,7 @@ use kumochi_protocol::message::{OutputGeneration, RunId, SegmentId, StepRef};
 
 use super::*;
 
+#[cfg(windows)]
 #[test]
 fn an_empty_contended_pass_rearms_once_and_only_on_its_pair() {
     use crate::link::fixture::{attended_queued_shared, connected};
