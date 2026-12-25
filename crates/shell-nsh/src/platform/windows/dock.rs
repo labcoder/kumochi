@@ -1299,14 +1299,18 @@ pub(super) mod tests {
     #[test]
     fn a_click_that_lets_a_new_height_in_is_told_first() {
         use pointer::native::TELL_LOSS;
-        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
+        use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
 
         let (notices, told) = async_channel::unbounded();
         binding::watch(notices);
-        // Beside Kumo, and on him with his pull granted.
+        // Beside Kumo, and on him with his pull granted, which tells the hover it has.
         for (x, on_kumo) in [(182, false), (202, true)] {
             with_peek(|_, _, _| {
                 let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+                if on_kumo {
+                    drag_message(proxy, WM_MOUSEMOVE, x);
+                }
                 while told.try_recv().is_ok() {}
                 drag_message(proxy, WM_LBUTTONDOWN, x);
                 if on_kumo {
@@ -1331,6 +1335,10 @@ pub(super) mod tests {
                     ));
                 }
                 assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
+                if on_kumo {
+                    assert_eq!(fitted(&told), [0; 0], "the pointer is still over the peek");
+                    drag_message(proxy, WM_MOUSELEAVE, 0);
+                }
                 assert_eq!(fitted(&told), [24]);
                 sizes_changed(|sizes| sizes.taller = 0);
             });
