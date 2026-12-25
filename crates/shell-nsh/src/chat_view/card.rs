@@ -7,22 +7,16 @@ use kumochi_shell_core::threads::chat::Card;
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, FontWeight, ParentElement, Points, StyleRefinement, Styled, View, font_scale,
-    open_url, px, signal, spawn, view, when,
+    Accessible, FontWeight, ParentElement, StyleRefinement, Styled, View, open_url, px, signal,
+    spawn, view, when,
 };
 
 use super::List;
 use super::row::caption;
 use crate::ui::button::{Kind, compact, compact_height, wrap_label};
 use crate::ui::text::{body, muted};
-use crate::ui::theme::{self, length};
 
 const PAD: f32 = 16.0;
-
-/// Latest's slot, the card's padding and its title line.
-pub(crate) fn recovery_viewport_min() -> Points {
-    compact_height() + px(PAD + length(theme::Size::LeadingBody, 20.0) * font_scale())
-}
 
 fn action_style(style: StyleRefinement) -> StyleRefinement {
     wrap_label(style, Size::Compact).min_h(compact_height)

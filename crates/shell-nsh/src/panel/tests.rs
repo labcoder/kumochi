@@ -2557,7 +2557,11 @@ fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
 }
 
 /// The dock's confirmed geometry for `opening` on a work area at `scale`.
-fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
+fn panel_at(
+    opening: u64,
+    area: impl Into<kumochi_shell_core::presence::geometry::peek::DockArea>,
+    scale: f32,
+) -> DockGeometry {
     DockGeometry {
         panel: Some(opening),
         ..DockGeometry::new(Position::TopCenter, area, scale, None).expect("the area fits a dock")
@@ -2587,6 +2591,8 @@ enum Redock {
     Write(&'static str),
     /// The message came back over an image that can't go any more.
     KeepMessage,
+    /// The message came back, as no model on this computer is set up.
+    NotSent,
     /// Enter was pressed over that image.
     RefuseSend,
     /// The box's task will be linked to an app.
@@ -2773,6 +2779,14 @@ fn redock_steps(
                         ..Default::default()
                     });
                 }
+                Redock::NotSent => {
+                    state.composer(crate::platform::shell::chat::compose::Composer {
+                        online: true,
+                        held: Some(kumochi_shell_core::custody::Why::NotSent),
+                        held_for: Some(kumochi_protocol::message::ErrorKey::LocalOff),
+                        ..Default::default()
+                    });
+                }
                 Redock::RefuseName => state.renamed(
                     kumochi_protocol::message::ThreadId(4),
                     Some(kumochi_shell_core::strings::Text::RenameEmpty),
@@ -2796,8 +2810,8 @@ fn recovery_and_composer_share_the_short_viewport_without_replacing_the_editor()
     let placement = Placement::from(panel_at(1, [0, 0, 1280, 696], ratio));
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
-    let near = size(px(width), px(320.0));
-    let tall = size(px(520.0), px(600.0));
+    let near = size(px(width), px(420.0));
+    let tall = size(px(683.0), px(672.0));
     recovery_panel_cases(
         Os::Windows,
         ratio,
@@ -2834,7 +2848,7 @@ fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
         ratio,
         &[
             (short, 2.25, true),
-            (size(px(width), px(600.0)), 2.25, false),
+            (size(px(width), px(960.0)), 2.25, false),
             (short, 2.25, true),
         ],
         None,
@@ -2890,7 +2904,7 @@ fn typing_in_the_short_dock_returns_to_the_scrolled_away_composer() {
     );
     let input = labelled(&items, "Message Kumo");
     let (_, _, chain) = recovery_action(&items);
-    let &[_, (footer, end)] = chain.as_slice() else {
+    let &[(footer, end)] = chain.as_slice() else {
         panic!("the card shares the short footer");
     };
     let path = path_from_root(&items, input);
@@ -3043,7 +3057,7 @@ fn a_footer_hidden_with_its_page_is_not_scrolled() {
     for (scale, card) in cases.into_iter().flatten() {
         let environment = Environment {
             font_scale: scale,
-            ..shown_at(Os::Windows, size(px(520.0), px(600.0)), 1.0)
+            ..shown_at(Os::Windows, size(px(520.0), px(900.0)), 1.0)
         };
         let (mut core, mut items) = mount_recovery_panel::<false, true>(&environment, None);
         let redock = REDOCK.take().expect("mounted dock");
@@ -3194,7 +3208,8 @@ fn assert_task_shares_its_dock(
             && box_frame.bottom() + px(4.0) <= clip.bottom().min(extent.height),
         "{case}: the box {box_frame:?} is cut by {clip:?}"
     );
-    if extent.height >= px(600.0) && scale < 2.0 {
+    // The whole card comes before the heading.
+    if extent.height >= px(600.0) && scale < if card { 1.5 } else { 2.0 } {
         assert_eq!(end, px(0.0), "{case}: the heading stays put");
     }
     if extent.height >= px(600.0) && scale < 1.5 {
@@ -3582,10 +3597,87 @@ fn assert_box_is_whole(core: &Core<TextEngine>, items: &[MountItem], title: &str
     );
 }
 
+/// The dock on a display of `pixels` at `ratio`, over a 48-point taskbar.
+fn docked_on([width, height]: [i32; 2], ratio: f32, text: f32) -> Environment {
+    use kumochi_shell_core::presence::geometry::peek::{DockArea, TextSize};
+
+    let area = DockArea {
+        text: TextSize::new(text),
+        ..[0, 0, width, height - (48.0 * ratio) as i32].into()
+    };
+    let [_, _, width, height] = Placement::from(panel_at(1, area, ratio)).points();
+    Environment {
+        font_scale: text,
+        ..shown_at(Os::Windows, size(px(width), px(height)), ratio)
+    }
+}
+
+/// The card is whole wherever the box, what stands over it and three lines leave it the room, and
+/// otherwise out of view, where one scroll brings its whole button. Mutations: count only the card's
+/// title; count the heading before the card.
+#[test]
+fn a_tasks_model_card_is_whole_or_out_of_view_beside_a_message_not_sent() {
+    let title = "Focus check task";
+    let mut wrong = Vec::new();
+    for (display, ratio) in [
+        ([1280, 720], 3.0),
+        ([1280, 720], 2.0),
+        ([1920, 1080], 2.0),
+        ([1366, 768], 1.0),
+        ([1920, 1080], 1.0),
+    ] {
+        for text in [1.0, 1.5, 2.25] {
+            for not_sent in [false, true] {
+                let environment = docked_on(display, ratio, text);
+                let (mut core, mut items) =
+                    mount_panel_without_model::<false, true>(&environment, (Some(title), true));
+                let redock = REDOCK.take().expect("mounted dock");
+                if not_sent {
+                    redock.try_send(Redock::NotSent).expect("the box's state");
+                    items.extend(settle_recovery_panel(&mut core));
+                    items.extend(next_frame(&mut core));
+                    items.extend(settle_recovery_panel(&mut core));
+                }
+                follow_scrolls(&mut core, &mut items, 0);
+                let case = format!(
+                    "{:?}, text x{text}, not sent {not_sent}",
+                    environment.window
+                );
+                let (button, label, chain) = recovery_action(&items);
+                let (top, bottom) = chain.iter().fold(
+                    (px(0.0), environment.window.height),
+                    |(top, bottom), &(id, _)| {
+                        let clip = visible_frame(&core, id);
+                        (top.max(clip.top()), bottom.min(clip.bottom()))
+                    },
+                );
+                let shown = visible_frame(&core, button);
+                let path =
+                    path_from_root(&items, items_text(&items, "I need a model to think with"));
+                let card = visible_frame(&core, path[path.len() - 2]);
+                let whole = card.top() >= top && card.bottom() <= bottom;
+                let out = card.bottom() <= top || card.top() >= bottom;
+                let page = visible_frame(&core, shared_parts(&items, title).page.0);
+                // The card, its margin and Latest's slot, then three lines and what is under them.
+                let room = page.size.height
+                    - (card.size.height + px(12.0) + shown.size.height)
+                    - px(3.0 * 20.0 * text + 6.0 + 28.0 + 8.0);
+                if !(whole || out && room < px(0.0)) {
+                    wrong.push(format!(
+                        "{case}: {card:?}, its button {shown:?}, in {top:?} to {bottom:?}"
+                    ));
+                }
+                assert_recovery_reveal(&mut core, &chain, button, label);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Mutation: split the scrolling before the rows over the box are counted.
 #[test]
 fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
-    let environment = shown_at(Os::Windows, size(px(403.0), px(320.0)), 1.0);
+    let environment = shown_at(Os::Windows, size(px(403.0), px(420.0)), 1.0);
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
     let input = labelled(&items, "Message Kumo");
@@ -3599,7 +3691,7 @@ fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
     };
     assert!(read(&core, &items) >= lines);
     assert_eq!(
-        recovery_action(&items).2[1].1,
+        recovery_action(&items).2[0].1,
         px(0.0),
         "the card has its room"
     );
@@ -3619,6 +3711,8 @@ fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
         let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
         let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
         let input = labelled(&items, "Message Kumo");
+        // The dock opens with the box in view, past a card it has no room for.
+        follow_scrolls(&mut core, &mut items, 0);
         let from = items.len();
         show_local_reminder(&mut core, &mut items, input, &receipt, || {
             recovery_box_input(&reports)
@@ -3671,16 +3765,15 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(340.0), px(528.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(340.0), px(860.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
     let input = labelled(&items, "Message Kumo");
     let (_, _, chain) = recovery_action(&items);
-    let &[(card, card_end), (footer, footer_end)] = chain.as_slice() else {
-        panic!("recovery and the composer each have a viewport");
+    let &[(footer, footer_end)] = chain.as_slice() else {
+        panic!("recovery and the composer have one footer");
     };
-    assert!(card_end > px(0.0));
     assert_eq!(footer_end, px(0.0));
     core.set_states(input, nsh_core::tailwind::state::FOCUSED);
     items.extend(settle_recovery_panel(&mut core));
@@ -3691,8 +3784,7 @@ fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     });
     let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
     assert!(matches!(recovery_action(&items).2.as_slice(),
-        [(card_id, card_end), (footer_id, footer_end)]
-            if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
+        [(footer_id, footer_end)] if *footer_id == footer && *footer_end > px(0.0)
     ));
     assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
 
@@ -3704,8 +3796,7 @@ fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     resize_recovery_panel(&mut core, &narrow);
     items.extend(settle_recovery_panel(&mut core));
     assert!(matches!(recovery_action(&items).2.as_slice(),
-        [(card_id, card_end), (footer_id, footer_end)]
-            if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
+        [(footer_id, footer_end)] if *footer_id == footer && *footer_end > px(0.0)
     ));
     assert_visible_warning_start(&mut core, &items[before_resize..], footer, reminder);
 }
@@ -3730,7 +3821,7 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
     let take_box = || recovery_box_input(&reports);
     let input = labelled(&items, "Message Kumo");
     let (_, _, chain) = recovery_action(&items);
-    let &[_, (footer, _)] = chain.as_slice() else {
+    let &[(footer, _)] = chain.as_slice() else {
         panic!("the short panel has a shared footer");
     };
     core.set_states(input, nsh_core::tailwind::state::FOCUSED);
@@ -3750,8 +3841,8 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
     assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
     let send = labelled(&items, "Send");
     let (action, label, chain) = recovery_action(&items);
-    let &[_, (footer, end)] = chain.as_slice() else {
-        panic!("recovery and composer keep their viewports");
+    let &[(footer, end)] = chain.as_slice() else {
+        panic!("recovery and composer keep their footer");
     };
     let path = path_from_root(&items, input);
     let composer = path[path.len() - 2];
@@ -4077,16 +4168,12 @@ fn recovery_panel_cases(
         let resize_items = items.len();
         items.extend(resized);
         let chain = recovery_scroll_chain(&items, &button_path);
-        let recovery_bottom = chain.first().map_or_else(
-            || frame_of(&items, label).bottom(),
-            |(card, _)| frame_of(&items, *card).bottom(),
-        );
         assert!(
-            recovery_bottom <= frame_of(&items, composer).top(),
+            frame_of(&items, button).bottom() <= frame_of(&items, composer).top(),
             "the recovery action must not paint over or past the composer",
         );
-        let [(card, card_end), (footer, footer_end)] = chain.as_slice() else {
-            panic!("the recovery card and editor need bounded viewports");
+        let [(footer, footer_end)] = chain.as_slice() else {
+            panic!("the recovery card and editor share one bounded viewport");
         };
         if index > 0 && sharing && !cases[index - 1].2 {
             assert!(
@@ -4097,21 +4184,13 @@ fn recovery_panel_cases(
                 "shortening the dock with the editor focused reveals it without asking for focus"
             );
         }
-        assert!(input_path.contains(footer) && !input_path.contains(card));
+        assert!(input_path.contains(footer));
         assert_eq!(
             *footer_end > px(0.5),
             sharing,
             "{os:?}, {extent:?}, {scale}"
         );
         let button_height = frame_of(&items, button).size.height;
-        if sharing {
-            assert!(
-                *card_end <= px(0.5),
-                "only the common footer scrolls: card range {card_end:?}, footer range \
-                 {footer_end:?}, action {button_height:?}, footer {:?}",
-                frame_of(&items, *footer),
-            );
-        }
         if scale > 2.0 {
             assert!(button_height >= px(38.0), "the enlarged label fits");
         } else {

@@ -2227,11 +2227,12 @@ the message box takes the focus if the link held it.
 Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
 `typing::Room` shares a height too short for everything, in this order: the message box at its
 smallest with its question and notices, three lines of the conversation with the space Copy keeps
-under the newest message, the card down to its title line, then a task's heading. So as the room
-below the header shrinks, the empty place kept for Dismiss one… closes, the card shrinks and
-scrolls in its own viewport, a task's name drops to one line (its tooltip has the whole name), the
-heading scrolls away above the conversation, and last the card and the same mounted editor scroll
-in one viewport. That viewport rests with none of the card in view; the wheel and Tab bring it.
+under the newest message, the whole card, then a task's heading. So as the room
+below the header shrinks, the empty place kept for Dismiss one… closes, a task's name drops to one
+line (its tooltip has the whole name), the heading scrolls away above the conversation, and last the
+card leaves the view. It is never cut to part of itself, which hid its button (`Room::under` counts
+its measured height): it scrolls with the same mounted editor in one viewport, which rests with none
+of the card in view; the wheel and Tab bring all of its button.
 The heading and the conversation share the page's viewport, and the box and its rows the footer's, so
 scrolling one never moves the other. Both rest at their end, where the newest words and the box
 are, until the reader scrolls, and a move to another address starts there again. Pressing the

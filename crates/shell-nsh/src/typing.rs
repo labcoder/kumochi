@@ -630,8 +630,8 @@ const CHIP_MIN: f32 = 64.0;
 
 /// How a page with the message box under it shares a height too short for all of it. The place kept
 /// for Dismiss one… closes first. Then the box and its rows come first, then three lines of the
-/// conversation, then the recovery card's title line. The heading takes what they leave, with its
-/// name on one line, and scrolls away for the rest.
+/// conversation, then the whole recovery card, which scrolls with the box where it doesn't fit. The
+/// heading takes what they leave, with its name on one line, and scrolls away for the rest.
 #[derive(Clone, Copy)]
 pub(crate) struct Room {
     height: Signal<Option<Points>>,
@@ -642,6 +642,10 @@ pub(crate) struct Room {
     /// The refusal's line, whose empty room shrinks away while nothing is `refused`.
     refusal: Signal<Points>,
     refused: Signal<bool>,
+    /// The recovery card with its margins.
+    card: Signal<Points>,
+    /// What the conversation has under it: the whole card and Latest's slot, or room for that slot.
+    under: Memo<Points>,
     heading: Signal<Points>,
     tight: Signal<bool>,
     short_name: Signal<bool>,
@@ -671,20 +675,30 @@ impl Room {
             let rows = rows[0].get() + rows[1].get();
             Some((height.get()? - state.minimum_room() - rows - said).max(px(0.0)))
         });
+        let (card, carded) = (signal(px(0.0)), computed(carded));
+        let under = computed(move || {
+            if carded.get() {
+                compact_height() + card.get()
+            } else {
+                own_slot_min()
+            }
+        });
         let room = Self {
             height,
             spare,
             rows,
             refusal,
             refused,
+            card,
+            under,
             heading: signal(px(0.0)),
             tight: signal(false),
             short_name: signal(false),
-            carded: computed(carded),
+            carded,
             shares_footer: computed(move || {
                 spare
                     .get()
-                    .is_some_and(|spare| spare < reading_min() + chat_view::recovery_viewport_min())
+                    .is_some_and(|spare| spare < reading_min() + under.get())
             }),
             naming: computed(naming),
             page: element_ref(),
@@ -704,7 +718,7 @@ impl Room {
             let page = room.heading.get() + cut + reading_min();
             room.short_name.set(page + room.latest() > left);
             let under = if room.carded.get() {
-                chat_view::recovery_viewport_min()
+                room.under.get()
             } else {
                 chat_view::latest_slot()
             };
@@ -766,11 +780,16 @@ impl Room {
 
     fn beside_card(self) -> Option<Points> {
         let card = if self.carded.get() && !self.shares_footer() {
-            chat_view::recovery_viewport_min()
+            self.under.get()
         } else {
             px(0.0)
         };
         Some((self.spare.get()? - card).max(px(0.0)))
+    }
+
+    /// The recovery card's place over the box, which tells the page its height.
+    pub(crate) fn card(self, card: impl IntoElement) -> View {
+        measured(self.card).child(card)
     }
 
     /// Latest's slot, which the card holds while it shows.
@@ -1122,6 +1141,12 @@ fn field_min() -> nsh_core::Points {
 /// Three lines of the conversation, the least that reads, and what the newest message has under it.
 pub(crate) fn reading_min() -> nsh_core::Points {
     leading() * (3.0 * font_scale()) + chat_view::under_newest()
+}
+
+/// The least room under those lines where Latest has a slot of its own while no card shows. In less
+/// it lies over the list.
+fn own_slot_min() -> nsh_core::Points {
+    compact_height() + px(16.0) + leading() * font_scale()
 }
 
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
