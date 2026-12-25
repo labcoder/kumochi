@@ -50,6 +50,8 @@ server's other models under **Other models**.
   at it says **Your screen can't go to this model right now.**
 - **Only one listed as exactly `gemma4:12b` draws.** Any other is told to say it can't draw here.
   Drawings already in a chat stay.
+- **A model on this computer is best at diagrams and simple shapes.** A picture made of parts that
+  must touch, such as a house, can come out in pieces.
 - **It can't use Kumo's other tools,** such as searching your chats or saving an issue draft.
 - **It can step in.** When your cloud model can't take a message, for example because it can't be
   reached or your plan has run out, this model can answer instead if your server is ready, even if
