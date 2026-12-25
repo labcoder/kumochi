@@ -115,15 +115,15 @@ impl Desktop {
         }
     }
 
-    /// Runs at `hertz` from here, on displays that say `told`: his at that, the primary at 60.
-    fn refreshes(&mut self, hertz: f32, told: bool) {
+    /// Runs at `hertz` from here. His display says it is `told`, and the primary 60.
+    fn refreshes(&mut self, hertz: f32, told: Option<f32>) {
         self.frame = Duration::from_secs_f32(hertz.recip());
         let mut his = Screen::default();
         his.id = SHEET_ON;
-        his.refresh_rate = told.then_some(hertz);
+        his.refresh_rate = told;
         let mut primary = Screen::default();
         primary.primary = true;
-        primary.refresh_rate = told.then_some(60.0);
+        primary.refresh_rate = Some(60.0);
         self.core.set_displays(vec![primary, his].into());
     }
 
@@ -602,7 +602,7 @@ type Drawn = ([bool; 3], [bool; 3]);
 
 /// A carry back and forth at `hertz`, long enough for him to blink, and then let go. The pointer also
 /// moves between some frames.
-fn carried(hertz: f32, told: bool) -> Vec<Drawn> {
+fn carried(hertz: f32, told: Option<f32>) -> Vec<Drawn> {
     FACTS.set(Facts::READY);
     let mut held = Held::new(Motion::Full, &[DISPLAY]);
     held.desktop.refreshes(hertz, told);
@@ -657,7 +657,7 @@ fn the_puffs_take_turns_as_long_as_each_changes_48_times_a_second() {
         (144.0, 3),
         (240.0, 3),
     ] {
-        let frames = carried(hertz, true);
+        let frames = carried(hertz, Some(hertz));
         let mut since = [0; 3];
         let mut before = [false; 3];
         let (mut longest, mut most, mut all) = (0, 0, 0);
@@ -678,8 +678,11 @@ fn the_puffs_take_turns_as_long_as_each_changes_48_times_a_second() {
         assert_eq!(longest, turns, "frames between two changes at {hertz}");
         assert_eq!(most, 3_usize.div_ceil(turns), "in one frame at {hertz}");
     }
-    let told = carried(144.0, false);
-    assert!(told.contains(&([true; 3], [true; 3])), "no rate, no turns");
+    let untold = carried(144.0, None);
+    assert!(
+        untold.contains(&([true; 3], [true; 3])),
+        "no rate, no turns"
+    );
 }
 
 /// Mutations: hold a puff's first picture for its turn; hold its last.
@@ -689,7 +692,7 @@ fn a_puff_that_takes_turns_shows_and_goes_when_one_that_does_not_would() {
         let shows = |told| carried(hertz, told).into_iter().map(|(_, shows)| shows);
         let mut ended = [0; 3];
         let mut before = [false; 3];
-        for (frame, (turned, all)) in shows(true).zip(shows(false)).enumerate() {
+        for (frame, (turned, all)) in shows(Some(hertz)).zip(shows(None)).enumerate() {
             assert_eq!(turned, all, "frame {frame} at {hertz}");
             for i in 0..3 {
                 ended[i] += usize::from(before[i] && !turned[i]);
