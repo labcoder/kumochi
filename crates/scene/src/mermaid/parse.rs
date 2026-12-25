@@ -259,18 +259,25 @@ impl<'a> Parser<'a, '_> {
             return Ok(());
         }
         let rest = self.read.rest();
-        let starts = |word: &&str| {
+        let styling = ["style", "classDef", "class", "linkStyle"];
+        let spaced = |word: &&str| {
             rest.strip_prefix(*word)
                 .is_some_and(|after| after.starts_with([' ', '\t']))
         };
-        if ["style", "classDef", "class", "click", "linkStyle"]
-            .iter()
-            .any(starts)
-        {
+        if styling.iter().any(spaced) || spaced(&"click") {
             return self.read.skip_styling();
         }
-        // Accessibility text and a bare callback are outside D1.
-        if self.read.keyword("accTitle") || self.read.keyword("accDescr") || starts(&"call") {
+        // Mermaid reads a styling word before the `-` or `.` of a longer name, and `call` before
+        // any space or line end, so neither can start a box. Accessibility text is outside D1.
+        let call = rest.strip_prefix("call").is_some_and(|after| {
+            after.is_empty() || after.starts_with(|c: char| c.is_ascii_whitespace())
+        });
+        if call
+            || styling
+                .iter()
+                .chain(&["accTitle", "accDescr"])
+                .any(|word| self.read.keyword(word))
+        {
             return Err(ErrorCode::Unsupported);
         }
         self.vertices()
@@ -307,11 +314,15 @@ impl<'a> Parser<'a, '_> {
         if self.open.len() >= MAX_OBJECT_DEPTH {
             return Err(ErrorCode::TooDeep);
         }
-        self.take(1)?;
         let (id, title) = self.group_header()?;
         if id.is_some_and(|id| self.groups.contains_key(id)) {
             // Reopening a group is outside D1.
             return Err(ErrorCode::Unsupported);
+        }
+        // A name used before its group opens already took the group's slot.
+        let early = id.and_then(|id| self.nodes.get(id).copied());
+        if early.is_none() {
+            self.take(1)?;
         }
         let index = self.chart.groups.len();
         self.chart.groups.push(Group {
@@ -322,9 +333,9 @@ impl<'a> Parser<'a, '_> {
         });
         if let Some(id) = id {
             self.groups.insert(id, index);
-            if let Some(&node) = self.nodes.get(id) {
-                self.name_group(node, index)?;
-            }
+        }
+        if let Some(node) = early {
+            self.name_group(node, index)?;
         }
         self.open.push((index, Vec::new()));
         Ok(())
@@ -340,7 +351,6 @@ impl<'a> Parser<'a, '_> {
         }
         node.named = Named::Group(group);
         node.owner = owner;
-        self.budget += 1;
         Ok(())
     }
 
@@ -609,9 +619,13 @@ mod tests {
             Some(ErrorCode::OverBudget(Budget::LiveObjects)),
             "one object over the budget fails"
         );
-        let source = "flowchart LR\nA --> g\nsubgraph g\nB\nend\n";
-        let chart = parse(source, 5).expect("the root, a group, two nodes and an edge");
-        assert_eq!(chart.objects(), 5, "a group named early counts once");
+        let source = "flowchart LR\nA --> g\nsubgraph g\nend\n";
+        let chart = parse(source, 4).expect("the root, a node, an edge and a group named early");
+        assert_eq!(chart.objects(), 4, "a group named early counts once");
+        assert_eq!(
+            parse(source, 3).err(),
+            Some(ErrorCode::OverBudget(Budget::LiveObjects)),
+        );
     }
 
     #[test]
@@ -648,6 +662,11 @@ mod tests {
                 ErrorCode::Unsupported,
             ),
             ("flowchart LR\nA[a &amp; b]\n", ErrorCode::Unsupported),
+            ("flowchart LR\ncall", ErrorCode::Unsupported),
+            ("flowchart LR\ncall\r\nA\n", ErrorCode::Unsupported),
+            ("flowchart LR\ncall --> B\n", ErrorCode::Unsupported),
+            ("flowchart LR\nclass-a --> B\n", ErrorCode::Unsupported),
+            ("flowchart LR\nstyle.css --> B\n", ErrorCode::Unsupported),
             (
                 "flowchart LR\nsubgraph g\nA\nend\ng[Box] --> B\n",
                 ErrorCode::Unsupported,
