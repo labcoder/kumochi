@@ -114,6 +114,40 @@ fn esc_with_withheld_credit_drains_both_commits_and_releases_without_a_frame() {
     assert!(pair.session.open());
 }
 
+/// A late Stop can meet the retiring worker's output lock, which is `Denied::Busy`, not a
+/// refusal: retry only that, as the real caller does. Stop unparks the data reader only, so no
+/// `VoicePreviewReady` follows; the next admission probe sees the release.
+#[test]
+fn a_late_local_stop_releases_the_ended_run_without_a_frame() {
+    use super::policy::{Offered, STOP_RETRY, SpeakerStops, Told};
+
+    let (mut pair, a, _b) = two_scenes("conduct-run-end-withheld");
+    allow(&mut pair, a);
+    pair.taken(a);
+    pair.pcm(0, 0);
+    pair.pcm(1, 0);
+    pair.run_end();
+    let mut stops = SpeakerStops::default();
+    stops.push((), pair.run, Told::Brain);
+    while let Some(((), run, _)) = stops.front() {
+        let stopped = pair
+            .link
+            .handle
+            .output()
+            .stop(pair.session.generation(), run);
+        match stops.offered(stopped, || pair.link.handle.audio_session()) {
+            Offered::Next => assert_eq!(stopped, Ok(())),
+            Offered::Retry { .. } => std::thread::sleep(STOP_RETRY),
+            Offered::End(()) => panic!("the late Stop found the owner busy on every try"),
+        }
+    }
+    assert!(
+        pair.hold_ready(),
+        "the late Stop released the ended run with no UI pass"
+    );
+    assert!(pair.session.open());
+}
+
 #[test]
 fn a_run_wide_tts_failure_settles_the_unbound_step_and_shows_it_once() {
     let (mut pair, a, b) = two_scenes("conduct-tts-failure");
