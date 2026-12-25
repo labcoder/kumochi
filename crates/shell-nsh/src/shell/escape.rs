@@ -120,7 +120,6 @@ impl Shell {
         match taker {
             EscapeTaker::Hold => {
                 self.hold_escape(now);
-
                 return false;
             }
             EscapeTaker::Expanded => {
