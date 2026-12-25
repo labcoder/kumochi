@@ -212,20 +212,28 @@ fn project_card(
     )
 }
 
-/// `held` grown evenly about its center until it holds `all`, so its place stays.
-pub(crate) fn spread(held: Rect, all: Rect) -> Rect {
-    let mirrored = Rect {
-        origin: held.center() * 2.0 - all.max(),
-        ..all
-    };
-    all.union(mirrored)
-}
-
 impl LayoutState {
-    /// What this layout's fit holds: none for a declared canvas or with nothing drawn.
-    // shortcut: a waiting step that lowers the 64x scale cap still shrinks the drawing when it shows; hold its cap too if drawings that deep get common.
+    /// The extent this layout is placed by: none for a declared canvas or with nothing drawn.
+    // shortcut: a step that lowers the 64x scale cap still shrinks the drawing when it shows, and one that removes what lowered it can enlarge it; hold the cap too if drawings that deep get common.
     pub(crate) fn fit_room(&self) -> Option<Rect> {
-        self.room.or(self.content).filter(|_| !self.declared_canvas)
+        (self.content.is_some() && !self.declared_canvas).then(|| self.fit_extent())
+    }
+
+    /// `held` while all this layout draws is inside it, else grown evenly about its center until
+    /// it holds this layout's extent, so its place stays.
+    pub(crate) fn room_about(&self, held: Rect) -> Rect {
+        let (from, to) = (held.origin, held.max());
+        if self.content.is_none_or(|all| {
+            let (least, most) = (all.origin, all.max());
+            least.x >= from.x && least.y >= from.y && most.x <= to.x && most.y <= to.y
+        }) {
+            return held;
+        }
+        let all = held.union(self.extent(None));
+        all.union(Rect {
+            origin: held.center() * 2.0 - all.max(),
+            ..all
+        })
     }
 
     /// Centers the full-stage fit in a band if both padded axes fit at that scale.
@@ -297,7 +305,10 @@ impl LayoutState {
     }
 
     fn extent(&self, room: Option<Rect>) -> Rect {
-        let Some(content) = room.or(self.content) else {
+        if let Some(room) = room {
+            return room;
+        }
+        let Some(content) = self.content else {
             return self.canvas;
         };
         if self.declared_canvas {
@@ -305,10 +316,7 @@ impl LayoutState {
         } else if content.size.x <= 0.0 || content.size.y <= 0.0 {
             self.canvas
         } else {
-            Rect {
-                origin: content.origin - Vec2::new(CONTENT_PADDING, CONTENT_PADDING),
-                size: content.size + Vec2::new(2.0 * CONTENT_PADDING, 2.0 * CONTENT_PADDING),
-            }
+            grown(content, CONTENT_PADDING)
         }
     }
 
@@ -320,18 +328,20 @@ impl LayoutState {
             Some((content, reach)) if self.declared_canvas => {
                 content.union(grown(reach, -CARD_PAD / scale))
             }
-            Some(_) if room.is_some() => self.extent(None),
+            Some((content, _)) if room.is_some() => grown(content, CONTENT_PADDING),
             _ => return card,
         };
         let (extent, to) = (self.extent(room), card.0.max());
         let before = (content.origin - extent.origin) * scale;
         let after = (extent.max() - content.max()) * scale;
         let axis = |from: f32, size: f32, to: f32, before: f32, after: f32| {
-            if before <= 0.0 && after <= 0.0 {
+            // A flat line outside the canvas that placed it keeps the card's whole side.
+            let (before, after) = (before.max(0.0), after.max(0.0));
+            if before + after <= 0.0 || before + after >= size {
                 return (from, size);
             }
-            let from = from + before.max(0.0);
-            (from, inside_span(from, to - after.max(0.0)))
+            let from = from + before;
+            (from, inside_span(from, to - after))
         };
         let Rect { origin, size } = card.0;
         let (x, width) = axis(origin.x, size.x, to.x, before.x, after.x);

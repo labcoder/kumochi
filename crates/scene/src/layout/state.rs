@@ -170,7 +170,7 @@ pub struct LayoutState {
     pub(super) content: Option<Rect>,
     /// Everywhere ink can have painted: `content` with its strokes, halos, entrances and tracks.
     pub(super) reach: Option<Rect>,
-    /// What a shown copy's fit holds in place of its own content, when no size was declared.
+    /// The extent a shown copy is placed by in place of its own, when no size was declared.
     pub(crate) room: Option<Rect>,
     pub(super) presentation_scale: f32,
     pub(super) presentation_limit: f32,

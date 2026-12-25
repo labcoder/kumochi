@@ -3,7 +3,7 @@ use super::{PreparedActivation, SceneView};
 use crate::{
     Begin,
     geom::{Affine, Rect},
-    layout::{CardBand, CardRect, LayoutState, spread},
+    layout::{CardBand, CardRect, LayoutState},
     record::{ScreenDisplay, Surface},
     screen,
     text::Finite,
@@ -72,7 +72,7 @@ impl SceneView {
         // Rounding alone can shrink the scale by a few bits.
         let kept = self.placement.transform.0[0] * (1.0 - 1e-6);
         let held = self.layout.fit_room();
-        held.map(|held| at(Some(spread(held, held.union(room)))))
+        held.map(|held| at(Some(last.room_about(held))))
             .filter(|(_, placement)| placement.transform.0[0] >= kept)
             .unwrap_or_else(|| at(Some(room)))
     }

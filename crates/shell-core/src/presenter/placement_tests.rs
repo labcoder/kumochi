@@ -398,9 +398,15 @@ fn placement_is_installed_for_live_steps_and_kept_after_stop() {
 
 /// Receives and prepares step `index` of the live drawing: one 100 by 100 box at `x`.
 fn receive_box(presenter: &mut Presenter, index: u32, x: u16, now: std::time::Instant) {
-    let source = format!(
-        r#"{{"step":{{"id":"s{index}","put":[{{"shape":{{"id":"b{index}","kind":"rect","box":[{x},0,100,100],"enter":"none"}}}}]}}}}"#
+    let object = format!(
+        r#"{{"shape":{{"id":"b{index}","kind":"rect","box":[{x},0,100,100],"enter":"none"}}}}"#
     );
+    receive_object(presenter, index, &object, now);
+}
+
+/// Receives and prepares step `index` of the live drawing, which draws `object`.
+fn receive_object(presenter: &mut Presenter, index: u32, object: &str, now: std::time::Instant) {
+    let source = format!(r#"{{"step":{{"id":"s{index}","put":[{object}]}}}}"#);
     let effects = commit(presenter, LIVE, index, step(&source), now).expect("commit");
     presenter
         .completed(only_job(effects).run(&mut Shaper), now)
@@ -485,6 +491,52 @@ fn a_late_step_moves_the_drawing_only_when_it_does_not_fit_and_then_once() {
             "step {index}"
         );
     }
+}
+
+/// A flat line has no area, so the default canvas places it, and a step inside that canvas moves
+/// nothing. With the box here first, both are placed by what is drawn, and the line's card stays
+/// inside the reserved one. A line right of the canvas keeps the card's whole width.
+/// Mutations: hold the line's own bounds; give the line the canvas's card; let a card turn inside out.
+#[test]
+fn a_flat_line_keeps_its_place_when_a_box_shows() {
+    let (line, square) = (
+        r#"{"path":{"id":"line","d":"M0 0 L100 0","enter":"none"}}"#,
+        r#"{"shape":{"id":"box","kind":"rect","box":[100,50,100,100],"enter":"none"}}"#,
+    );
+    // The 1920 by 1080 canvas at its own size, or 248 by 198 at twice its size.
+    let by_canvas = (
+        Affine::pose(1.0, 0.0, Vec2::new(40.0, 20.0)),
+        at(20.0, 0.0, 164.0, 64.0),
+        at(20.0, 0.0, 264.0, 214.0),
+    );
+    let by_both = (
+        Affine::pose(2.0, 0.0, Vec2::new(800.0, 410.0)),
+        at(732.0, 342.0, 336.0, 136.0),
+        at(732.0, 342.0, 536.0, 436.0),
+    );
+    for (late, (place, alone, both)) in [(true, by_canvas), (false, by_both)] {
+        let (mut presenter, now) = live();
+        assert!(presenter.set_stage(at(0.0, 0.0, 2000.0, 1120.0)));
+        begin(&mut presenter, LIVE, now);
+        receive_object(&mut presenter, 0, line, now);
+        if !late {
+            receive_object(&mut presenter, 1, square, now);
+        }
+        let first = show_box(&mut presenter, 0, now);
+        if late {
+            receive_object(&mut presenter, 1, square, now);
+        }
+        let second = show_box(&mut presenter, 1, now);
+        assert_eq!([first, second], [(place, alone), (place, both)], "{late}");
+    }
+
+    let (mut presenter, now) = live();
+    assert!(presenter.set_stage(at(0.0, 0.0, 2000.0, 1120.0)));
+    begin(&mut presenter, LIVE, now);
+    let outside = r#"{"path":{"id":"line","d":"M3000 0 L3100 0","enter":"none"}}"#;
+    receive_object(&mut presenter, 0, outside, now);
+    let wide = at(20.0, 0.0, 1960.0, 64.0);
+    assert_eq!(show_box(&mut presenter, 0, now), (by_canvas.0, wide));
 }
 
 /// Other drawings keep clear of where a finished drawing's waiting step will show, off center.
