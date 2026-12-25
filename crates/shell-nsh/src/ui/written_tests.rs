@@ -28,7 +28,7 @@ impl Component for Card {
                 copy.set(next);
             }
         });
-        lines(computed(move || copy.get()))
+        lines(computed(move || copy.get()), computed(|| 1.0))
     }
 }
 

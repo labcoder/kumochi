@@ -555,7 +555,9 @@ read back where it was asked. At other scales nothing is moved. Sizes below are 
 - **Band and corridor.** The band is 96 × 24 against the edge around the bar. The corridor is the
   band's width from the edge to the card.
 - **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
-  the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
+  the bar and pushed to stay 12 inside the work area. It grows with the text size: its width, and the
+  61 of its height that hold words, while the 31 above and below them stay. A wrapped shortcut hint
+  adds its lines (`DockArea::taller`). On a work area too small for it, the card
   shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
 - **Kumo.** A 64 square centred on the card's upper side. Kumo owns no input pixels while his pull
   is off ([kumo.md](kumo.md#the-pull)). With it on, each row is his from the cloud's left edge to its
@@ -565,7 +567,8 @@ read back where it was asked. At other scales nothing is moved. Sizes below are 
   stopping at the card's lower margin if the work area is too short for both. The bar stays put,
   and Kumo keeps the same place on the card at either end. A place whose Kumo square would
   leave the coordinate range is refused.
-- **Panel.** 520 wide, at most 600 tall and never taller than the work area less 48, radius 22,
+- **Panel.** 520 wide and at most 600 tall, both times the text size, radius 22. It is never taller
+  than the work area less 48, nor wider than half the work area, or 520 where half is less. It is
   24 from the edge, centred on the bar and kept 12 inside the work area.
 
 The bare peek shows the saved centre-of-screen position at top centre without changing the

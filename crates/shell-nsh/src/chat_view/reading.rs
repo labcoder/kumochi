@@ -5,7 +5,7 @@ use kumochi_shell_core::threads::{
     chat::{Edges, Mapping, Reading, Row, RowKey, Tail},
 };
 use nsh_core::element::{
-    ElementRef, ReaderScrollEvent, px, request_animation_frame, spawn, untracked,
+    ElementRef, ReaderScrollEvent, font_scale, px, request_animation_frame, spawn, untracked,
 };
 use nsh_core::geometry::{Points, Size, percentage};
 use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
@@ -116,7 +116,7 @@ impl List {
             .page
             .with_untracked(|p| p.rows.iter().position(|&(k, _)| k == place.key))?;
         let index = u32::try_from(index).expect("bounded chat rows");
-        Some((index, px(-place.at_width(width).0)))
+        Some((index, px(-place.in_column(width, untracked(font_scale)).0)))
     }
 
     /// Holds the row a reader's place counts from as rows land above it, in the same commit and
@@ -167,6 +167,7 @@ impl List {
                             key,
                             size,
                             inset: px((-left).max(-LIST_TOP)),
+                            text: untracked(font_scale),
                             joined: false,
                         });
                     }
@@ -193,13 +194,20 @@ impl List {
             (c.reading.get_untracked(), c.passage.get())
             && event == anchor.event
             && event == passage.event
-            && size.width != passage.width
         {
-            anchor.offset = size.height.0 * passage.fraction;
-            passage.width = size.width;
-            c.passage.replace(Some(passage));
-            c.reading.set(Reading::At(anchor));
-            self.restore();
+            let text = untracked(font_scale);
+            let resized = text.to_bits() != passage.text.to_bits();
+            // The panel can take a new text size and its new width in two layouts, and a message
+            // that unwraps can end above the depth it was read at.
+            passage.by_fraction |= resized || anchor.offset >= size.height.0;
+            if passage.by_fraction && (resized || size.width != passage.width) {
+                anchor.offset = size.height.0 * passage.fraction;
+                passage.width = size.width;
+                passage.text = text;
+                c.passage.replace(Some(passage));
+                c.reading.set(Reading::At(anchor));
+                self.restore();
+            }
         }
     }
 
@@ -272,13 +280,14 @@ impl List {
         let reading = anchor.map_or(Reading::Paused, Reading::At);
         if let Some(a) = anchor {
             self.track_viewport(Viewport::Measured);
-            c.passage.replace(
-                (event.row_size.height > event.size.height).then(|| Passage {
+            c.passage
+                .replace((event.row_size.height.0 > 0.0).then(|| Passage {
                     event: a.event,
                     width: event.row_size.width,
+                    text: untracked(font_scale),
                     fraction: (a.offset / event.row_size.height.0).clamp(0.0, 1.0),
-                }),
-            );
+                    by_fraction: event.row_size.height > event.size.height,
+                }));
             c.reading.set(reading);
         } else {
             self.confirm_depth(event.content_size.height - event.offset.y);
@@ -292,6 +301,7 @@ impl List {
                 key,
                 inset: event.inset,
                 size: event.row_size,
+                text: untracked(font_scale),
                 joined: false,
             };
             self.confirm_row(place);
@@ -366,6 +376,7 @@ impl List {
             visit: self.visit.get_untracked()?,
             mapping: self.conversation.page.with_untracked(|p| p.mapping),
             viewport: Size::new(self.width.get_untracked(), self.height.get_untracked()),
+            text: untracked(font_scale),
         })
     }
 
@@ -404,7 +415,7 @@ impl List {
     /// one has been measured at this width. The row itself can be too far down to have been.
     fn place_under(self, mut place: RowPlace, holds: impl Fn(RowKey) -> bool) -> Option<RowPlace> {
         let (start, width) = (place.key, self.column_width());
-        place.inset = place.at_width(width);
+        place.inset = place.in_column(width, untracked(font_scale));
         self.conversation.page.with_untracked(|p| {
             self.sizes.with(|sizes| {
                 for &(key, _) in p.rows.iter().skip_while(|(key, _)| *key != start) {
@@ -414,6 +425,7 @@ impl List {
                             key,
                             inset: place.inset,
                             size: Size::new(width, place.size.height),
+                            text: untracked(font_scale),
                             joined: false,
                         });
                     }
@@ -477,10 +489,12 @@ impl List {
                 self.track_viewport(Viewport::Measured);
                 c.passage.replace(self.sizes.with(|sizes| {
                     let size = sizes.get(&RowKey::Event(a.event))?;
-                    (size.height > height).then(|| Passage {
+                    Some(Passage {
                         event: a.event,
                         width: size.width,
+                        text: untracked(font_scale),
                         fraction: (a.offset / size.height.0).clamp(0.0, 1.0),
+                        by_fraction: size.height > height,
                     })
                 }));
                 c.reading.set(Reading::At(a));
@@ -504,6 +518,7 @@ impl List {
             key,
             inset: at.offset,
             size,
+            text: untracked(font_scale),
             joined: false,
         })
     }

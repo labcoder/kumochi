@@ -19,7 +19,7 @@ use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
 use crate::drawing::Anchor;
-use crate::platform::shell::peek::{DockPicture, for_words};
+use crate::platform::shell::peek::{DockPicture, sized};
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 thread_local! {
@@ -94,7 +94,7 @@ pub(super) fn place(
     }
     super::tray::placed(geometry.position.standard_index());
     anchor(window.windowNumber());
-    // What its words need may have changed inside the resize.
+    // What it is sized for may have changed inside the resize.
     fit();
     Outcome::Done
 }
@@ -238,7 +238,7 @@ pub(super) fn while_placing<R>(run: impl FnOnce() -> R) -> R {
     ran
 }
 
-/// Where the dock needs to move if the bar's preview changed, or what its words need did and the
+/// Where the dock needs to move if the bar's preview changed, or what it is sized for did and the
 /// pointer lets it.
 fn next_move() -> Option<DockGeometry> {
     let g = PLACED.get()?;
@@ -251,7 +251,7 @@ fn next_move() -> Option<DockGeometry> {
 }
 
 /// Moves the placed dock in its window to where the bar's preview shows it, or back to its
-/// place, and fits it to its words, once no Place is running. Moving the window lays the root out,
+/// place, and fits it to its sizes, once no Place is running. Moving the window lays the root out,
 /// as a Place does, so a Hide or newer Place inside it supersedes the move, and a preview changed
 /// inside it moves again.
 /// A preview that doesn't read back ends the drag and frames the saved place. If that doesn't
@@ -284,7 +284,7 @@ pub(super) fn moved() {
     }
 }
 
-/// Fits the placed dock to its words if they changed while the pointer held it and it has let go.
+/// Fits the placed dock to its sizes if they changed while the pointer held it and it has let go.
 pub(super) fn fit() {
     if PLACED
         .get()
@@ -484,7 +484,7 @@ fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, 
     let work = desktop::primary_work_area(mtm).ok()?;
     let geometry = placing(
         position,
-        for_words(work.area),
+        sized(work.area),
         f32::from(u16::try_from(work.scale).ok()?),
     )?;
     let primary = f64::from(work.primary_height);
@@ -534,7 +534,7 @@ mod tests {
     use kumochi_shell_core::presence::wanted::PeekEvent;
 
     use super::*;
-    use crate::platform::shell::peek::taller_changed;
+    use crate::platform::shell::peek::sizes_changed;
 
     const OPEN: Presentation = Presentation {
         panel: None,
@@ -1063,7 +1063,7 @@ mod tests {
 
     /// The peek's words need a card `taller` than usual.
     fn needs(taller: u16) {
-        assert!(taller_changed(taller));
+        assert!(sizes_changed(|sizes| sizes.taller = taller));
         <crate::platform::Os as crate::platform::Dock>::place_again();
     }
 
@@ -1095,7 +1095,7 @@ mod tests {
         pointer::press_other();
         let fitted = opened(grown(placed, 24), 3);
         assert_eq!(heard_placements(&heard), [Some(fitted)], "a lost drag too");
-        taller_changed(0);
+        sizes_changed(|sizes| sizes.taller = 0);
     }
 
     /// Mutations: fit it under the pointer; wait for the peek to close; don't fit it as the pointer
@@ -1141,7 +1141,31 @@ mod tests {
             })
             .last();
         assert_eq!(last, Some(grown(placed, 24)));
-        taller_changed(0);
+        sizes_changed(|sizes| sizes.taller = 0);
+    }
+
+    /// Mutations: keep the area it was placed with; let the panel go; place it as a display change
+    /// does.
+    #[test]
+    fn a_new_text_size_grows_an_open_panel_and_keeps_it_open() {
+        use kumochi_shell_core::presence::geometry::peek::TextSize;
+
+        let (placed, heard) = a_placed_dock();
+        let panel = Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        };
+        present(panel);
+        admit_panel(5, placed.position).expect("admitted");
+        drop(heard_placements(&heard));
+        for (text, wide) in [(1.5, 780), (2.25, 1170), (1.0, 520)] {
+            assert!(sizes_changed(|sizes| sizes.text = TextSize::new(text)));
+            <crate::platform::Os as crate::platform::Dock>::place_again();
+            let [Some(grown)] = heard_placements(&heard)[..] else {
+                panic!("placed once at {text}");
+            };
+            assert_eq!((grown.panel, grown.shapes.panel().rect[2]), (Some(5), wide));
+        }
     }
 
     #[test]

@@ -27,7 +27,7 @@ use super::watch::Display;
 use crate::drawing::Anchor;
 use kumochi_shell_core::platform::host::HostId;
 
-use crate::platform::shell::peek::{DockPicture, for_words};
+use crate::platform::shell::peek::{DockPicture, sized};
 use crate::platform::shell::seat::Perched;
 use crate::platform::shell::tray::Ticket as TrayTicket;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
@@ -66,8 +66,8 @@ enum Turn {
 #[derive(Clone, Copy)]
 enum Change {
     Display,
-    /// What the dock's words need: neither a display change nor the end of a drag.
-    Words,
+    /// What the dock is sized for: neither a display change nor the end of a drag.
+    Sizes,
     Present(Presentation),
     Admit(u64, Position),
     Preview(Preview),
@@ -194,7 +194,7 @@ impl DockUi {
         self.pointer.set(Some(g));
     }
 
-    /// Whether the dock's words need another area than it has, and the pointer lets it take that.
+    /// Whether the dock is sized for another area than it has, and the pointer lets it take that.
     fn outgrown(&self) -> bool {
         self.confirmed.is_some_and(|g| {
             let g = self.picture.current().place(g);
@@ -313,7 +313,7 @@ fn geometry(
 ) -> Option<DockGeometry> {
     DockGeometry::new(
         position,
-        for_words(presence::primary_work_area().ok()?),
+        sized(presence::primary_work_area().ok()?),
         presence::scale(window).ok()?,
         visibility,
     )
@@ -421,11 +421,11 @@ pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
     update(surface, window, Change::Display);
 }
 
-/// Fits the placed dock to what its words need, unless the pointer holds it; an open turn does so
+/// Fits the placed dock to what it is sized for, unless the pointer holds it; an open turn does so
 /// as it ends.
 fn place_again() {
     if !busy() {
-        current(Change::Words);
+        current(Change::Sizes);
     }
 }
 
@@ -450,8 +450,8 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
             Change::Preview(Preview::Settle(stamp)) => {
                 ui.pointer.settle(stamp);
             }
-            Change::Words if !ui.outgrown() => return Outcome::Done,
-            Change::Preview(Preview::Refresh) | Change::Words => {}
+            Change::Sizes if !ui.outgrown() => return Outcome::Done,
+            Change::Preview(Preview::Refresh) | Change::Sizes => {}
         }
         let shown = ui.read_shown(window);
         if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
@@ -556,7 +556,7 @@ fn with_dock(
         } else if let Some(preview) = PENDING_PREVIEW.take() {
             Change::Preview(preview)
         } else if held.as_ref().is_some_and(DockUi::outgrown) {
-            Change::Words
+            Change::Sizes
         } else {
             break;
         };
@@ -832,7 +832,7 @@ pub(super) mod tests {
     use super::super::keys::tests as keys;
     use super::super::tray::tests::NOTIFY;
     use super::*;
-    use crate::platform::shell::peek::taller_changed;
+    use crate::platform::shell::peek::sizes_changed;
     use crate::platform::shell::{KeyEffect, Pick};
 
     pub(super) const DOCK_SURFACE: SurfaceId = SurfaceId {
@@ -1237,7 +1237,7 @@ pub(super) mod tests {
 
     /// The peek's words need a card `taller` than usual.
     fn needs(taller: u16) {
-        assert!(taller_changed(taller));
+        assert!(sizes_changed(|sizes| sizes.taller = taller));
         place_again();
     }
 
@@ -1275,7 +1275,7 @@ pub(super) mod tests {
             assert_eq!(fitted(told), [0; 0], "a drop waits for its replay");
             preview(Preview::Settle(stamp));
             assert_eq!(fitted(told), [48]);
-            taller_changed(0);
+            sizes_changed(|sizes| sizes.taller = 0);
         });
     }
 
@@ -1289,7 +1289,7 @@ pub(super) mod tests {
             needs(24);
             drag_message(proxy, WM_RBUTTONUP, 209);
             assert_eq!(fitted(told), [24]);
-            taller_changed(0);
+            sizes_changed(|sizes| sizes.taller = 0);
         });
     }
 
@@ -1313,7 +1313,7 @@ pub(super) mod tests {
             TELL_LOSS.set(false);
             assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
             assert_eq!(fitted(&told), [24]);
-            taller_changed(0);
+            sizes_changed(|sizes| sizes.taller = 0);
         });
     }
 
@@ -1340,7 +1340,7 @@ pub(super) mod tests {
             ));
             assert_eq!(fitted(&told), [24]);
             assert_eq!(shown_opening(), opening, "the peek stays open");
-            taller_changed(0);
+            sizes_changed(|sizes| sizes.taller = 0);
         });
     }
 
