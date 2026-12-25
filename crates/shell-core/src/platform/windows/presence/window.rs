@@ -1,16 +1,21 @@
-use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RECT};
+use kumochi_protocol::geometry::monitor::{self, Monitor};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, POINT, RECT, TRUE};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint,
+    DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors,
+    GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MONITORINFOEXW, MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
-    WS_EX_TOPMOST,
+    EDD_GET_DEVICE_INTERFACE_NAME, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST,
+    IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetWindowPos, WS_EX_TOPMOST,
 };
+use windows::core::{BOOL, PCWSTR};
 
 use super::{WindowError, struct_size};
+use crate::presence::desktop::pointed_among;
 
 /// Moves `hwnd` to `[x, y, width, height]` in physical pixels, topmost, and shows it without
 /// activating it. `hwnd` must be the calling thread's own live window; this doesn't check.
@@ -132,6 +137,87 @@ fn monitor_info(monitor: HMONITOR) -> windows::core::Result<MONITORINFO> {
     Ok(info)
 }
 
+/// Where the pointer is, `[x, y]` in physical screen pixels, and the name of the monitor it's on, by
+/// which the screen worker checks that it is still the one there. None when Windows can't report
+/// either, or while the monitors change around the read, since another one could have taken the
+/// point's place.
+#[must_use]
+pub fn pointed() -> Option<([i32; 2], Option<DisplayId>)> {
+    pointed_among(monitors, || cursor_position().ok().map(PhysicalPoint))
+        .map(|(at, name)| (at.0, name))
+}
+
+/// Every monitor, read now; none when Windows can't list them or one leaves meanwhile. It can take
+/// milliseconds, so never on a thread that draws.
+#[must_use]
+pub fn monitors() -> Option<Vec<Monitor>> {
+    extern "system" fn list(monitor: HMONITOR, _: HDC, _: *mut RECT, listed: LPARAM) -> BOOL {
+        let listed =
+            std::ptr::with_exposed_provenance_mut::<Vec<HMONITOR>>(listed.0.cast_unsigned());
+        // SAFETY: Windows hands back `monitors`' own vector, on its thread, before the call below
+        // returns.
+        unsafe { &mut *listed }.push(monitor);
+        TRUE
+    }
+    let mut listed = Vec::<HMONITOR>::new();
+    let to = LPARAM((&raw mut listed).expose_provenance().cast_signed());
+    // SAFETY: `list` runs only during this call, while `listed` lives and nothing else uses it.
+    if !unsafe { EnumDisplayMonitors(None, None, Some(list), to) }.as_bool() {
+        return None;
+    }
+    listed.into_iter().map(named).collect()
+}
+
+// shortcut: a copy of the brain's `platform/windows/capture.rs::monitor_name`; share it once a
+// crate that reads displays sits under both.
+/// `monitor` as it is now, named in a release by its display device and the path of the first active
+/// monitor on it. A path that can't be read leaves the device alone; none for no monitor.
+fn named(monitor: HMONITOR) -> Option<Monitor> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = struct_size::<MONITORINFOEXW>();
+    // SAFETY: `info` is writable for the call and names its own, extended size.
+    if !unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) }.as_bool() {
+        return None;
+    }
+    let mut path = [0; 128];
+    for index in 0.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: struct_size::<DISPLAY_DEVICEW>(),
+            ..DISPLAY_DEVICEW::default()
+        };
+        // SAFETY: Windows ended `szDevice` with a NUL, and `device` is writable and names its own
+        // size.
+        let read = unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(info.szDevice.as_ptr()),
+                index,
+                &raw mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        };
+        if !read.as_bool() {
+            break;
+        }
+        if device.StateFlags.contains(DISPLAY_DEVICE_ACTIVE) {
+            path = device.DeviceID;
+            break;
+        }
+    }
+    let RECT {
+        left,
+        top,
+        right,
+        bottom,
+    } = info.monitorInfo.rcMonitor;
+    Some(Monitor {
+        bounds: PhysicalRect {
+            origin: [left, top],
+            size: [right.abs_diff(left), bottom.abs_diff(top)],
+        },
+        name: monitor::name(&info.szDevice, &path),
+    })
+}
+
 /// Where the pointer is, `[x, y]` in physical screen pixels.
 ///
 /// # Errors
@@ -150,7 +236,21 @@ mod tests {
     };
     use windows::core::{PCWSTR, w};
 
-    use super::{shown, shown_topmost};
+    use super::{monitors, primary_monitor, shown, shown_topmost};
+
+    /// The main monitor is always at the origin. Mutation: list the monitors without their names.
+    #[test]
+    fn the_monitors_are_listed_where_they_are_with_their_names() {
+        let listed = monitors().expect("Windows lists its monitors");
+        let main: Vec<_> = (listed.iter())
+            .filter(|monitor| monitor.bounds.origin == [0, 0])
+            .collect();
+        let [main] = main[..] else {
+            panic!("one main monitor: {listed:?}");
+        };
+        assert_eq!(main.bounds.size, primary_monitor().expect("read").0);
+        assert!(listed.iter().all(|monitor| monitor.name.is_some()));
+    }
 
     #[test]
     fn a_hidden_or_destroyed_window_reads_back_as_not_shown() {

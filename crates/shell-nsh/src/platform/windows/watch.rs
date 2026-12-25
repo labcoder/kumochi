@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use async_channel::Sender;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::monitor::Monitor;
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::presence;
 use kumochi_shell_core::platform::screen_watch::{
     Changed, MouseTriggers, ScreenSources, Sources, Unstarted,
@@ -134,8 +135,14 @@ impl crate::platform::Watch for super::Windows {
     const INPUT_COUNTER: Option<fn() -> i64> = Some(presence::performance_counter);
     const RELEASE_COUNTER: Option<fn() -> i64> = Self::INPUT_COUNTER;
 
+    const MONITORS: Option<fn() -> Option<Vec<Monitor>>> = Some(presence::monitors);
+
     fn cursor() -> Option<PhysicalPoint> {
         presence::cursor_position().ok().map(PhysicalPoint)
+    }
+
+    fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
+        presence::pointed().map(|(at, name)| (ReleasePointer(PhysicalPoint(at)), name))
     }
 
     fn primary_display() -> Option<(PhysicalRect, f32)> {
@@ -163,6 +170,14 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
 
     use super::*;
+
+    /// A typed press reads both together. Mutation: leave `pointed` at its default, which names none.
+    #[test]
+    #[ignore = "reads the real pointer, so needs an unlocked desktop: cargo test -p kumochi-shell-nsh -- --ignored a_typed_press_names_the_monitor_under_the_pointer"]
+    fn a_typed_press_names_the_monitor_under_the_pointer() {
+        let pointed = <crate::platform::windows::Windows as crate::platform::Watch>::pointed();
+        assert!(matches!(pointed, Some((_, Some(_)))), "{pointed:?}");
+    }
 
     #[test]
     fn the_ui_acknowledges_the_synchronous_source_result_and_stops_if_the_pump_is_gone() {
