@@ -62,6 +62,8 @@ struct Shown {
     /// The frame the latest move took the sheet to, where the system took it.
     placed: Signal<Option<[i32; 4]>>,
     puffs: Signal<Puffs>,
+    /// The boxes hidden while the last puff's picture can still be in them.
+    covered: Signal<[bool; 3]>,
     /// The light each puff was last drawn in.
     words: [Signal<Words>; 3],
     /// The refresh rate of the display the sheet is on, if it tells.
@@ -106,6 +108,13 @@ struct Behind {
     turns: Turns,
     /// The next frame, asked for once in each while a puff is out. A pose can step this between two.
     next: Option<Answer<Instant>>,
+    /// The frame asked for has begun since the last step.
+    came: bool,
+    /// For how many frames each box can still hold the picture of a puff that went, since a box moves
+    /// a frame or two before it is shaded. A new puff's box is hidden meanwhile, and its own picture
+    /// takes as long. shortcut: a renderer that falls further behind can still show the old one;
+    /// upgrade to a word from it if one is seen.
+    stale: [u8; 3],
     /// The cloud he was last shown as, in the sheet's points, which covers a puff.
     body: Cloud,
     window: Option<WindowRef>,
@@ -165,6 +174,15 @@ impl Behind {
         // Sampled with no sheet too, which is what ages them out.
         let puffs = self.trail.sample(now, self.body, look);
         self.show(now, puffs);
+        // With none asked for, a step says nothing about a frame.
+        if std::mem::take(&mut self.came) {
+            self.stale = self.stale.map(|frames| frames.saturating_sub(1));
+        }
+        let shows = self.shown.puffs.get_untracked();
+        let covered = [0, 1, 2].map(|i| self.stale[i] > 0 && shows[i].is_some());
+        if self.shown.covered.get_untracked() != covered {
+            self.shown.covered.set(covered);
+        }
         if !held && !self.trail.has_puffs() {
             self.close();
         }
@@ -183,12 +201,13 @@ impl Behind {
 
     /// Ready once the frame asked for has begun, or with none asked for.
     fn framed(&mut self, waiting: &mut Context<'_>) -> Poll<()> {
-        if let Some(next) = &mut self.next
-            && Pin::new(next).poll(waiting).is_pending()
-        {
-            return Poll::Pending;
+        if let Some(next) = &mut self.next {
+            if Pin::new(next).poll(waiting).is_pending() {
+                return Poll::Pending;
+            }
+            self.next = None;
+            self.came = true;
         }
-        self.next = None;
         Poll::Ready(())
     }
 
@@ -277,6 +296,9 @@ impl Behind {
             if !self.turns.due[i] && next[i].is_some() == was[i].is_some() {
                 continue;
             }
+            if next[i].is_none() && was[i].is_some() {
+                self.stale[i] = 3;
+            }
             self.turns.changed[i] = Some(now);
             puffs[i] = next[i];
             // His light changes with every pose, and nothing here redraws for it once it is gone.
@@ -308,6 +330,7 @@ pub(super) fn behind(
         display: signal(None),
         placed: signal(None),
         puffs: signal(Puffs::default()),
+        covered: signal([false; 3]),
         words: [(); 3].map(|()| signal(picture.words.get_untracked())),
         hertz: signal(None),
     };
@@ -332,6 +355,8 @@ pub(super) fn behind(
         trail: Trail::default(),
         turns: Turns::default(),
         next: None,
+        came: false,
+        stale: [0; 3],
         body: Cloud {
             centre: Vec2::default(),
             width: 0.0,
@@ -514,6 +539,7 @@ fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> V
     let last = Cell::new(Vec2::default());
     view()
         .absolute()
+        .opacity(move || f32::from(u8::from(!shown.covered.with(|all| all[i]))))
         .style_with(move |style| {
             let [width, height] = BOX_POINTS;
             // The box moves a frame or two before it is shaded, so one that ends stays put.
