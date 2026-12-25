@@ -112,11 +112,14 @@ pub struct Shapes {
     kumo_body: Body,
 }
 
-/// The usable desktop and, where a dock may sit over the menu, the primary display's top.
+/// The usable desktop, where a dock may sit over the menu the primary display's top, and the
+/// height the peek's card needs over its usual one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DockArea {
     pub work: [i32; 4],
     pub top: Option<DisplayTop>,
+    /// In logical pixels, for the lines a wrapped shortcut hint adds.
+    pub taller: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +140,10 @@ impl DisplayTop {
 
 impl From<[i32; 4]> for DockArea {
     fn from(work: [i32; 4]) -> Self {
-        Self { work, top: None }
+        Self {
+            work,
+            ..Self::default()
+        }
     }
 }
 
@@ -184,10 +190,11 @@ impl Position {
         let right = x.checked_add(width)?;
         y.checked_add(height)?;
         let (edge, permille) = self.edge_place();
+        let tall = 92.0 + f64::from(area.taller);
         let (span, depth, card_span, card_depth, card_inset) = match edge {
-            DockEdge::Top => (width, height, 340.0, 92.0, 64.0),
-            DockEdge::Bottom => (width, height, 340.0, 92.0, 30.0),
-            DockEdge::Left | DockEdge::Right => (height, width, 92.0, 340.0, 30.0),
+            DockEdge::Top => (width, height, 340.0, tall, 64.0),
+            DockEdge::Bottom => (width, height, 340.0, tall, 30.0),
+            DockEdge::Left | DockEdge::Right => (height, width, tall, 340.0, 30.0),
         };
         let scale = f64::from(scale);
         let px = |dp: f64| rounded(dp * scale);
@@ -529,6 +536,42 @@ mod tests {
         Permille::new(value).expect("a test permille is within the span")
     }
 
+    /// Mutations: leave the card at its usual height; grow it over the work area; move its top.
+    #[test]
+    fn a_wrapped_hint_makes_the_card_taller_inside_the_work_area() {
+        let work = [0, 0, 1280, 720];
+        let sides = [
+            Position::TopCenter,
+            Position::BottomCenter,
+            Position::MiddleLeft,
+            Position::MiddleRight,
+        ];
+        for position in sides {
+            let at = |taller| {
+                let area = DockArea {
+                    taller,
+                    ..work.into()
+                };
+                position.peek_shapes(area, 2.0).expect("fits")
+            };
+            let (usual, wrapped, most) = (at(0), at(24), at(u16::MAX));
+            assert_eq!(usual.card.rect[2..], [680, 184]);
+            assert_eq!(wrapped.card.rect[2..], [680, 232], "{position:?}");
+            assert_eq!(wrapped.panel, usual.panel);
+            let [_, y, _, height] = most.card.rect;
+            assert!(y >= 0 && y + height <= 720, "{position:?}: {most:?}");
+        }
+        let top = |taller| {
+            let area = DockArea {
+                taller,
+                ..work.into()
+            };
+            let shapes = Position::TopCenter.peek_shapes(area, 2.0);
+            shapes.expect("fits").card.rect[1]
+        };
+        assert_eq!(top(24), top(0));
+    }
+
     /// A Mac's window sits only on whole logical pixels: `AppKit` floors a frame's half point,
     /// so a dock laid out on an odd pixel at 2x never read back where it was asked and its drag
     /// ended (OSC-1746). The areas, in logical pixels: the display that was seen on, with the
@@ -553,6 +596,7 @@ mod tests {
                         width: width * scale,
                         cutout: cutout.map(|housing| housing.map(|side| side * scale)),
                     }),
+                    ..DockArea::default()
                 };
                 let named = [
                     Position::TopLeft,

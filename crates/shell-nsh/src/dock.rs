@@ -8,10 +8,11 @@ use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::element::{
     AdaptiveColor, BoxShadow, Memo, NativeView, ParentElement, Signal, Styled, View, color, effect,
-    px, signal, spawn, timer_until, untracked, view,
+    px, run_on_main_thread, signal, spawn, timer_until, untracked, view,
 };
 use nsh_core::time::now;
 
+use crate::platform::shell::peek::taller_changed;
 use crate::platform::shell::pull::KumoPull;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Dock, Os};
@@ -150,6 +151,13 @@ pub(super) fn content(
             card::ground(reveal, backdrop),
             pill,
             card::contact(geometry, reveal),
+            card::measured_hint(geometry, copy, |taller| {
+                drop(run_on_main_thread(move || {
+                    if taller_changed(taller) {
+                        Os::place_again();
+                    }
+                }));
+            }),
         ])
         .children(kumo::view::on_peek(
             facts,

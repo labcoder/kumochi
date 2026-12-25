@@ -221,6 +221,10 @@ impl crate::platform::Dock for super::Mac {
         super::dock::present(want);
     }
 
+    fn place_again() {
+        super::dock::displays_changed();
+    }
+
     fn settle(id: u64) {
         super::dock::settle(id);
     }

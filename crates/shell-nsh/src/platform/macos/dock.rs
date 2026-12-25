@@ -19,7 +19,7 @@ use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
 use crate::drawing::Anchor;
-use crate::platform::shell::peek::DockPicture;
+use crate::platform::shell::peek::{DockPicture, for_words};
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 thread_local! {
@@ -467,7 +467,7 @@ fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, 
     let work = desktop::primary_work_area(mtm).ok()?;
     let geometry = placing(
         position,
-        work.area,
+        for_words(work.area),
         f32::from(u16::try_from(work.scale).ok()?),
     )?;
     let primary = f64::from(work.primary_height);
@@ -532,6 +532,7 @@ mod tests {
                 width: 2000,
                 cutout: None,
             }),
+            ..DockArea::default()
         };
         let g = placing(Position::TopCenter, area, 1.0).expect("fits");
         assert_eq!(g.shapes.pill().rect, [968, 0, 64, 6]);
@@ -551,6 +552,7 @@ mod tests {
                     width: 2880,
                     cutout: Some([1300, 1580, 64]),
                 }),
+                ..DockArea::default()
             };
             let at = |position| placing(position, area, 2.0).expect("fits").shapes;
             let center = at(Position::TopCenter);
@@ -968,6 +970,7 @@ mod tests {
                 width: 3456,
                 cutout: Some([1542, 1912, 64]),
             }),
+            ..DockArea::default()
         };
         let across = (0..3456).map(|x| [x, 166]);
         let down = (66..2234).map(|y| [130, y]);
@@ -986,6 +989,7 @@ mod tests {
                 width: 2560,
                 cutout: None,
             }),
+            ..DockArea::default()
         };
         swept(area, [1280, 10], (48..1342).map(|y| [10, y]));
     }
@@ -998,6 +1002,7 @@ mod tests {
                 width: 1600,
                 cutout: None,
             }),
+            ..DockArea::default()
         };
         swept(area, [800, 10], (48..1102).map(|y| [10, y]));
     }
