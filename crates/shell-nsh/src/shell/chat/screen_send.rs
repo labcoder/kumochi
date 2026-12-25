@@ -270,11 +270,11 @@ impl Shell {
         };
         let pair = self.open_session().map(|session| session.generation());
         let t_qpc = self.counter.and_then(|read| u64::try_from(read()).ok());
-        let pointed = match &self.scenes {
+        let aim = match &self.scenes {
             Scenes::Drawn(drawings) => (drawings.pointed)(),
             Scenes::Refused(_) => None,
         };
-        let (Some(pair), Some(t_qpc), Some((pointer, display))) = (pair, t_qpc, pointed) else {
+        let (Some(pair), Some(t_qpc), Some((pointer, display))) = (pair, t_qpc, aim) else {
             let text = Some(Text::TypedScreenFailed);
             return self.chat.0.borrow_mut().unsent(owed, source.editor, text);
         };

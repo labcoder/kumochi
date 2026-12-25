@@ -765,7 +765,7 @@ fn a_1x_display_beside_a_2x_one_is_captured_at_96_dpi() {
     let mut capturer = capturer(&fake);
     let deadline = Deadline::new(Instant::now() + LONG, fake.stamp, left);
     let mut frame = RawFrame::default();
-    let (acquired, captured) = capturer
+    let (acquired, shown) = capturer
         .capture_display(
             PhysicalPoint([9, 1]),
             DisplayId::new(6),
@@ -775,7 +775,7 @@ fn a_1x_display_beside_a_2x_one_is_captured_at_96_dpi() {
             &mut frame,
         )
         .expect("a frame");
-    assert_eq!((acquired.dpi, captured), (96, bounds));
+    assert_eq!((acquired.dpi, shown), (96, bounds));
     assert_eq!(fake.counts(), [2, 1, 1, 1]);
 }
 
