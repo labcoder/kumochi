@@ -42,7 +42,7 @@ use nsh_core::{
 
 use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
 use super::*;
-use crate::platform::chat_view::{Conversation, tests::stored_chat};
+use crate::platform::chat_view::Conversation;
 use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::quit_question::QuitQuestion;
@@ -865,6 +865,12 @@ fn on(tab: Tab, state: ViewState) -> AnyElement {
 
 /// A panel on a chat whose one message is of `kind`.
 fn chat(kind: PageEventKind) -> ViewState {
+    let chat = history(&[(kind, "What changed?")]);
+    ViewState::with_chat(Conversation::new(chat), None)
+}
+
+/// A chat whose page holds these events, oldest first.
+fn history(events: &[(PageEventKind, &str)]) -> Chat {
     const MAIN: ThreadId = ThreadId(2);
     let chat = Chat::default();
     chat.fixture_update(|threads, runs| {
@@ -885,26 +891,30 @@ fn chat(kind: PageEventKind) -> ViewState {
                 _ => None,
             })
             .expect("the first Chat page was requested");
-        let event = PageEvent {
-            id: EventId(1),
-            created_ms: 0,
-            run: None,
-            kind,
-            text: "What changed?".into(),
-            cut: false,
-            written: false,
-        };
+        let mut events: Vec<_> = (1..)
+            .zip(events)
+            .map(|(id, (kind, text))| PageEvent {
+                id: EventId(id),
+                created_ms: 0,
+                run: None,
+                kind: kind.clone(),
+                text: (*text).into(),
+                cut: false,
+                written: false,
+            })
+            .collect();
+        events.reverse();
         threads.receive(
             DataToShell::Page {
                 request,
                 thread: MAIN,
-                events: vec![event],
+                events,
                 next: None,
             },
             1,
         );
     });
-    ViewState::with_chat(Conversation::new(chat), None)
+    chat
 }
 
 /// A button is never shorter than its words, and at 100% text it is the height it was drawn at. An
@@ -1049,7 +1059,7 @@ const ANSWER: &str = "Made-up answer.";
 /// A chat of one message of `kind` and its answer. The message's repeat was refused, or for Ask
 /// again would go to a cloud model, and says so.
 fn answered(kind: PageEventKind, repeat: Option<RepeatHow>) -> Chat {
-    let chat = stored_chat(&[
+    let chat = history(&[
         (kind, "What changed?"),
         (PageEventKind::AssistantText, ANSWER),
     ]);
