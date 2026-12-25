@@ -124,7 +124,7 @@ fn a_picture_with_words_sent_on_appends_choice_tags() {
         (
             ScreenChoice::ScreenSentOn(release, luna),
             &[
-                1, 1, 5, 3, 5, 6, 14, 16, 1, 0, 4, b'l', b'u', b'n', b'a', 0, 1, b'x',
+                1, 1, 5, 3, 5, 6, 14, 16, 1, 1, 1, 0, 4, b'l', b'u', b'n', b'a', 0, 1, b'x',
             ],
         ),
     ] {
@@ -555,13 +555,14 @@ fn a_held_screens_outcome_appends_a_redacted_control_tag() {
         ScreenClass::TooLarge,
         ScreenClass::Changed,
         ScreenClass::ModelCantSee,
+        ScreenClass::Mirrored,
     ]
     .into_iter()
     .enumerate()
     {
         assert_eq!(
             postcard::to_allocvec(&class).expect("encodes"),
-            [u8::try_from(index).expect("seven classes")]
+            [u8::try_from(index).expect("eight classes")]
         );
         outcomes.push((HeldScreen::NotIncluded(class), 8));
     }
@@ -919,7 +920,9 @@ fn a_pointer_path_holds_at_most_2048_points() {
 
 #[test]
 fn visible_release_appends_a_bounded_content_free_control_tag() {
-    use crate::geometry::{DisplayRef, PhysicalRect, VisiblePath, VisiblePoint, VisibleTrail};
+    use crate::geometry::{
+        DisplayId, DisplayRef, PhysicalRect, VisiblePath, VisiblePoint, VisibleTrail,
+    };
     use std::num::NonZeroU8;
 
     let corner = PhysicalPoint([i32::MIN, i32::MAX]);
@@ -933,6 +936,7 @@ fn visible_release_appends_a_bounded_content_free_control_tag() {
         t_qpc: u64::MAX,
         excluded_qpc: u64::MAX,
         pointer: ReleasePointer(corner),
+        display: DisplayId::new(u64::MAX),
         ink: Box::new(VisibleTrail {
             display: DisplayRef(PhysicalRect {
                 origin: corner.0,
@@ -944,8 +948,8 @@ fn visible_release_appends_a_bounded_content_free_control_tag() {
     };
     let payload = postcard::to_allocvec(&message).unwrap();
     assert_eq!(payload[0], 48);
-    round_trip(&message, Pipe::Control, 22_602);
-    redacted(&message, Direction::ToBrain, "ScreenReleaseVisible", 22_602);
+    round_trip(&message, Pipe::Control, 22_613);
+    redacted(&message, Direction::ToBrain, "ScreenReleaseVisible", 22_613);
     assert!(!format!("{message:?}").contains(&i32::MIN.to_string()));
     assert!(!format!("{sample:?}").contains("255"));
     assert!(postcard::from_bytes::<ControlToBrain>(&payload[..payload.len() - 1]).is_err());
@@ -1101,6 +1105,7 @@ fn typed_release(t_qpc: u64, pointer: [i32; 2], notice: u64) -> super::TypedRele
         t_qpc,
         excluded_qpc: t_qpc + 1,
         pointer: ReleasePointer(PhysicalPoint(pointer)),
+        display: crate::geometry::DisplayId::new(notice),
         notice: super::NoticeRevision(std::num::NonZeroU64::new(notice).expect("nonzero")),
     }
 }
@@ -1122,7 +1127,7 @@ fn a_typed_screen_appends_choice_tag_two_and_refuses_a_zero_notice() {
     let screen = ScreenChoice::Screen(Box::new(typed_release(5, [7, 8], 1)));
     for (screen, bytes) in [
         (include, &[1, 1, 1, 2, 0, 1, b'x'][..]),
-        (screen, &[1, 1, 2, 3, 5, 6, 14, 16, 1, 0, 1, b'x']),
+        (screen, &[1, 1, 2, 3, 5, 6, 14, 16, 1, 1, 1, 0, 1, b'x']),
     ] {
         assert_eq!(
             postcard::to_allocvec(&submit(screen.clone())).unwrap(),
@@ -1131,7 +1136,7 @@ fn a_typed_screen_appends_choice_tag_two_and_refuses_a_zero_notice() {
         assert_eq!(frame::decode::<DataToBrain>(bytes).unwrap(), submit(screen));
     }
     assert!(matches!(
-        frame::decode::<DataToBrain>(&[1, 1, 2, 3, 5, 6, 14, 16, 0, 0, 1, b'x']),
+        frame::decode::<DataToBrain>(&[1, 1, 2, 3, 5, 6, 14, 16, 1, 1, 0, 0, 1, b'x']),
         Err(frame::FrameError::Malformed(_))
     ));
     let largest = DataToBrain::TextSubmit {
@@ -1141,6 +1146,7 @@ fn a_typed_screen_appends_choice_tag_two_and_refuses_a_zero_notice() {
             t_qpc: u64::MAX,
             excluded_qpc: u64::MAX,
             pointer: ReleasePointer(PhysicalPoint([i32::MIN, i32::MAX])),
+            display: crate::geometry::DisplayId::new(u64::MAX),
             notice: super::NoticeRevision(std::num::NonZeroU64::MAX),
         })),
         thread: Some(ThreadId(u64::MAX)),

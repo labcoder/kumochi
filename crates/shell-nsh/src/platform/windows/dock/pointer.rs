@@ -1422,6 +1422,7 @@ pub(super) mod tests {
                             gesture,
                             cancelled,
                             pointer: None,
+                            display: None,
                             ..
                         },
                     ..

@@ -200,7 +200,7 @@ own model, is noticed later and may leave no line.
 
 A hold says nothing more about the screenshot while you hold, unless the model doesn't support
 screenshots: then the dock's panel says so from the start. If the screenshot couldn't be included, the dock's panel says why: the screen wasn't ready, the display changed, the
-screenshot was too large, the model doesn't support screenshots, or you turned the setting off
+display is mirrored and can't be captured yet, the screenshot was too large, the model doesn't support screenshots, or you turned the setting off
 during the hold. Turning the setting off while a screenshot is waiting to be sent withdraws it.
 
 In chat history, a small screen icon under your message means a screenshot may have gone with it.

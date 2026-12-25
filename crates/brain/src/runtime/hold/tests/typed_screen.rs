@@ -1,7 +1,7 @@
 //! A typed turn that asks for the screen: its checks in order, its thread's recipient read
 //! first, its capture and its closers, and its picture handed to its turn.
 
-use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{ConnectionKind, LeaseGeneration, ModelSlug, TypedRelease};
 
 use super::*;
@@ -9,6 +9,9 @@ use crate::context::{PictureRecipient, Route};
 use crate::coordinator::{CaptureKey, TypedKey, TypedSnapshot, TypedTurn};
 use crate::runtime::hold::screen::{Outcome, ScreenEvent};
 use crate::screen::Generation;
+
+/// The display a typed release names.
+const DISPLAY: Option<DisplayId> = DisplayId::new(5);
 
 /// A brain whose default model, `gpt-6-sol`, takes images, with the screen shown and typed screen
 /// turns switched on, and a link whose shell output the test owns.
@@ -69,6 +72,7 @@ impl Desk {
                 t_qpc,
                 excluded_qpc: excluded,
                 pointer: ReleasePointer(PhysicalPoint([0, 0])),
+                display: DISPLAY,
                 notice: self.brain.holds.notice.unwrap(),
             }),
             sent_on: None,
@@ -160,10 +164,12 @@ impl Desk {
         refused
     }
 
-    /// Turn `turn`'s capture asked the worker for the display, and its frame was retired.
+    /// Turn `turn`'s capture asked the worker for the display its release named, and its frame was
+    /// retired.
     async fn retired(&mut self, turn: u32) {
         let (_, request) = self.rig.next().await;
-        assert!(matches!(request, Request::Display { .. }), "{request:?}");
+        let named = matches!(request, Request::Display { display, .. } if display == DISPLAY);
+        assert!(named, "{request:?}");
         let release = crate::screen::release_next(&mut self.rig, typed_key(turn));
         tokio::time::timeout(Duration::from_secs(5), release)
             .await
@@ -963,6 +969,7 @@ async fn hold_and_typed_captures_exclude_each_other() {
     screen_hold(&mut desk.brain, KEY, ScreenPart::Armed);
     let aim = crate::runtime::hold::screen::Aim {
         point: PhysicalPoint([0, 0]),
+        display: None,
         excluded: 0,
         ink: kumochi_protocol::geometry::PointerPath(Vec::new()).into(),
     };

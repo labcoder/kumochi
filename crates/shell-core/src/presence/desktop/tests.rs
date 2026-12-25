@@ -1,6 +1,6 @@
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
-use super::{Desktop, Display, Screen, UnsupportedLayout};
+use super::{Desktop, Display, Screen, UnsupportedLayout, steady};
 use crate::presence::geometry::peek::DisplayTop;
 
 fn screen(id: u32, origin: [f64; 2], points: [f64; 2], pixels: [usize; 2]) -> Screen {
@@ -307,4 +307,23 @@ fn the_leftmost_pixel_of_the_signed_range_is_a_point() {
     let desktop = Desktop::map(&[BUILT_IN, far]).unwrap();
     let (display, point) = desktop.physical([-1_073_741_824.0, 10.0]).unwrap();
     assert_eq!((display.id, point), (2, PhysicalPoint([i32::MIN, 20])));
+}
+
+/// Another display that takes the first one's place as the pointer is read leaves no answer: the
+/// pointer belongs to the first and the point to the other. Mutations: read the arrangement only
+/// after the pointer, as before; only before it.
+#[test]
+fn a_pointer_is_placed_only_on_displays_that_stayed_the_same_around_its_read() {
+    let other = Screen { id: 7, ..BUILT_IN };
+    let taken = std::cell::Cell::new(false);
+    let read = |changes: bool| {
+        taken.set(false);
+        let arrangement = || Some(if taken.get() { [other] } else { [BUILT_IN] });
+        steady(arrangement, || {
+            taken.set(changes);
+            Some([10.0, 10.0])
+        })
+    };
+    assert_eq!(read(false), Some(([BUILT_IN], [10.0, 10.0])));
+    assert_eq!(read(true), None);
 }

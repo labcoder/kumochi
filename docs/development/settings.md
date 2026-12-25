@@ -212,7 +212,8 @@ before new saves are available. A late answer from another generation is ignored
 The **Max frame rate** radio group sends its choice at once and checks the newest queued choice
 right away, before the brain answers. Its slot in the FIFO belongs to no field, so its answer
 completes no field and its refusal marks none. Choosing the current value sends nothing.
-See [frame rate](frame-rate.md).
+NativeShell's row is a dropdown: it keeps a refusal's reason (`frame_rate_error`), a send the link
+refused included, and says Saving… while any of its writes is out. See [frame rate](frame-rate.md).
 
 The Voice tab adds SpeechInput's existing `SetSttUnload` preference to the same settings FIFO.
 One idle-policy write may be pending; its requested radio stays selected with Saving… while

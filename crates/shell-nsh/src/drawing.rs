@@ -15,7 +15,9 @@ use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::StartMode;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, TrailSample, WindowRef};
+use kumochi_protocol::geometry::{
+    DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer, TrailSample, WindowRef,
+};
 use kumochi_protocol::message::{GestureId, Look};
 use kumochi_render::limits::{PICTURES, ROUND_POINTS, SINK_EVENTS};
 use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
@@ -282,6 +284,8 @@ pub(crate) struct Drawings {
     pub(crate) cursor: Box<dyn Fn() -> Option<(PhysicalPoint, Instant)>>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
     pub(crate) display_at: fn(PhysicalPoint) -> Option<(PhysicalRect, f32)>,
+    /// The pointer a typed release names, with its display.
+    pub(crate) pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>,
     /// The presenter's screen sources, as asks for the UI thread.
     relay: marks::Relay,
     /// The hold whose release the screen watch was last told of.
@@ -352,6 +356,7 @@ impl Drawings {
             cursor: Box::new(|| Os::cursor().map(|point| (point, Instant::now()))),
             primary: Os::primary_display,
             display_at: Os::display_at,
+            pointed: Os::pointed,
             relay,
             watched: None,
         };

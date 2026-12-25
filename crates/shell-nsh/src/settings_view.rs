@@ -15,7 +15,7 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
     ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
-    scroll, view, when,
+    scroll, stored, view, when,
 };
 use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
@@ -25,8 +25,10 @@ use super::shell::chat::pick::PickInput;
 use super::shell::connections::{Input, Projection};
 use crate::platform::grants_view;
 use crate::platform::shell::GrantPress;
+use crate::platform::shell::tray::QuitAction;
 use crate::ui::dropdown::dropdown;
 use crate::ui::kumo::view::about_face;
+use crate::ui::question::on_section_key;
 use crate::ui::radio::card;
 use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
@@ -57,10 +59,10 @@ use crate::words::catalog;
 pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
 #[cfg(test)]
-pub(crate) use general::NameDisplay;
+pub(crate) use general::{FrameRateDisplay, NameDisplay};
 pub(crate) use general::{
     GeneralDisplay, GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput, TaskbarDisplay,
-    TaskbarSaveNotice,
+    TaskbarSaveNotice, TextField,
 };
 pub(crate) use privacy::{PrivacyDisplay, PrivacyPress};
 #[cfg(test)]
@@ -205,6 +207,33 @@ pub(super) fn content(
     let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
     let (clear, clear_confirmation) = privacy::consent(screen, visible, preference.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
+    let editing = stored(None::<TextField>);
+    // Ctrl+Tab and Ctrl+Shift+Tab step through the sections, wrapping, to the one then focused.
+    for (keys, step) in [("ctrl+tab", 1), ("ctrl+shift+tab", SECTIONS.len() - 1)] {
+        let select = select.clone();
+        let preference = preference.clone();
+        on_section_key(keys, move |_| {
+            // The working-task quit question is its own window, so no newer binding holds these.
+            let quitting = screen.with_untracked(|s| s.general.quit_action != QuitAction::Quit);
+            if !visible() || quitting {
+                return;
+            }
+            // Leaving takes the field in use away before its blur can save it.
+            if let Some(field) = editing.replace(None)
+                && let Some(generation) = displayed_generation.get_untracked()
+            {
+                let save = match field {
+                    TextField::Name(field) => GeneralPress::Name(field, NameInput::Save),
+                    TextField::Help => GeneralPress::Help(HelpInput::Save),
+                };
+                preference(generation, PreferencePress::General(save));
+            }
+            let at = SECTIONS.iter().position(|(shown, _)| *shown == section());
+            let (next, _) = SECTIONS[(at.unwrap_or_default() + step) % SECTIONS.len()];
+            select(next);
+            focus_section(refs, next);
+        });
+    }
     let recheck_microphone = preference.clone();
     effect(move || {
         if visible()
@@ -282,7 +311,7 @@ pub(super) fn content(
                                 appearance,
                                 generation,
                                 preference.clone(),
-                                focus_general,
+                                (editing, focus_general),
                             )
                             .into_element()
                         }

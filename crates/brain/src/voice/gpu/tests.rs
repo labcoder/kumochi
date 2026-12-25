@@ -20,7 +20,7 @@ use crate::supervise::fixture;
 #[cfg(windows)]
 use crate::voice::LoadReport;
 use crate::voice::Reports;
-use crate::voice::pump::Pump;
+use crate::voice::pump::{OutputMode, Pump};
 pub(crate) use crate::voice::resident::Command;
 use crate::voice::resident::{retire, track_loss};
 use crate::voice::supertonic::tests as supertonic;
@@ -854,6 +854,38 @@ async fn a_gpu_failure_before_any_sound_leaves_other_languages_to_supertonic_nev
         }
         rig.actor.abort();
     }
+}
+
+#[tokio::test]
+async fn a_failed_gpu_voice_leaves_the_next_one_its_whole_limit_for_a_first_sound() {
+    const FAILS_AFTER: Duration = Duration::from_millis(50);
+    let mut rig = fixture::start::<GpuVoice>();
+    let (commands, _events) = mpsc::unbounded_channel();
+    let ready = resident(&rig, &commands);
+    let (cpu, mut asked, _owner, _stops) = supertonic::resident();
+    let mut pump = pump().await;
+    pump.set_output(OutputMode::Conducted);
+    pump.set_supertonic(Some(&cpu));
+    let (run, segment) = (RunId(1), SegmentId(0));
+    pump.speak(run, segment, 44_100, "Hola.".into(), Spanish, Some(ready));
+    let first = pump.first_pcm_deadline().expect("the GPU's limit");
+    let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
+    tokio::time::sleep(FAILS_AFTER).await;
+    rig.reply(id, &VoiceReply::Refused(SpeakFailure::Native))
+        .await;
+    let _unanswered = timeout(WAIT, async {
+        tokio::select! {
+            heard = pump.next() => panic!("nothing has spoken: {heard:?}"),
+            request = asked.recv() => request.expect("a Supertonic Speak"),
+        }
+    })
+    .await
+    .expect("Supertonic is asked");
+    let second = pump.first_pcm_deadline().expect("Supertonic's limit");
+    assert!(second.at >= first.at + FAILS_AFTER);
+    assert_eq!(pump.expire_first_pcm(first), None);
+    assert_eq!(pump.first_pcm_deadline(), Some(second));
+    rig.actor.abort();
 }
 
 /// A reply's first sentence plays nothing until 0.4 s of it is made; the next one isn't held.

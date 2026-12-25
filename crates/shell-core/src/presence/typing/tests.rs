@@ -1,4 +1,4 @@
-use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
     AudioSession, DataToBrain, Incarnation, LeaseGeneration, NoticeRevision, Phase, RunId,
     ThreadId, TypedRelease, WorkingTask,
@@ -425,12 +425,13 @@ fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
     assert_eq!(ScreenCheck::take(&mut None, ticked, &Decision::Now), None);
     let pointer = ReleasePointer(PhysicalPoint([1, 2]));
     assert_eq!(
-        Ticked(moved).release(LeaseGeneration(4), 10, 11, pointer),
+        Ticked(moved).release(LeaseGeneration(4), 10, 11, pointer, DisplayId::new(5)),
         Pictured(TypedRelease {
             lease: LeaseGeneration(4),
             t_qpc: 10,
             excluded_qpc: 11,
             pointer,
+            display: DisplayId::new(5),
             notice: moved,
         })
     );
