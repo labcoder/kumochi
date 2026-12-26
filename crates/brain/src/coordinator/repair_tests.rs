@@ -178,6 +178,66 @@ fn after_error(mut core: Coordinator) -> Coordinator {
 }
 
 #[test]
+fn a_whole_later_key_refusal_keeps_its_cause_in_either_order() {
+    use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
+    use crate::connections::model::error::RejectionOrigin::Whole;
+    use crate::coordinator::{RefusedKey, SendKey};
+    use kumochi_protocol::Secret;
+    use zeroize::Zeroizing;
+
+    for key_first in [true, false] {
+        let mut core = admitted_key_round(vec![T]);
+        let grant = |core: &mut Coordinator| {
+            let key = super::super::engine_key(core, R);
+            core.handle(Input::SendReady {
+                key: SendKey::Build(key),
+                hold: None,
+            })
+            .unwrap();
+            key
+        };
+        grant(&mut core);
+        let mut core = after_error(core);
+        let key = grant(&mut core);
+        assert_eq!(key.round, 2);
+        let told = Input::KeyRefused(RefusedKey(
+            ConnectionTag(41),
+            Some((SendKey::Build(key), Whole)),
+        ));
+        let mut error =
+            ProviderFailure::answered(401, Secret::new(Zeroizing::new(Vec::new()))).unwrap();
+        error.origin = Whole;
+        let post = engine(
+            key,
+            TurnEvent::Finished(Finish::Failed(EngineFailure::Anthropic(
+                Anthropic::Provider(error),
+            ))),
+        );
+        let (first, last) = if key_first {
+            (told, post)
+        } else {
+            (post, told)
+        };
+        let effects = core.handle(first).unwrap();
+        let expected = RunEnd::Failed(Failure::Connection(HistoryFailure {
+            cause: HistoryFailureCause::AnthropicKeyRejected,
+            delivery: DeliveryProof::Unproven,
+        }));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Store(StoreOp::EndRun {end, ..}) if *end == expected)),
+            "{effects:?}"
+        );
+        if key_first {
+            assert_eq!(core.handle(last), Err(crate::coordinator::Stale));
+        } else {
+            assert_eq!(core.handle(last), Ok(Vec::new()));
+        }
+    }
+}
+
+#[test]
 fn no_retry_releases_answers_with_their_paragraphs_and_speech() {
     let marks = crate::test_support::Captured::default();
     let _capturing = marks.install();

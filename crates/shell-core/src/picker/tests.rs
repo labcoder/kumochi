@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
 
 use super::{Chip, Click, DefaultEntry, Key, Outcome, Pick, Picker, changed_line, chip};
 use crate::settings::Settings;
-use crate::strings::Strings;
+use crate::strings::{Strings, Text};
 
 fn info(slug: &str, name: &str, levels: &[Effort]) -> ModelInfo {
     ModelInfo {
@@ -74,6 +74,37 @@ const NOTHING: Outcome = Outcome {
 };
 
 #[test]
+fn the_chip_shows_the_level_that_would_be_sent_without_changing_the_choice() {
+    let mut settings = offered();
+    let wanted = choice("gpt-a", Max, ChatGpt);
+    assert!(matches!(
+        chip(&settings, Some(&wanted)),
+        Chip::Model {
+            effort: Some(Text::EffortHigh),
+            ..
+        }
+    ));
+    assert_eq!(wanted.effort, Max);
+    assert_eq!(
+        chip(&settings, Some(&choice("opus", Low, ClaudeCode))),
+        Chip::PickAnother
+    );
+    let key = ConnectionKind::AnthropicKey;
+    for levels in [&[][..], &[Low][..]] {
+        settings.set_models(key, vec![info("opus", "Opus", levels)]);
+        assert!(matches!(
+            chip(&settings, Some(&choice("opus", High, key))),
+            Chip::Model {
+                effort: Some(Text::EffortProviderDefault),
+                ..
+            }
+        ));
+    }
+    settings.set_models(ChatGpt, vec![info("gpt-a", "Luna", &[])]);
+    assert_eq!(chip(&settings, Some(&wanted)), Chip::PickAnother);
+}
+
+#[test]
 fn the_chip_names_an_offered_choice_and_asks_for_another_once_none_offers_it() {
     let mut settings = Settings::default();
     let luna = choice("gpt-a", High, ChatGpt);
@@ -87,15 +118,11 @@ fn the_chip_names_an_offered_choice_and_asks_for_another_once_none_offers_it() {
     let Chip::Model { name, effort } = chip(&settings, Some(&luna)) else {
         panic!("Luna is offered");
     };
-    assert_eq!((name.as_str(), effort), ("Luna", Some(High)));
-    let Chip::Model { name, effort } = chip(&settings, Some(&choice("plain", Low, ClaudeCode)))
-    else {
-        panic!("Plain is offered");
-    };
+    assert_eq!((name.as_str(), effort), ("Luna", Some(Text::EffortHigh)));
     assert_eq!(
-        (name.as_str(), effort),
-        ("Plain", None),
-        "Plain lists no levels"
+        chip(&settings, Some(&choice("plain", Low, ClaudeCode))),
+        Chip::PickAnother,
+        "Claude Code must list the requested level"
     );
     assert_eq!(
         chip(&settings, Some(&choice("gpt-a", High, ClaudeCode))),

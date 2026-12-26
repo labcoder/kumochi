@@ -31,7 +31,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use kumochi_protocol::message::{Effort, RunId, ThreadId, UserError};
+use kumochi_protocol::message::{ErrorKey, RunId, ThreadId, UserError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
@@ -180,7 +180,7 @@ impl SendGate {
     /// Waits for leave to send. A brain that's gone, or a coordinator that never answers
     /// because the round was dropped, means `Rebuild`: nothing is sent.
     pub async fn ask(&self) -> Answer {
-        self.ask_for(None, None).await
+        self.ask_for(None).await
     }
 
     /// As [`ask`](Self::ask), for a send whose lease is held for up to `hold` from now: one that
@@ -190,25 +190,15 @@ impl SendGate {
         expect(dead_code, reason = "C5b-1b's question round is the first caller")
     )]
     pub(crate) async fn ask_held(&self, hold: Duration) -> Answer {
-        self.ask_for(Some(hold), None).await
+        self.ask_for(Some(hold)).await
     }
 
-    pub(crate) async fn ask_anthropic(&self, effort: Option<Effort>) -> Answer {
-        self.ask_for(None, effort).await
-    }
-
-    async fn ask_for(&self, hold: Option<Duration>, effort: Option<Effort>) -> Answer {
+    async fn ask_for(&self, hold: Option<Duration>) -> Answer {
         let (answer, answered) = oneshot::channel();
         lock(&self.asks).push((self.key, answer));
-        let input = match effort {
-            Some(effort) => Input::AnthropicSendReady {
-                key: self.key,
-                effort,
-            },
-            None => Input::SendReady {
-                key: self.key,
-                hold,
-            },
+        let input = Input::SendReady {
+            key: self.key,
+            hold,
         };
         if self.inputs.send(input).is_err() {
             return Answer::Rebuild;
@@ -520,7 +510,9 @@ impl Finish {
             Self::ReceiptOrdered => FinishLog::of("receipt_ordered"),
             Self::Interrupted => FinishLog::of("interrupted"),
             Self::Failed(failure) => match failure {
-                EngineFailure::Provider => FinishLog::failed("provider"),
+                EngineFailure::Provider | EngineFailure::ClaudeProvider(_) => {
+                    FinishLog::failed("provider")
+                }
                 EngineFailure::Stream(Responses::Provider(error)) => FinishLog::refused(*error),
                 EngineFailure::Stream(failure) => FinishLog {
                     detail: Some(stream_kind(*failure)),
@@ -635,6 +627,8 @@ fn stream_kind(failure: crate::connections::model::error::Failure) -> &'static s
 pub enum EngineFailure {
     /// The engine's provider reported the round failed.
     Provider,
+    /// A failed Claude Code result with a known assistant error, still subject to the status check.
+    ClaudeProvider(ErrorKey),
     /// The Responses stream failed, was refused, or broke its rules.
     Stream(crate::connections::model::error::Failure),
     /// The Anthropic stream failed, was refused, or broke its rules.

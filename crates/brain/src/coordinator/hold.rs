@@ -636,7 +636,12 @@ impl Coordinator {
                 !hold.cancel.load(Ordering::SeqCst)
                     && !self.deleting_thread(run.thread)
                     && run.snapshot.as_ref() == Some(&hold.defaults)
-                    && self.answers(hold)
+                    && run.route.is_none_or(|route| {
+                        route.kind == hold.kind()
+                            && hold.arrived.get(route.kind) == Some(route.tag)
+                            && (route.kind != ConnectionKind::ChatGpt
+                                || route.tag == hold.defaults.connection)
+                    })
             })
         })
     }

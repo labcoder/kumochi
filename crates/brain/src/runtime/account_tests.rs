@@ -1933,6 +1933,7 @@ fn lists_same_slug(kind: kumochi_protocol::message::ConnectionKind) -> crate::co
                 display_name: kumochi_protocol::message::ModelName::new("Same").expect("name"),
                 supported_efforts: kumochi_protocol::message::EffortSet::new([
                     kumochi_protocol::message::Effort::Low,
+                    kumochi_protocol::message::Effort::High,
                 ]),
             }],
             trusted_draw: false,

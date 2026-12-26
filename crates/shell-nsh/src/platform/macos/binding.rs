@@ -11,6 +11,7 @@ use std::thread::LocalKey;
 
 use async_channel::Sender;
 use kumochi_shell_core::platform::host::HostId;
+use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -23,6 +24,7 @@ use nsh_platform_macos::{ComponentContext, Components, NativeComponent, native_v
 use objc2_quartz_core::CATransaction;
 
 use super::{dock, handle};
+use crate::platform::capture::{self, Held, Reply};
 use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
 use crate::platform::{DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, WINDOW_MARKER};
@@ -108,6 +110,42 @@ thread_local! {
     static PUFFS: RefCell<Option<NamedView>> = const { RefCell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
+}
+
+/// The capture lease's answer on the Mac. A capture here leaves the whole process out through
+/// its content filter, not one window at a time, so a cover changes no window, keeps nothing
+/// and puts nothing back: it says only what the slot's marker finds now. `found` is none while
+/// the slot has no marker, and else whether that marker sits in its window. A marker without its
+/// window fails, never `Read(None)`, which would free its slot and let the lease go on without it.
+fn covered(op: capture::Op, found: Option<bool>) -> Reply {
+    match (op, found) {
+        (capture::Op::Snapshot, None) => Reply::Read(None),
+        (capture::Op::Snapshot, Some(true)) => Reply::Read(Some(Held { life: 0 })),
+        (capture::Op::Restore, _) | (capture::Op::Exclude, Some(true)) => Reply::Done,
+        _ => Reply::Failed,
+    }
+}
+
+/// What `slot`'s marker finds: none without a marker, and else whether it sits in its window.
+fn found(slot: Slot, mtm: MainThreadMarker) -> Option<bool> {
+    let (named, window) = match slot {
+        Slot::Dock => {
+            let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
+            return DOCK.with_borrow(|life| {
+                let window = life.as_ref()?.view.window();
+                Some(apart(window, [host.as_ref()]).is_some())
+            });
+        }
+        Slot::Text => (&PANEL, panel(mtm)),
+        Slot::Threads => (&POPOUT, popout(mtm)),
+        Slot::Kumo => (&KUMO, kumo(mtm)),
+        Slot::Proxy | Slot::Status | Slot::Settings | Slot::Drawing | Slot::Onboarding => {
+            return None;
+        }
+    };
+    named
+        .with_borrow(Option::is_some)
+        .then_some(window.is_some())
 }
 
 /// Registers the dock's marker and the naming ones with the app's native components.
@@ -526,22 +564,54 @@ impl crate::platform::Surfaces for super::Mac {
         })
     }
 
-    /// Never `Read(None)`, which would free an unattached slot and let the lease go on with
-    /// nothing excluded.
-    fn exclude(
-        _slot: kumochi_shell_core::presence::exclusion::machine::Slot,
-        _op: crate::platform::capture::Op,
-        _held: Option<crate::platform::capture::Held>,
-    ) -> crate::platform::capture::Reply {
-        crate::platform::capture::Reply::Failed
+    /// Off the UI thread no marker can be read, so the ask fails.
+    fn exclude(slot: Slot, op: capture::Op, _held: Option<Held>) -> Reply {
+        match MainThreadMarker::new() {
+            Some(mtm) => covered(op, found(slot, mtm)),
+            None => Reply::Failed,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use kumochi_shell_core::presence::exclusion::machine::Slot;
-
     use super::*;
+    use crate::platform::Surfaces as _;
+    use crate::platform::capture::Op as Ask;
+
+    /// Mutations: answer `Read(None)` for a marker without its window; cover a slot whose marker
+    /// finds no window.
+    #[test]
+    fn a_cover_answers_only_for_a_window_its_slots_marker_finds() {
+        assert_eq!(covered(Ask::Snapshot, None), Reply::Read(None), "no marker");
+        assert_eq!(
+            covered(Ask::Snapshot, Some(false)),
+            Reply::Failed,
+            "a marker without its window keeps its slot"
+        );
+        assert!(matches!(
+            covered(Ask::Snapshot, Some(true)),
+            Reply::Read(Some(_))
+        ));
+        assert_eq!(covered(Ask::Exclude, Some(true)), Reply::Done);
+        for found in [None, Some(false), Some(true)] {
+            if found != Some(true) {
+                assert_eq!(covered(Ask::Exclude, found), Reply::Failed, "{found:?}");
+            }
+            // Nothing was changed, so a restore owes nothing, even for a window that is gone.
+            assert_eq!(covered(Ask::Restore, found), Reply::Done, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn an_ask_off_the_ui_thread_fails() {
+        for op in [Ask::Snapshot, Ask::Exclude, Ask::Restore] {
+            assert_eq!(
+                super::super::Mac::exclude(Slot::Dock, op, None),
+                Reply::Failed
+            );
+        }
+    }
 
     const ONE: SurfaceId = SurfaceId {
         slot: Slot::Dock,

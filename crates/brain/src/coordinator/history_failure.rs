@@ -33,7 +33,7 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
     let Some(cause) = cause.or_else(|| uncaused(failure, proof)) else {
         return Failure::Engine;
     };
-    let first = proof.or_else(|| turned_down(key, run, failure));
+    let first = proof.or_else(|| named_refusal(key, run, failure, cause));
     from_evidence(run, cause, first)
 }
 
@@ -59,15 +59,35 @@ fn uncaused(failure: &EngineFailure, proof: Option<DeliveryProof>) -> Option<His
     }
 }
 
-/// What history keeps for a 4xx that answered the whole upload but isn't a proven refusal: its
-/// status says the message needs a fix before it goes again, whatever became of its body.
-fn turned_down(key: BuildKey, run: &Run, failure: &EngineFailure) -> Option<DeliveryProof> {
+/// A stream or continuation can explain a failure but never prove the first request was refused.
+fn named_refusal(
+    key: BuildKey,
+    run: &Run,
+    failure: &EngineFailure,
+    cause: HistoryFailureCause,
+) -> Option<DeliveryProof> {
+    if matches!(
+        failure,
+        EngineFailure::ClaudeProvider(_) | EngineFailure::ClaudeSignedOut { .. }
+    ) {
+        return Some(DeliveryProof::Unproven);
+    }
     let (status, origin) = refusal(failure)?;
-    (key.round == 1
-        && run.progress.first_grant == Some(key)
-        && (400..500).contains(&status)
-        && origin == RejectionOrigin::AfterUpload)
-        .then_some(DeliveryProof::NotAccepted)
+    if status == 200 || (key.round > 1 && origin == RejectionOrigin::Whole) {
+        return Some(DeliveryProof::Unproven);
+    }
+    if key.round != 1
+        || run.progress.first_grant != Some(key)
+        || !(400..500).contains(&status)
+        || origin != RejectionOrigin::AfterUpload
+    {
+        return None;
+    }
+    Some(if cause.temporary() {
+        DeliveryProof::Unproven
+    } else {
+        DeliveryProof::NotAccepted
+    })
 }
 
 fn refusal(failure: &EngineFailure) -> Option<(u16, RejectionOrigin)> {
@@ -131,8 +151,21 @@ pub(super) fn cause(failure: &EngineFailure) -> Option<HistoryFailureCause> {
                 (Some(Code::InvalidUser), _) | (None | Some(Code::Other), 401) if attempt => {
                     HistoryFailureCause::ChatGptSignIn
                 }
+                _ if !attempt => return None,
+                (Some(Code::Unavailable), _) => HistoryFailureCause::ChatGptPlanOffline,
+                (Some(Code::NotEligible), _) => HistoryFailureCause::PlanUnavailable,
+                (Some(Code::NotAuthorized), _) => HistoryFailureCause::AccountMisconfigured,
+                (Some(Code::Unsupported | Code::RouteRefused), _) => {
+                    HistoryFailureCause::ChatGptUnsupported
+                }
+                (Some(Code::InvalidRequest), 200 | 400) => HistoryFailureCause::ChatGptInvalid,
                 _ => return None,
             }
+        }
+        EngineFailure::Anthropic(Anthropic::Provider(error))
+            if error.kind() == Kind::SpendLimit =>
+        {
+            HistoryFailureCause::AnthropicSpendLimit
         }
         EngineFailure::Anthropic(Anthropic::Provider(error))
             if belongs_to_attempt(error.status(), error.origin) =>
@@ -141,10 +174,26 @@ pub(super) fn cause(failure: &EngineFailure) -> Option<HistoryFailureCause> {
                 Kind::Authentication => HistoryFailureCause::AnthropicKeyRejected,
                 Kind::Credit => HistoryFailureCause::AnthropicCredit,
                 Kind::Retention => HistoryFailureCause::AnthropicRetention,
+                Kind::Billing => HistoryFailureCause::AnthropicBilling,
+                _ if !error.is_whole() && error.status() != 200 => return None,
+                Kind::Permission => HistoryFailureCause::AnthropicPermission,
+                Kind::RateLimited => HistoryFailureCause::AnthropicRateLimited,
+                Kind::Overloaded => HistoryFailureCause::AnthropicBusy,
+                Kind::TooLarge => HistoryFailureCause::AnthropicTooLarge,
+                Kind::InvalidRequest => HistoryFailureCause::AnthropicInvalid,
                 _ => return None,
             }
         }
         EngineFailure::ClaudeSignedOut { .. } => HistoryFailureCause::ClaudeCodeSignedOut,
+        EngineFailure::ClaudeProvider(key) => match key {
+            ErrorKey::ClaudeCodeAuth => HistoryFailureCause::ClaudeCodeAuth,
+            ErrorKey::ClaudeCodeAccess => HistoryFailureCause::ClaudeCodeAccess,
+            ErrorKey::ClaudeCodeBilling => HistoryFailureCause::ClaudeCodeBilling,
+            ErrorKey::ClaudeCodeRateLimited => HistoryFailureCause::ClaudeCodeRateLimited,
+            ErrorKey::ClaudeCodeInvalid => HistoryFailureCause::ClaudeCodeInvalid,
+            ErrorKey::ClaudeCodeOverloaded => HistoryFailureCause::ClaudeCodeOverloaded,
+            _ => return None,
+        },
         EngineFailure::Stream(Responses::Spent)
         | EngineFailure::Anthropic(Anthropic::Spent)
         | EngineFailure::Local(Local::Spent) => HistoryFailureCause::LiveBudgetSpent,
@@ -194,13 +243,15 @@ pub(super) fn from_evidence(
     Failure::Connection(HistoryFailure { cause, delivery })
 }
 
-/// The delivery a cause keeps when nothing proves it: a usage limit and a spent budget are
+/// The delivery a cause keeps when nothing proves it: usage and spending limits and a spent budget are
 /// session state, whatever became of the request, so they're saved as `Unproven`; any other
 /// cause stays generic.
 fn unproven(cause: HistoryFailureCause) -> Option<DeliveryProof> {
     matches!(
         cause,
-        HistoryFailureCause::ChatGptUsageLimit | HistoryFailureCause::LiveBudgetSpent
+        HistoryFailureCause::ChatGptUsageLimit
+            | HistoryFailureCause::AnthropicSpendLimit
+            | HistoryFailureCause::LiveBudgetSpent
     )
     .then_some(DeliveryProof::Unproven)
 }

@@ -1,7 +1,8 @@
 # macOS bundles
 
 A signed, provisioned bundle is the only way the brain gets its data protection keychain groups
-on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused. `cargo xtask
+on macOS: an unsigned or ad-hoc Cargo build can't hold them, so its shell opens but starts no
+brain, and its brain refuses before it makes or locks a data folder. `cargo xtask
 mac-bundle` builds that bundle for the Dev edition by default. It's for development on a Mac
 you've provisioned. `--beta` stages the distinct Release edition with a Developer ID Application
 certificate and two Release Developer ID profiles. That is packaging only: the Release shell and
@@ -44,8 +45,8 @@ The task signs both libraries, then signs the nested brain with a
 then signs the shell. It checks the signed constraint and both sealed file pins before the
 usual bare launch. No download, speech request or library load is part of packaging.
 This selects the brain's `speech-leaf-libraries` feature, which requires the pair. Omit
-`--speech-libraries` for the original empty control. Only the separate signed package
-test loads libraries, on the worker's first valid `Unload`.
+`--speech-libraries` for the original empty control. Only the explicitly run signed
+package and model tests load the libraries, on the first valid `Unload` or `Load`.
 Run the empty control when you change worker admission or shutdown; it needs no libraries.
 Run the signed package check when you change signing, packaging or the library checks.
 
@@ -91,8 +92,29 @@ It covers admission only, not the later package check. Record the first run befo
 repeats and compare it with the two-second admission deadline. Account for all fixture
 children before removing only the scratch directory created for this run. A failed run
 or group signal alone is not proof of cleanup; retain scratch until custody is confirmed.
-No shell launch, profile, credentials, model, microphone or network is involved.
+Neither check needs a shell launch, profile, credentials, model, microphone or network.
 Same-image exec ordering and lock recovery are separate checks.
+
+### Signed model loop
+
+Use the signed package checks and fresh scratch above. Before this run only, stage the four
+`VoicePart::SpeechInput` files under `$SIGNED_SPEECH_FIXTURE_SCRATCH/<Dev data folder>/models/speech-input`.
+Use `DATA_DIR` for this build, not a path under Application Support. Verify each size and SHA-256
+against `protocol::voice`. Use private 0700 folders and single-link 0400 regular files, all owned
+by this user with no ACL. No other writer may change the files or names during the run.
+
+```sh
+printf '%s  %s\n' "$approved_sha256" "$SIGNED_SPEECH_FIXTURE_BRAIN" | shasum -a 256 -c - &&
+cargo test --locked --offline -p kumochi-brain --features speech-leaf-libraries --test entry -- \
+  --ignored --exact speech_fixture_signed_model_round_trip --nocapture
+```
+
+The driver adds `--decode` after the scratch path. It requires
+`Decoded; Unloaded; reloaded; reaped; start-to-admitted-us=<micros>` and zero exit
+within 90 seconds: two 30-second loads, two parallel decode pairs, two 5-second unloads,
+two post-unload probes, admission and shutdown. This still times only admission.
+The [worker check](voice.md#the-speech-worker) uses synthetic silence and discards the
+results. It does not test recognition quality, microphone capture or product activation.
 
 ### Manual library-constraint omission check
 
@@ -256,6 +278,20 @@ flowchart LR
   whole group is stopped once and the task fails, so a prompt nobody answers doesn't hang it, and
   a pipe a helper outside the group keeps open fails it 2 s later. The Cargo build gets 30
   minutes the same way, so a hung build fails the task; only `date` isn't bounded.
+
+## Picture helper container
+
+The [dormant picture helper](processes.md#the-dormant-mac-picture-helper) isn't installed by
+this task. Its only entitlement is App Sandbox, never the brain's Keychain grants or sandbox
+inheritance. Its edition's `AppleIds::picture` names a separate, writable
+`~/Library/Containers/<identifier>` even if the worker writes no files itself.
+
+Removal (OSC-2037) must account for that container independently of whether the person keeps
+chats. Stop new starts, wait for exclusive use, then remove only the verified container for
+this edition without following links into the person's folders. If macOS needs consent,
+denies access or the worker is still alive, leave removal incomplete and tell the person
+what remains. Moving the app to the Trash does not prove the container is gone. The hosted
+test inventories it and leaves disposal to the runner, not an unsandboxed recursive delete.
 
 ## Notarization
 

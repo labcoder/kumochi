@@ -9,16 +9,13 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use super::super::mac_group::Group;
 use super::tests::exited_within;
 use super::{HelpersLock, Job, KillRefused, LeafLaunch, admit_helpers, faults};
 use crate::runtime::Stage;
 use crate::startup::parent_bound::gate::admitting;
 use crate::startup::parent_bound::{HelpersGate, joined};
 use crate::test_support::Scratch;
-
-#[path = "../../../../../tests/support/mac_group.rs"]
-mod mac_group;
-use mac_group::Group;
 
 const BOUND: Duration = Duration::from_secs(10);
 const SPEECH: &str = crate::SPEECH_WORKER;
@@ -175,6 +172,43 @@ async fn speech_fixture_confirms_loss_without_launching_a_replacement() {
         std::fs::read_to_string(image.with_file_name("starts")).unwrap(),
         "start\n"
     );
+    job.all_reaped().unwrap();
+}
+
+#[tokio::test]
+async fn speech_fixture_restarts_after_the_previous_leaf_has_been_reaped() {
+    use crate::speech::{Generation, SpeechError, SpeechSupervisor};
+    use crate::supervise::Dispatch;
+
+    let (_scratch, path, image) = fixture(
+        "restart-speech-leaf",
+        &format!(
+            "{ADMIT}marker=\"${{0%/*}}/started\"\nif [ -f \"$marker\" ]; then while read -r line; do :; done; exit 0; fi\n\
+             : > \"$marker\"\n/bin/dd bs=1 count=1 >/dev/null 2>/dev/null\nexit 1\n"
+        ),
+    );
+    let job = Arc::new(Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap());
+    let speech = SpeechSupervisor::start(image, Arc::clone(&job)).unwrap();
+    let mut exits = speech.exits();
+    assert_eq!(
+        speech.unload_owned(Generation(0)).await,
+        Err(SpeechError::WorkerLost)
+    );
+    let exit = tokio::time::timeout(BOUND, exits.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((exit.generation, exit.confirmed), (Generation(0), true));
+    let (send, mut dispatch) = tokio::sync::watch::channel(Dispatch::Pending);
+    tokio::select! {
+        result = dispatch.changed() => result.unwrap(),
+        _ = speech.load_tracked(PathBuf::new(), PathBuf::new(), send) => panic!("replacement never held the request"),
+    }
+    assert_eq!(*dispatch.borrow(), Dispatch::Dispatched(Generation(1)));
+    let ending = speech.ending();
+    job.refuse();
+    drop(speech);
+    assert!(ending.confirmed().await);
     job.all_reaped().unwrap();
 }
 

@@ -1,0 +1,1 @@
+{"type":"error","error":{"type":"rate_limit_error","message":"PRIVATE_SPEND_MARKER","details":{"error_code":"enforced_spend_limit_reached"}}}

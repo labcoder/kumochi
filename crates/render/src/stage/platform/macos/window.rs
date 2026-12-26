@@ -285,11 +285,15 @@ impl Window {
         STAGE.with_borrow(Remote::visible)
     }
 
-    /// Refused, with nothing changed: the Mac's capture leaves the whole shell process out
-    /// through its content filter, and until that capture is active nothing proves the cover.
-    #[expect(clippy::unused_self, reason = "the shared window's signature")]
+    /// Covered, with nothing changed and so nothing to put back: the Mac's capture leaves the
+    /// whole shell process out through its content filter, and main made the panel in it.
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the shared window's signature"
+    )]
     pub(crate) fn exclude(&self) -> Result<u32, Option<u32>> {
-        Err(None)
+        Ok(0)
     }
 
     /// True: no cover ever changed the panel.

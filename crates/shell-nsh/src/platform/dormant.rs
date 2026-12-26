@@ -410,7 +410,6 @@ mod tests {
         );
         for op in [Op::Snapshot, Op::Exclude, Op::Restore] {
             assert_eq!(Idle::exclude(Slot::Dock, op, None), Reply::Failed);
-            assert_eq!(Os::exclude(Slot::Dock, op, None), Reply::Failed);
         }
     }
 
