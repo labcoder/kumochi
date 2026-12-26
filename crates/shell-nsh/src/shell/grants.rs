@@ -167,8 +167,9 @@ impl Shell {
     }
 
     /// A press from `page`, taken only while that page is admitted and its section's claim holds.
-    /// An attempt it opens keeps both; the check read is admitted against them again, and the
-    /// section's end, if it reaches the pump first, ends the attempt before anything is asked.
+    /// An attempt it opens keeps both, also one that ended another row's attempt to open; the
+    /// check read is admitted against them again, and the section's end, if it reaches the pump
+    /// first, ends the attempt before anything is asked.
     pub(super) fn grant_pressed(&mut self, page: GrantPage, press: GrantPress) {
         match press {
             GrantPress::Left(visit) => {
@@ -202,8 +203,12 @@ impl Shell {
             GrantPress::Check(drawn) => (self.grants.refresh(drawn), None),
             GrantPress::Left(_) | GrantPress::Dismissed => return,
         };
-        if self.pressed.is_none()
-            && let (Some(attempt), Some((grant, visit))) = (self.grants.open(), drawn)
+        // A press that took the attempt from another row owns it from here, with its own page.
+        if let (Some(attempt), Some((grant, visit))) = (self.grants.open(), drawn)
+            && self
+                .pressed
+                .as_ref()
+                .is_none_or(|pressed| pressed.attempt != attempt)
         {
             self.pressed = Some(Pressed {
                 attempt,
@@ -669,6 +674,73 @@ mod tests {
         assert_eq!(open(&shell), None);
     }
 
+    /// Other apps' pane was opened from a panel that has since gone, and the person presses Allow
+    /// in the Shortcut section of a new host. That press ends the old handoff as Not now does and
+    /// is its own press on its own page: the old attempt's release doesn't leave it without one,
+    /// and what the old attempt or its panel still say changes nothing. Mutations: drop a press
+    /// on another row; leave the new attempt with the old page, or with none.
+    #[test]
+    fn a_press_on_another_row_takes_the_attempt_and_its_page() {
+        let (mut shell, page) = shell();
+        shell.grants = Grants::new(&[Grant::Keys, Grant::Control]);
+        shell.grant_pressed(page, GrantPress::Check(SETTINGS));
+        for effect in effects(&mut shell) {
+            let Effect::Read(grant, read) = effect else {
+                panic!("only reads");
+            };
+            shell.grant_told(GrantReport::Read(grant, read, Some(OFF)));
+        }
+        let revision = shell.grants.row(Grant::Control).expect("the row").revision;
+        shell.grant_pressed(
+            page,
+            GrantPress::Ask {
+                grant: Grant::Control,
+                revision,
+                how: How::Settings,
+                visit: SECTION.with(Visit::claim),
+            },
+        );
+        let [Effect::Read(Grant::Control, read)] = effects(&mut shell)[..] else {
+            panic!("one read");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Control, read, Some(OFF)));
+        let [Effect::Ask(old, ..)] = effects(&mut shell)[..] else {
+            panic!("one ask");
+        };
+        shell.grant_told(GrantReport::Asked(old, Ok(Route::Settings(Guide::Choose))));
+        effects(&mut shell);
+        shell.pressed.as_mut().expect("the press").page = GrantPage::Settings(Admission {
+            host: SettingsHost::Panel(3),
+            generation: 1,
+        });
+
+        let taken = press(&mut shell, page, How::Main);
+        let [
+            Effect::Helper(None),
+            Effect::Release(ended, End::NotNow),
+            Effect::Read(Grant::Keys, read),
+        ] = taken[..]
+        else {
+            panic!("the old handoff ends, then the new check reads: {taken:?}");
+        };
+        assert_eq!(ended, old);
+        let (new, _) = open(&shell).expect("the keys' attempt");
+        let owner = shell.pressed.as_ref().map(|pressed| {
+            let here = matches!(pressed.page, GrantPage::Welcome { .. });
+            (pressed.attempt, pressed.grant, here)
+        });
+        assert_eq!(owner, Some((new, Grant::Keys, true)));
+        shell.grant_told(GrantReport::Asked(old, Ok(Route::Handed)));
+        shell.grant_host_dismissed(SettingsHost::Panel(3));
+        assert_eq!(effects(&mut shell), [], "nothing more from the old one");
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Ask(new, Grant::Keys, How::Main)],
+            "Allow is usable"
+        );
+    }
+
     /// A handoff ends when the page that pressed it is dismissed, another of its host's sections
     /// is picked, or its session goes, never only because System Settings took the keyboard.
     /// Mutations: end only a checking attempt on Welcome's exit; end on any host's dismissal; keep
@@ -1093,8 +1165,8 @@ mod tests {
         );
     }
 
-    /// A page reads the rows it draws when it shows, only while it's admitted, and never asks. A
-    /// row drawn elsewhere isn't read, so its read hanging can't hold this page's row up.
+    /// A page reads the rows it draws when it shows, only while it's admitted, and never asks. It
+    /// never starts the read of a row drawn elsewhere.
     /// Mutations: read for a page no longer shown; ask on a read; read every row for any page.
     #[test]
     fn a_shown_page_reads_its_rows_and_asks_nothing() {

@@ -54,11 +54,14 @@ stateDiagram-v2
 
 The rules, each held by a test in `grants/tests.rs`:
 
-- **Only a press asks.** `refresh` reads the rows its page draws and nothing else, so a read
-  that hangs for a row drawn elsewhere can't leave this page's row without an answer.
-- **One attempt across all rows.** While one is open, the only presses taken are its own row's
-  Show System Settings and Ask macOS instead, once System Settings is open. Every other row is
-  `busy` until it's released, so its ask buttons are disabled, not ignored. A press carries the
+- **Only a press asks.** `refresh` reads the rows its page draws and nothing else, so a page
+  never starts the read of a row it doesn't draw. The Mac's worker is shared, though: a read
+  that began while Privacy was open and hangs still holds up every later read, Input
+  Monitoring's in Welcome or Shortcut included.
+- **One attempt across all rows, and the newest press wins it.** A press on another row ends the
+  open attempt as its Not now does, in any phase, and then starts its own, so no row is disabled
+  for another's handoff. On the open attempt's own row the only presses taken are Show System
+  Settings and Ask macOS instead, once System Settings is open. A press carries the
   revision it was drawn at, and one from an older drawing is dropped.
 - **One read in flight per row, accepted by id.** A read wanted meanwhile reads once more when the
   one in flight lands, so a drop, a focus change and a refresh collapse into one more read. A press
@@ -240,7 +243,7 @@ Connections (sent as `GrantPress::Dismissed`), ends it
 link's end, whose release goes straight to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
 lost as `NotGranted`: **Allow Input Monitoring…** while a prompt is still possible or the row
 hasn't been read, and **Open Settings** when only Settings is available or the check failed.
-While an attempt checks or launches, or another row holds the one attempt, Allow is disabled; once System Settings was opened, the
+While an attempt checks or launches, Allow is disabled; once System Settings was opened, the
 button is **Show System Settings**. **Not now** is available throughout the attempt. The keys'
 own line says where the switch is and that Kumochi needs a
 reopen. The root carries out `Follow` through the backend and `Helper` with the helper window.
@@ -300,9 +303,7 @@ it's for, and a line and buttons for its state:
 Input Monitoring's read can lag a grant: keys lost for want of it come back only when Kumochi
 reopens, and whether the read changes before then isn't measured. So while the keys are lost
 that way, an off row that was asked for keeps the plain off rows above and never says it's still
-off. A screen reader hears a limited ending as the limited line. While another row holds the one
-attempt, a row's **Allow** or **Open Settings** is disabled, for a screen reader too, until that
-attempt is released; **Check again** only reads and stays.
+off. A screen reader hears a limited ending as the limited line.
 
 Permission rows put multiple actions in a wrapping strip below the description, so the pane
 path and controls stay visible in a narrow Welcome window. One action stays beside the

@@ -685,11 +685,11 @@ fn disabled(items: &[MountItem], label: &str) -> Option<bool> {
     })
 }
 
-/// One attempt serves every row, so while one row's handoff is open a press on the other row asks
-/// nothing: its ask is disabled, for a screen reader too, until the first is released. Check
-/// again only reads, and stays. Mutation: leave the other row's ask enabled while it does nothing.
+/// One attempt serves every row and the newest press wins it, so no row is disabled for another
+/// row's open handoff: its button stays usable, for a screen reader too, and sends its own press,
+/// which the machine takes. Mutation: disable or drop the other row's ask while a handoff is open.
 #[test]
-fn a_row_s_ask_is_disabled_while_another_row_holds_the_attempt() {
+fn a_row_s_ask_stays_usable_while_another_row_s_handoff_is_open() {
     let off = Some(seen(Access::Off, Offer::Settings));
     let mut grants = Grants::new(&[Grant::Keys, Grant::Control]);
     for effect in grants.refresh(SETTINGS) {
@@ -710,36 +710,36 @@ fn a_row_s_ask_is_disabled_while_another_row_holds_the_attempt() {
             })
             .collect::<Vec<_>>()
     };
-    let (keys, other) = (
-        "Input Monitoring, Open Settings",
-        "Other apps, Open Settings",
-    );
-    let (mut core, items, post) = mount(shown(&display(&grants), (0, None)));
-    assert_eq!(
-        [keys, other].map(|label| disabled(&items, label)),
-        [Some(false); 2]
-    );
-
+    let other = "Other apps, Open Settings";
+    let (mut core, _items, post) = mount(shown(&display(&grants), (0, None)));
     let effects = grants.press(Grant::Keys, row(&grants).revision, How::Settings);
     let [Effect::Ask(attempt, ..)] = read(&mut grants, &effects, off)[..] else {
         panic!("one ask");
     };
     grants.asked(attempt, Ok(Route::Settings(Guide::List)));
     let open = screen_to(&mut core, &post, shown(&display(&grants), (0, None)));
-    assert_eq!(disabled(&open, other), Some(true));
-    assert_eq!(disabled(&open, "Input Monitoring, Not now"), Some(false));
-    let [Effect::Read(Grant::Control, failing)] = grants.refresh(&[Grant::Control])[..] else {
-        panic!("one read");
-    };
-    grants.read(Grant::Control, failing, None, Page::Current);
-    assert_eq!(
-        face(&display(&grants)[1]).buttons,
-        [(Button::OpenSettings, true), (Button::CheckAgain, false)]
-    );
+    assert_eq!(disabled(&open, other), Some(false));
 
-    grants.end(attempt, End::NotNow);
-    let released = screen_to(&mut core, &post, shown(&display(&grants), (0, None)));
-    assert_eq!(disabled(&released, other), Some(false));
+    ASKED.take();
+    assert!(core.component_event(
+        labelled_button(&open, other),
+        EventKind::Press,
+        &EventPayload::None
+    ));
+    let drawn = grants.row(Grant::Control).expect("the row").revision;
+    assert!(matches!(
+        ASKED.take()[..],
+        [GrantPress::Ask { grant: Grant::Control, how: How::Settings, revision, .. }]
+            if revision == drawn
+    ));
+    assert!(matches!(
+        grants.press(Grant::Control, drawn, How::Settings)[..],
+        [
+            Effect::Helper(None),
+            Effect::Release(ended, End::NotNow),
+            Effect::Read(Grant::Control, _)
+        ] if ended == attempt
+    ));
 }
 
 /// Privacy's other parts redraw from every screen, but its rows stay mounted: their visit, its

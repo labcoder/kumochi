@@ -202,8 +202,6 @@ pub struct RowState {
     pub prompt: bool,
     /// This row's open attempt, with the ticket its Not now ends.
     pub open: Option<(AttemptId, Open)>,
-    /// Another row holds the one attempt: a press here asks nothing until that one is released.
-    pub busy: bool,
     /// Rises whenever anything above changes.
     pub revision: u64,
 }
@@ -308,8 +306,9 @@ impl Grants {
     }
 
     /// A page that draws `drawn` showed, the app became active under it, or System Settings
-    /// stepped back: each of those rows is read once more, and no other, so a read that hangs
-    /// holds up only the pages that draw its row. Never asks.
+    /// stepped back: each of those rows is read once more, and no other, so a page never starts
+    /// the read of a row it doesn't draw. A backend with one worker still holds every later read
+    /// behind one that hangs. Never asks.
     pub fn refresh(&mut self, drawn: &[Grant]) -> Vec<Effect> {
         self.changing(|grants, effects| {
             for index in 0..grants.rows.len() {
@@ -372,8 +371,9 @@ impl Grants {
     }
 
     /// A press on `grant`'s row, as drawn at `revision`. The pump checks the page and the session
-    /// first. While an attempt is open only its own row's Show System Settings and Ask macOS
-    /// instead are taken, and only once System Settings was opened.
+    /// first. The newest press wins: an attempt open on another row ends as its Not now ends it,
+    /// and this press starts its own. On the open attempt's own row only Show System Settings and
+    /// Ask macOS instead are taken, and only once System Settings was opened.
     pub fn press(&mut self, grant: Grant, revision: u64, how: How) -> Vec<Effect> {
         self.changing(|grants, effects| {
             let Some(index) = grants.index(grant) else {
@@ -382,6 +382,9 @@ impl Grants {
             let row = grants.rows[index];
             if row.revision != revision || (how == How::Request && !prompts(&row)) {
                 return;
+            }
+            if grants.attempt.is_some_and(|a| a.grant != grant) {
+                grants.finish(End::NotNow, effects);
             }
             let Some(attempt) = grants.attempt else {
                 let id = AttemptId(grants.take_id());
@@ -399,9 +402,7 @@ impl Grants {
                 effects.push(Effect::Read(grant, read));
                 return;
             };
-            if attempt.grant != grant
-                || !matches!(attempt.phase, Phase::Out(Some(Route::Settings(_))))
-            {
+            if !matches!(attempt.phase, Phase::Out(Some(Route::Settings(_)))) {
                 return;
             }
             match how {
@@ -594,7 +595,6 @@ impl Grants {
             witness: row.witness,
             prompt: prompts(row),
             open,
-            busy: self.attempt.is_some_and(|a| a.grant != row.grant),
             revision: row.revision,
         }
     }

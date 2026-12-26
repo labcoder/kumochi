@@ -160,7 +160,6 @@ fn keys_off() -> GrantRow {
             revision: 1,
             prompt: false,
             open: None,
-            busy: false,
         },
         reopen: false,
     }

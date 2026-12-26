@@ -121,7 +121,6 @@ fn rows_are_the_usable_grants_once_each_and_start_unread() {
             witness: Witness::None,
             prompt: false,
             open: None,
-            busy: false,
             revision: 0,
         })
     );
@@ -130,8 +129,8 @@ fn rows_are_the_usable_grants_once_each_and_start_unread() {
     assert_eq!(reads.len(), 2, "one read per row: {reads:?}");
 }
 
-/// A page reads the rows it draws, so a read that hangs for a row drawn elsewhere can't leave
-/// this page's row without an answer. Mutation: read every row on any page's refresh.
+/// A page reads the rows it draws, and never starts the read of a row drawn elsewhere.
+/// Mutation: read every row on any page's refresh.
 #[test]
 fn a_refresh_reads_only_the_rows_its_page_draws() {
     let mut grants = Grants::new(&[Grant::Keys, Grant::Control]);
@@ -228,51 +227,77 @@ fn a_press_from_an_older_drawing_of_the_row_is_dropped() {
     assert_eq!(state(&grants, Grant::Keys).open, None);
 }
 
-/// Mutation: let a press on another row, or a second main press, start or ask.
+/// One attempt serves every row, and the newest press wins it: a press on another row ends the
+/// open attempt as its Not now does, in any phase, and starts its own, and what the ended one
+/// still reports changes nothing. On the open attempt's own row a second main press is dropped.
+/// Mutations: drop a press on another row; keep two attempts open; let the ended attempt's late
+/// report move the new one; take a second main press.
 #[test]
-fn one_attempt_takes_every_row() {
-    let mut grants = Grants::new(&[Grant::Keys, Grant::Microphone]);
-    let effects = grants.refresh(ALL);
-    for effect in effects {
-        let Effect::Read(grant, read) = effect else {
-            panic!("only reads, got {effect:?}");
-        };
-        grants.read(grant, read, Some(OFF_ASKABLE), Page::Current);
-    }
-    let id = launch(&mut grants, Grant::Keys, How::Main, OFF_ASKABLE, How::Main);
-    let blocked = |grants: &mut Grants| {
-        for (grant, how) in [
-            (Grant::Microphone, How::Main),
-            (Grant::Microphone, How::Settings),
-            (Grant::Microphone, How::Request),
-            (Grant::Keys, How::Main),
-        ] {
+fn a_press_on_another_row_takes_the_one_attempt() {
+    let (keys, other) = (Grant::Keys, Grant::Microphone);
+    for phase in ["checking", "launching", "question", "settings"] {
+        let mut grants = Grants::new(&[keys, other]);
+        for effect in grants.refresh(ALL) {
+            let Effect::Read(grant, read) = effect else {
+                panic!("only reads, got {effect:?}");
+            };
+            grants.read(grant, read, Some(OFF_ASKABLE), Page::Current);
+        }
+        let (old, check) = press(&mut grants, keys, How::Main);
+        if phase != "checking" {
             assert_eq!(
-                grants.press(grant, revision(grants, grant), how),
-                [],
-                "{grant:?} {how:?}"
+                grants.read(keys, check, Some(OFF_ASKABLE), Page::Current),
+                [Effect::Ask(old, keys, How::Main)]
             );
         }
-    };
-    blocked(&mut grants);
-    assert_eq!(state(&grants, Grant::Microphone).open, None);
-    assert_eq!(
-        state(&grants, Grant::Keys).open,
-        Some((id, Open::Launching))
-    );
-    grants.asked(id, Ok(Route::Settings(Guide::List)));
-    blocked(&mut grants);
-    let busy =
-        |grants: &Grants| [Grant::Keys, Grant::Microphone].map(|grant| state(grants, grant).busy);
-    assert_eq!(busy(&grants), [false, true], "the other row shows it can't");
-    let drawn = revision(&grants, Grant::Microphone);
-    grants.end(id, End::NotNow);
-    assert_eq!(busy(&grants), [false, false]);
-    assert_ne!(
-        revision(&grants, Grant::Microphone),
-        drawn,
-        "and is drawn again"
-    );
+        match phase {
+            "question" => drop(grants.asked(old, Ok(Route::Prompt))),
+            "settings" => drop(grants.asked(old, Ok(Route::Settings(Guide::List)))),
+            _ => {}
+        }
+        assert_eq!(
+            grants.press(keys, revision(&grants, keys), How::Main),
+            [],
+            "{phase}: a second main press on its own row"
+        );
+
+        let effects = grants.press(other, revision(&grants, other), How::Main);
+        let [ended @ .., Effect::Read(Grant::Microphone, read)] = &effects[..] else {
+            panic!("{phase}: the new check's read comes last, got {effects:?}");
+        };
+        let helper = (phase == "settings").then_some(Effect::Helper(None));
+        let not_now: Vec<Effect> = helper
+            .into_iter()
+            .chain([Effect::Release(old, End::NotNow)])
+            .collect();
+        assert_eq!(ended, &not_now[..], "{phase}");
+        let (new, _) = state(&grants, other).open.expect("the new attempt");
+        assert_eq!(grants.open(), Some(new), "{phase}: still one attempt");
+        assert_eq!(state(&grants, keys).open, None, "{phase}");
+
+        assert_eq!(
+            grants.read(keys, check, Some(ON), Page::Current),
+            [],
+            "{phase}: the old check"
+        );
+        assert_eq!(
+            grants.asked(old, Ok(Route::Settings(Guide::List))),
+            [],
+            "{phase}: the old report"
+        );
+        assert_eq!(grants.answered(old, Access::On), [], "{phase}");
+        assert_eq!(grants.end(old, End::Gone), [], "{phase}");
+        assert_eq!(
+            state(&grants, other).open,
+            Some((new, Open::Checking)),
+            "{phase}"
+        );
+        assert_eq!(
+            grants.read(other, *read, Some(OFF_ASKABLE), Page::Current),
+            [Effect::Ask(new, other, How::Main)],
+            "{phase}: and the new press asks"
+        );
+    }
 }
 
 /// Mutation: ask when the check says on.

@@ -80,15 +80,11 @@ struct Face {
 
 fn face(row: &GrantRow) -> Face {
     let state = row.state;
-    // While another row holds the one attempt, a press here would ask nothing; a read still works.
     let face = |line, path, buttons: &[(Button, bool)]| Face {
         line,
         path,
         waiting: false,
-        buttons: buttons
-            .iter()
-            .map(|&(button, off)| (button, off || (state.busy && button != Button::CheckAgain)))
-            .collect(),
+        buttons: buttons.to_vec(),
     };
     match state.open {
         Some((_, Open::Checking | Open::Launching)) => face(

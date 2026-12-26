@@ -338,8 +338,8 @@ pub(crate) const ROW: &[Grant] = &[Grant::Keys];
 /// Input Monitoring's row for keys lost for want of it, shown only then and drawn afresh from each
 /// row: Allow while unread or while a prompt may still be possible. A failed read offers
 /// Open Settings and Check again, even when the last good read said access was on.
-/// Checking and launching disable the action, as does another row's open attempt; a handoff
-/// offers Show System Settings and the system's prompt while it is still available.
+/// Checking and launching disable the action; a handoff offers Show System Settings and the
+/// system's prompt while it is still available.
 /// Not now is offered throughout the attempt. Each press carries the revision and attempt it was
 /// drawn with, and its section's claim.
 fn allow(
@@ -399,8 +399,7 @@ fn allow(
             .flex_wrap()
             .gap(px(8.0))
             .children(primary.map(|(label, how, disabled)| {
-                action_button(label, Kind::Primary, move || disabled || row.busy)
-                    .on_press(pressed(how))
+                action_button(label, Kind::Primary, move || disabled).on_press(pressed(how))
             }))
             .children((open.is_none() && row.failed).then(|| {
                 action_button(check, Kind::Secondary, || false)
@@ -1268,24 +1267,17 @@ pub(super) mod tests {
 
     /// Each state draws its own buttons: none once the read is on, a disabled Allow with Not now
     /// while the check is out, and Show System Settings, Ask macOS instead and Not now once Settings was
-    /// opened. Allow is disabled too while another row holds the one attempt. Mutations: offer
-    /// Allow when on; drop Not now before System Settings opens; keep Allow after; leave Allow
-    /// enabled while a press on it asks nothing.
+    /// opened. Mutations: offer Allow when on; drop Not now before System Settings opens; keep
+    /// Allow after.
     #[test]
     fn each_row_state_draws_its_own_buttons() {
         let Rows {
-            idle,
             on,
             checking,
             opened,
             ..
         } = rows();
         assert_eq!(buttons(&mount(lost(on)).1), []);
-        let busy = RowState { busy: true, ..idle };
-        assert_eq!(
-            buttons(&mount(lost(busy)).1),
-            [("Allow Input Monitoring…", true)]
-        );
         assert_eq!(
             buttons(&mount(lost(checking)).1),
             [("Allow Input Monitoring…", true), ("Not now", false)]
