@@ -66,9 +66,7 @@ impl Sherpa {
         {
             return Err(NativeError::Unexpected);
         }
-        let loaded = Sherpa::new(sherpa, ort)?;
-        loaded.fns.check_release()?;
-        Ok(loaded)
+        Sherpa::new(sherpa, ort)
     }
 }
 

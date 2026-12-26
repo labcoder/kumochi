@@ -233,7 +233,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     });
     let words = if let Some(document) = rich {
         // Labelled but not one element, so its pictures and Copy code stay their own elements.
-        view()
+        LiveText::settled_area(c, key)
             .element_ref(&target)
             .label(name)
             .accessibility_state(move || AccessibilityState {
@@ -1036,6 +1036,23 @@ pub(super) fn part(key: RowKey) -> usize {
 }
 
 impl LiveText {
+    fn settled_area(c: Conversation, key: RowKey) -> View {
+        let listed = c
+            .page
+            .with_untracked(|p| p.list_keys.get(&key).copied().unwrap_or(key));
+        Self::for_row(c, listed).map_or_else(view, |live| {
+            live.area()
+                .native_id(nsh_core::selection::SelectionModel::RETAIN_SELECTION)
+        })
+    }
+
+    fn area(self) -> View {
+        let (epoch, thread) = self.life;
+        view()
+            .key(format!("{epoch}:{}:{}:{}", thread.0, self.run.0, self.part))
+            .selectable(true)
+    }
+
     fn for_row(c: Conversation, key: RowKey) -> Option<Self> {
         let life = c.life.get()?;
         let (RowKey::Answer(run) | RowKey::AnswerAfter(run, _)) = key else {

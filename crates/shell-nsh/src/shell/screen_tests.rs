@@ -476,6 +476,8 @@ fn notice_is(shell: &Shell, notice: ScreenNotice<'_>) -> bool {
     runs.screen_notice(runs.screen_target(&shell.prefs)) == notice
 }
 
+/// Privacy names a model only while a hold would show it the screen. Mutation: ignore the switch in
+/// `current_offer`.
 #[test]
 fn privacy_names_only_the_current_hold_recipient() {
     let now = Instant::now();
@@ -496,8 +498,29 @@ fn privacy_names_only_the_current_hold_recipient() {
     assert!(waiting.contains(&strings.get(Text::ScreenNoteCant)));
     batch(&mut shell, defaulted(1, &luna()));
     assert!(help(&mut shell).contains(&can));
+    let holds = |state| LinkEvent::ScreenHolds {
+        generation: 1,
+        state,
+    };
+    batch(&mut shell, [holds(ScreenHolds::Off(ScreenOff::TurnedOff))]);
+    assert!(!help(&mut shell).contains("Luna"), "the offer is withdrawn");
+    batch(&mut shell, [holds(on())]);
+    assert!(help(&mut shell).contains(&can));
+    let [mut off, _] = defaulted(1, &luna());
+    let LinkEvent::Settings { view, .. } = &mut off else {
+        unreachable!("a pair's settings");
+    };
+    view.show_screen = false;
+    batch(&mut shell, [off]);
+    assert!(!help(&mut shell).contains("Luna"), "the switch is off");
+    batch(&mut shell, defaulted(1, &luna()));
+    assert!(help(&mut shell).contains(&can));
     shell.counter = None;
     assert_eq!(help(&mut shell), strings.get(Text::ShowScreenSaveOnly));
+    shell.counter = Some(counter);
+    assert!(help(&mut shell).contains(&can));
+    batch(&mut shell, [LinkEvent::State(LinkState::Reconnecting)]);
+    assert!(!help(&mut shell).contains("Luna"), "the connection is lost");
 }
 
 /// Pair `generation`'s speech input ready, its default model Luna, and Luna in its catalog.
@@ -1312,6 +1335,51 @@ fn a_fenced_end_while_starting_stops_the_watch_and_sends_nothing() {
     assert!(given_back(&shell));
     watch_started(&mut shell, lease, now);
     assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
+}
+
+/// The talk keys go down again while the last release is still being covered, before its watch
+/// listens: nothing was captured yet, so the picture goes, read after that press. Mutation: a
+/// key-down cancels the release under way.
+#[test]
+fn talk_keys_down_again_before_the_watch_leave_the_picture() {
+    let now = Instant::now();
+    let (mut shell, stage, heard, join, exclude) = covering(now);
+    warm(&mut shell, GestureId(2), now);
+    drawing_excluded(&mut shell, &stage, exclude, now);
+    let lease = start(&mut shell).expect("the granted cover starts the watch");
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, lease, now);
+    let told = told(&heard);
+    let [
+        ControlToBrain::ScreenReleaseVisible {
+            gesture,
+            excluded_qpc,
+            ..
+        },
+        ControlToBrain::KeyUp { gesture: up, .. },
+    ] = &told[..]
+    else {
+        panic!("one screen release, then one key-up: {told:?}");
+    };
+    assert_eq!((*gesture, *up), (G1, G1));
+    assert_eq!(*excluded_qpc, 1_004, "read after the press");
+}
+
+/// The same once the watch listens, which counts a fresh press of a talk key as a change: the
+/// picture is dropped and the words still go. Mutation: `screen_unchanged` reads only
+/// `listening()`.
+#[test]
+fn talk_keys_down_again_once_the_watch_listens_drop_the_picture() {
+    let now = Instant::now();
+    let (mut shell, heard, join, asks) = marks_starting(now);
+    let [WatchAsk::Start { lease, changed, .. }] = &asks[..] else {
+        panic!("one start: {asks:?}");
+    };
+    changed.set();
+    warm(&mut shell, GestureId(2), now);
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, *lease, now);
+    assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
 }
 
 /// P3c. The brain is lost while the watch starts: the watch is stopped, the lease goes back, the
@@ -2573,6 +2641,92 @@ fn a_hold_s_marks_show_only_once_its_first_state_names_its_run() {
     mark(&mut shell, 10, 2, PRIMARY);
     assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
     assert_eq!(skipped(&heard), []);
+}
+
+thread_local! {
+    /// The window a scripted system reads in front of the others; none when it can't be read.
+    static FRONT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(Some(7)) };
+}
+
+/// [`marks_starting`] on a system that tells of no window of the app in front coming forward by
+/// itself, as the Mac: the release reads `FRONT`.
+fn front_starting(now: Instant) -> (Shell, Receiver<ControlToBrain>, Join, Vec<WatchAsk>) {
+    let (mut shell, stage, heard, join, exclude) = covering(now);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.front_window = Some(|| FRONT.get());
+    drawing_excluded(&mut shell, &stage, exclude, now);
+    let asks = watch_asks(&mut shell);
+    (shell, heard, join, asks)
+}
+
+/// [`front_starting`], then the release gone with window 7 read in front.
+fn front_released(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+    FRONT.set(Some(7));
+    let (mut shell, heard, join, asks) = front_starting(now);
+    let [WatchAsk::Start { lease, .. }] = &asks[..] else {
+        panic!("one start: {asks:?}");
+    };
+    let lease = *lease;
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, lease, now);
+    assert_eq!(counts(&told(&heard)), (1, 1), "the release went");
+    (shell, heard)
+}
+
+/// Another window in front since the release, or none that can be read, skips the hold's first
+/// mark: it is read again before the step that would show it, and as the run is named, when a
+/// step that came first is judged. The same window changes nothing. Mutations: don't read again
+/// at the step; don't read again at the name, or only after the waiting step was judged; take an
+/// unreadable window for the same one.
+#[test]
+fn another_window_in_front_before_the_first_mark_skips_it() {
+    let hold = Some(RunOrigin::Hold { gesture: G1 });
+    for at_mark in [Some(7), Some(8), None] {
+        let same = at_mark == Some(7);
+        let now = Instant::now();
+        let (mut shell, heard) = front_released(now);
+        run_state(&mut shell, 2, hold);
+        FRONT.set(at_mark);
+        mark(&mut shell, 10, 2, PRIMARY);
+        let shown = presenter(&shell).marks_shown();
+        assert_eq!(shown, same.then_some(RunId(2)), "{at_mark:?}");
+        let skips = presenter(&shell).marks_skipped();
+        assert_eq!(skips, (!same).then_some(RunId(2)), "{at_mark:?}");
+        let told = if same { vec![] } else { vec![SceneId(10)] };
+        assert_eq!(skipped(&heard), told, "{at_mark:?}");
+
+        // A step that came before its run's name waits for it, and is judged as it is named.
+        let (mut shell, heard) = front_released(now);
+        shell.drive(|driver| driver.described(1, &Bounded::default()));
+        mark(&mut shell, 10, 2, PRIMARY);
+        FRONT.set(at_mark);
+        run_state(&mut shell, 2, hold);
+        let shown = presenter(&shell).marks_shown();
+        assert_eq!(shown, same.then_some(RunId(2)), "named: {at_mark:?}");
+        assert_eq!(skipped(&heard), told, "named: {at_mark:?}");
+    }
+    FRONT.set(Some(7));
+}
+
+/// A release that can't read the window in front can't see it stay: its watch counts as changed
+/// before the release is written, so no picture goes. Mutation: keep no window as a window.
+#[test]
+fn a_front_window_that_cannot_be_read_sends_no_picture() {
+    FRONT.set(None);
+    let now = Instant::now();
+    let (mut shell, heard, join, asks) = front_starting(now);
+    assert!(
+        matches!(asks[..], [WatchAsk::Start { .. }, WatchAsk::Stop]),
+        "the sources are stopped again: {asks:?}"
+    );
+    assert!(!presenter(&shell).screen_unchanged());
+    receipt(&mut shell, join, now);
+    shell.exclusion_turn(now);
+    assert!(given_back(&shell));
+    assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
+    FRONT.set(Some(7));
 }
 
 /// A `TurnedOff` reply that isn't this pair's ordered answer never clears the shown marks: only

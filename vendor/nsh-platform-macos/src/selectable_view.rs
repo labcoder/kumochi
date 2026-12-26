@@ -1,3 +1,4 @@
+// Modified for Kumochi: reconcile a selection before releasing its highlights (docs/development/shell-nsh.md).
 //! Selectable views (`ViewProps::selectable_view`, `View`'s
 //! `selectable`): one selection across the texts of a view's subtree, from a
 //! point in one text to a point in another, as a browser selects across a
@@ -225,7 +226,7 @@ pub(crate) struct AreaSelection {
 struct Active {
     area: objc2::rc::Weak<ViewObj>,
     model: SelectionModel,
-    /// The texts that show a part of it.
+    /// The texts between the ends, even where the range is empty.
     shown: Vec<objc2::rc::Weak<ViewObj>>,
     /// The pressed button moved far enough to select.
     dragging: Cell<bool>,
@@ -266,7 +267,7 @@ impl Active {
             keep_rendered(surface, nodes);
         }
         let mut parts = vec![None; texts.len()];
-        for (i, range) in self.model.ranges(texts) {
+        for (i, range) in self.model.parts(texts) {
             parts[i] = Some((range.start, range.end));
         }
         let listed: FxHashSet<*const ViewObj> =
@@ -763,7 +764,21 @@ pub(crate) fn end_batch(surface: &Surface) {
         return;
     }
     let texts = collect(&area);
-    active.model.texts_changed(&texts);
+    active.model.reconcile(
+        area.state().props().native_id.as_deref(),
+        &texts,
+        active.shown.iter().map(|old| {
+            let retained = old.load()?;
+            let view = NshView::from_ns(&retained)?;
+            let text = view.state().text.as_ref()?.text.clone();
+            Some((u64::from(view.id()), text))
+        }),
+    );
+    if active.dragging.get() && active.model.focus().is_none() {
+        drop(slot);
+        surface.selection.area.clear(surface);
+        return;
+    }
     active.show(surface, &texts);
     drop(slot);
     report(surface);

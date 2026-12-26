@@ -186,7 +186,7 @@ fn deliver_event<K: ChordKeys>(
     event: Event,
     at: EventTime,
 ) -> Option<Instant> {
-    let delivered = hold.deliver(stamp, chord, event, at);
+    let delivered = hold.deliver(stamp, chord, event, at, || None);
     if let Some(effect) = delivered.open_input {
         hold.send(NativeEvent::Keys { stamp, effect });
     }

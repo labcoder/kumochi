@@ -4,9 +4,11 @@
 
 #[cfg(speech_leaf_fixture)]
 pub(crate) mod fixture;
+#[cfg(windows)]
+pub(crate) mod staged;
 mod supervisor;
 use crate::platform::speech_wire as wire;
-#[cfg(windows)]
+#[cfg(any(windows, speech_leaf_fixture))]
 pub(crate) mod worker;
 
 use kumochi_protocol::frame::FrameError;

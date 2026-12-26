@@ -32,7 +32,9 @@ pub use models::{
     keep_sealed, open_private_write, open_sealed, remove_private_file, remove_private_tree,
     resume_private_write, seal_and_publish, validate_private_path,
 };
-pub use private::{owner_only_dir, private_tree};
+#[cfg(any(test, feature = "test-support"))]
+pub use private::with_sync_root;
+pub use private::{hold_local_chain, owner_only_dir, private_tree};
 pub use protected::{check_product_folder, hold_chain};
 pub use settings::{SettingsWriteError, read_settings, replace_settings};
 pub use shell_files::{

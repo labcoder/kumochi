@@ -10376,11 +10376,11 @@ index 0000000..d8df0d5
 +}
 diff --git a/tests/link_focus.rs b/tests/link_focus.rs
 new file mode 100644
-index 0000000..14b65d5
+index 0000000..f10ab41
 --- /dev/null
 +++ b/tests/link_focus.rs
-@@ -0,0 +1,319 @@
-+// Added for Kumochi: Tab stops at the links of a text, and Return opens one
+@@ -0,0 +1,354 @@
++// Added for Kumochi: link focus and selection through a text replacement
 +// (docs/development/shell-nsh.md).
 +//! The keyboard on a text's links, read from the window's own focus: Tab and
 +//! Shift+Tab stop at each in text order, Return presses the one with the focus
@@ -10430,6 +10430,8 @@ index 0000000..14b65d5
 +    const DIALOG: u8 = 1;
 +    const HIDDEN: u8 = 2;
 +    const GONE: u8 = 3;
++    const SELECT: u8 = 4;
++    const REPLACE: u8 = 5;
 +
 +    fn heard(what: &str, name: &str) {
 +        HEARD
@@ -10456,10 +10458,14 @@ index 0000000..14b65d5
 +    #[component]
 +    fn Page() -> impl IntoElement {
 +        let shown = signal(BOTH);
++        let area = element_ref();
 +        set_interval(Duration::from_millis(5), move || {
 +            let now = SHOWN.load(Ordering::SeqCst);
 +            if now != shown.get_untracked() {
 +                shown.set(now);
++                if now == SELECT {
++                    area.select_all();
++                }
 +            }
 +        });
 +        view()
@@ -10476,6 +10482,20 @@ index 0000000..14b65d5
 +                    .child(text(".")),
 +            )
 +            .child(button("after"))
++            .child(
++                view()
++                    .element_ref(&area)
++                    .native_id(nsh_core::selection::SelectionModel::RETAIN_SELECTION)
++                    .selectable(true)
++                    .on_text_selection_change(|e: &TextSelectionEvent| heard("selection", &e.text))
++                    .child(dynamic(move || {
++                        if shown.get() == REPLACE {
++                            view().key("finished").child(text("Warm tea."))
++                        } else {
++                            view().key("writing").child(text("Warm tea"))
++                        }
++                    })),
++            )
 +            .child(when(
 +                move || shown.get() == DIALOG,
 +                || {
@@ -10694,6 +10714,21 @@ index 0000000..14b65d5
 +            }
 +        }
 +
++        for step in [SELECT, REPLACE] {
++            SHOWN.store(step, Ordering::SeqCst);
++            until("the selection on the new text node", || {
++                HEARD
++                    .lock()
++                    .expect("the events")
++                    .iter()
++                    .any(|e| e.starts_with("selection "))
++            });
++            settle();
++            assert_eq!(
++                take().last().map(String::as_str),
++                Some("selection Warm tea")
++            );
++        }
 +        app.stop();
 +        window.close();
 +        println!("link_focus: ok");
@@ -12100,3 +12135,53 @@ index 0000000..e2a9cab
 +        println!("video_file: ok");
 +    }
 +}
+diff --git a/src/selectable_view.rs b/src/selectable_view.rs
+index ebd9749..0fe3a85 100644
+--- a/src/selectable_view.rs
++++ b/src/selectable_view.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: reconcile a selection before releasing its highlights (docs/development/shell-nsh.md).
+ //! Selectable views (`ViewProps::selectable_view`, `View`'s
+ //! `selectable`): one selection across the texts of a view's subtree, from a
+ //! point in one text to a point in another, as a browser selects across a
+@@ -225,7 +226,7 @@ pub(crate) struct AreaSelection {
+ struct Active {
+     area: objc2::rc::Weak<ViewObj>,
+     model: SelectionModel,
+-    /// The texts that show a part of it.
++    /// The texts between the ends, even where the range is empty.
+     shown: Vec<objc2::rc::Weak<ViewObj>>,
+     /// The pressed button moved far enough to select.
+     dragging: Cell<bool>,
+@@ -266,7 +267,7 @@ impl Active {
+             keep_rendered(surface, nodes);
+         }
+         let mut parts = vec![None; texts.len()];
+-        for (i, range) in self.model.ranges(texts) {
++        for (i, range) in self.model.parts(texts) {
+             parts[i] = Some((range.start, range.end));
+         }
+         let listed: FxHashSet<*const ViewObj> =
+@@ -763,7 +764,21 @@ pub(crate) fn end_batch(surface: &Surface) {
+         return;
+     }
+     let texts = collect(&area);
+-    active.model.texts_changed(&texts);
++    active.model.reconcile(
++        area.state().props().native_id.as_deref(),
++        &texts,
++        active.shown.iter().map(|old| {
++            let retained = old.load()?;
++            let view = NshView::from_ns(&retained)?;
++            let text = view.state().text.as_ref()?.text.clone();
++            Some((u64::from(view.id()), text))
++        }),
++    );
++    if active.dragging.get() && active.model.focus().is_none() {
++        drop(slot);
++        surface.selection.area.clear(surface);
++        return;
++    }
+     active.show(surface, &texts);
+     drop(slot);
+     report(surface);

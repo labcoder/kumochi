@@ -328,7 +328,7 @@ asked, as Windows does: `DisplayWatch` in shell-core's `platform::macos::desktop
 `NSApplicationDidChangeScreenParametersNotification` on the main queue, and `dock::displays_changed`
 cancels any bar drag and runs that Place again, reading the new work area and scale. A Hide forgets
 the position, so a hidden dock stays hidden, and a Place that failed is retried on the new desktop.
-The pump hears the result as `DockPlaced`. Capture exclusion still answers `Failed`.
+The pump hears the result as `DockPlaced`.
 The dock and the typing panel share the status level, so their order is the dock's to keep: a
 Place orders the dock directly behind the panel while the panel shows, and in front otherwise.
 A Reduce Transparency toggle posts the screen-parameters notification too (measured on macOS
@@ -562,8 +562,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
 `DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
-The Mac answers each in its own file under `platform/macos/`; its screen watch still answers as the
-dormant one does, its `fullscreen_start` reports the app in front and full screen on the primary display
+The Mac answers each in its own file under `platform/macos/`; its screen watch starts shell-core's
+Mac sources through the shared `platform/screen_watch.rs`, its `fullscreen_start` reports the app in front and full screen on the primary display
 ([Fullscreen](#fullscreen-on-the-primary-display)), and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
@@ -1004,8 +1004,8 @@ Accessibility → Display) is read on the main thread right after subscribing to
 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` and again at each, which asks for no
 permission, so Glass falls back to Solid live. Its `cursor` and `primary_display` are read on
 shell-core's `desktop`, and its input counter is shell-core's
-`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen watch stays
-dormant. The diagram below is the Windows path.
+`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); no release asks for the
+screen watch yet, since the Mac has no release counter. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
@@ -2415,6 +2415,25 @@ can span a split at a blank line, so marks inside it may format while writing. R
 links and footnotes defined in another range may stay literal. Stop and completion hand the
 original source to the usual reader with the same row key for the final interpretation.
 
+The selectable view keeps the answer part's identity across that change and its move to
+stored history. The Markdown component owns new text nodes, so the pin's usual rule
+(a selection ends with either endpoint node) would lose the highlight. For this view only,
+both desktops give `SelectionModel::reconcile` every text between the ends, even an empty
+cell or a paragraph touched only at its edge. It follows surviving nodes by key, comparing
+replacement text from the start of each node through the last selected UTF-16 offset.
+It allows the writing caret's attachment and final line breaks to disappear, but never
+searches for matching words.
+If a picture replaces selected code, the range stops on the anchor side; if the anchor went away, so does the
+selection. A drag, Shift+arrows and Copy all use that same range.
+
+Link preview cards and the live region for Copy and link feedback stay outside the range.
+The live region stays mounted and announces changes, but never adds a blank line or its
+status to a selection. On Windows,
+once a mouse move selects text, the area holds the drag instead of the text it started on.
+Removing the area still cancels the gesture. The Windows `test-support` hook lets Chat's
+picture tests apply real mount batches and mouse moves to a windowless surface: the model
+alone cannot tell whether a pointer move reaches it or which texts the platform includes.
+
 For a headless comparison, run `cargo test -p kumochi-shell-nsh --locked --profile bundle
 writing_frame_cost -- --ignored --nocapture --test-threads=1` on Windows. The optimized
 Dev profile keeps the assertions required by the Windows test hooks. For a closer release
@@ -3779,18 +3798,31 @@ Core's lease (`presence::exclusion::machine`) runs on the engine thread, in `cap
 UI thread answers its asks one window at a time (`platform/windows/capture.rs`). The asks go down
 the same first-in, first-out route as every other request, so one window's asks arrive in the order
 the lease took them. The engine holds a receipt only as a serial (`Held`); the window's affinity,
-which isn't `Send`, stays on the UI thread under it. Four slots have windows here: the dock (the
+which isn't `Send`, stays on the UI thread under it. Five slots have windows here: the dock (the
 main window the binding adopted, which its placements show), its hit proxy, the typing panel,
-and the pop-out (the normal conversation window, in `Slot::Threads`).
+the pop-out (the normal conversation window, in `Slot::Threads`), and Kumo's own window while he
+sits in one.
 Each is read at every ask with its destruction witness, so an exclude or restore acts only for the
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
 receipt. The drawing slot is the pump's (below), and every other slot answers that it has no window.
 
+The Mac answers in `platform/macos/binding.rs`, and its cover changes no window: the worker leaves
+the whole shell process out of a capture ([screen.md](screen.md#local-shell-exclusion)). Four slots
+have windows there: the dock, the typing panel, the pop-out and Kumo's own window. Each is read at
+every ask through its marker. A slot with no marker has no window. A marker that sits in no window
+of its own fails the ask rather than freeing its slot, so the lease never goes on without a surface
+that is arriving. Nothing is kept between asks: a snapshot's receipt carries nothing, an exclude
+answers done only while the marker still finds its window, and a restore has nothing to put back
+and answers done. The lease itself drops an answer that comes late. So the Mac leaves no
+restoration debt and never answers `Gone`. An ask off the UI thread fails. One limit: a window
+that closes between its snapshot and its exclude fails the lease, where Windows answers `Gone`
+and goes on, so that one picture doesn't go; the words still do.
+
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- Kumo's own window and [his puffs' sheet](kumo.md#the-puff-trail) have no slot, so a capture and
-  [his pull](kumo.md#the-pull) refuse each other.
+- Kumo's own window is covered while he sits in it. [His puffs' sheet](kumo.md#the-puff-trail)
+  has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued
@@ -3870,22 +3902,30 @@ only when they read it in the layout still in front with the talk Esc trusted on
 `NshLive` checks that mark with the keys' stamp, and never reads the Esc trust again: trust lost
 later isn't seen by a release already in flight, since only rebuilt keys move the stamp.
 
-The UI thread prepares core's mouse worker when the app starts, beside its other watches, without
-registering for input. Only after exclusion is granted does the UI thread synchronously start
-`ScreenSources`: the mouse Raw Input registration and foreground hook supplement the proxy's
-keyboard and lifecycle notifications. A start refused for good (`Unstarted::Gone`: the worker
+The UI thread makes core's `ScreenSources` when the app starts, beside its other watches, without
+registering for input (`platform/screen_watch.rs`, one owner for every system; on Windows that
+spawns the mouse worker). Only after exclusion is granted does the UI thread synchronously start
+them. On Windows the mouse Raw Input registration and foreground hook supplement the proxy's
+keyboard and lifecycle notifications; on the Mac a global mouse monitor and the workspace's
+notices supplement the hold's event tap ([presence.md](presence.md#the-macs-sources)). A start refused for good (`Unstarted::Gone`: the worker
 ended, or the platform has no sources) disables screen release for the run, not the dock. One
 refused only for now (`Unstarted::NotNow`: the worker's window isn't published yet, another
 component holds the mouse, a stop left something behind, or the change came first) ends only that
-hold voice only, and the next release starts the sources again.
+hold voice only, and the next release starts the sources again. The Mac's only refusal is
+`NotNow`: its tap doesn't hear what is typed, or a source couldn't attach.
 No mouse move or hover invalidates the watch.
 
 The acknowledgement names the lease it started, and is made by `platform/screen_watch.rs`'s
 `answer`, which every system's adapter shares: it starts nothing when the bit is already set or
 no sources are ready, and stops them again when the pump is gone. Release readiness also requires an open
 matching session and input, unexpired cover, and unchanged watch and display generations.
-The proxy invalidates its old display bit on a display or DPI change or destruction, before
-notifying the pump. Without the drawing owner reading these bits never clears them, so a queued wake or
+The display's bit is a marker that each system's dock keeps in `platform/screen_watch.rs`'s
+`Display`. The pump is told of one when the dock is first placed, and refuses a capture until
+then or once it is set. A Place sets the old marker, and the dock it leaves placed gets the
+next; a dock that hides has none. On Windows the proxy also sets and replaces it on a display or
+DPI change, and sets it at its destruction, before notifying the pump. On the Mac a display
+change replaces a placed dock's marker first too, then places the dock again; inside a bar
+preview's move that Place waits for the move's end. Without the drawing owner reading these bits never clears them, so a queued wake or
 late acknowledgement can't hide a change, and revocation stops the sources and restores the
 covered windows. With the drawing owner the release watch reads the presenter's watch instead, and
 revocation restores the windows and leaves the sources to it ([Screen marks](#screen-marks)). A
@@ -3925,7 +3965,10 @@ and the UI thread's `ScreenSources` answer it as before. `Watched` is the run or
 gesture or a typed send's turn, whose release the watch was told of. The pump tells the presenter:
 
 - `marks_display`, then `marks_released`, as the covered release starts its watch, with the
-  primary display as it reads then and the newest run named so far;
+  primary display as it reads then and the newest run named so far. Where the system has
+  `Watch::FRONT_WINDOW` (the Mac), the release also reads the window in front, and it is read
+  again as the watched run is named and before each of its steps until its marks show
+  (`marks_step`); another window there, or none readable, is `marks_changed`;
 - `marks_run` on every applied `RunState`: the watched hold's first state names its run, and one
   that Esc or a delete fenced off drops the watch;
 - `marks_changed` on the hold owner's `MarksChanged`, at the next hold's recognition, and first on

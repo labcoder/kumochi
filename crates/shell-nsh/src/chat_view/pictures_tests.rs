@@ -132,11 +132,11 @@ impl Component for App {
     }
 }
 
-pub(in super::super) struct Mounted {
+pub(in super::super) struct Mounted<T: nsh_core::TextEngine = ApproxTextEngine> {
     pub(in super::super) shell: Shell,
     /// No display frame is drawn, as while no host shows.
     held: bool,
-    pub(in super::super) core: Core<ApproxTextEngine>,
+    pub(in super::super) core: Core<T>,
     clock: Clock,
     _time: ClockGuard,
     woken: Arc<AtomicBool>,
@@ -160,6 +160,8 @@ pub(in super::super) struct Mounted {
     keys: Option<Arc<Keymap>>,
     /// What the window holds, the lowest first.
     pub(in super::super) layers: Vec<NodeId>,
+    #[cfg(windows)]
+    selection: Option<nsh_platform_windows::SelectionTest>,
 }
 
 impl Mounted {
@@ -205,6 +207,19 @@ impl Mounted {
         open: Option<Open>,
         load: impl FnOnce(&mut Threads),
     ) -> Self {
+        let mut mounted = Self::unsettled(ApproxTextEngine, switch, open, load);
+        mounted.settle();
+        mounted
+    }
+}
+
+impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
+    fn unsettled(
+        engine: T,
+        switch: fn(Draw) -> Option<Draw>,
+        open: Option<Open>,
+        load: impl FnOnce(&mut Threads),
+    ) -> Self {
         let mut shell = Shell::new(LinkHandle::detached());
         let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
         let chat = shell.chat.clone();
@@ -232,13 +247,13 @@ impl Mounted {
         FIXTURE.replace(Some((chat, switch(draw), open, told, Rc::clone(&sent))));
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
-        let mut core = Core::new(ApproxTextEngine, Size::new(Points(480.0), Points(300.0)));
+        let mut core = Core::new(engine, Size::new(Points(480.0), Points(300.0)));
         let woken = Arc::new(AtomicBool::default());
         let wake = Arc::clone(&woken);
         core.set_task_notify(Arc::new(move || wake.store(true, Ordering::Relaxed)));
         core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
         core.mount_root(&Root::new::<App>(|| ()));
-        let mut mounted = Self {
+        Self {
             shell,
             held: false,
             core,
@@ -261,9 +276,9 @@ impl Mounted {
             focused: Vec::new(),
             keys: None,
             layers: Vec::new(),
-        };
-        mounted.settle();
-        mounted
+            #[cfg(windows)]
+            selection: None,
+        }
     }
 
     pub(in super::super) fn settle(&mut self) {
@@ -276,6 +291,10 @@ impl Mounted {
         self.woken.store(false, Ordering::Relaxed);
         self.core.run_component_tasks();
         let batch = self.core.commit();
+        #[cfg(windows)]
+        if let (Some(selection), Some(batch)) = (&self.selection, &batch) {
+            selection.mount(batch);
+        }
         let mut events = Vec::new();
         self.core.take_events(&mut events);
         if batch.is_none()
@@ -1055,6 +1074,186 @@ fn an_answers_first_two_svgs_are_drawn_however_work_splits_it() {
         [svg(1), svg(6), "<svg><script/></svg>".to_owned()],
         "a refused one counts, and the next answer counts its own"
     );
+}
+
+#[cfg(windows)]
+fn streaming(answer: &str) -> Mounted<nsh_platform_windows::DWriteTextEngine> {
+    let mut m = Mounted::unsettled(
+        nsh_platform_windows::DWriteTextEngine::default(),
+        Some,
+        None,
+        |threads| {
+            let ask = PageEvent {
+                id: EventId(1),
+                created_ms: 0,
+                run: None,
+                kind: PageEventKind::User,
+                text: "Tea".to_owned(),
+                cut: false,
+                written: true,
+            };
+            serve(threads, &[ask], None);
+        },
+    );
+    let size = Size::new(Points(680.0), Points(600.0));
+    m.selection = Some(nsh_platform_windows::SelectionTest::new(size));
+    m.core.set_viewport(size);
+    m.settle();
+    m.shell.chat.fixture_update(|_, runs| {
+        let run = RunId(7);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        let delta = answer.to_owned().into();
+        runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
+    });
+    m.tell(|conversation, _| conversation.changed());
+    m.look();
+    m
+}
+
+#[cfg(windows)]
+fn selecting(answer: &str) -> Mounted<nsh_platform_windows::DWriteTextEngine> {
+    let m = streaming(answer);
+    let native = m.selection.as_ref().unwrap();
+    native.down(m.left("kettle").0 + 2.0, m.top("kettle") + 9.0);
+    native.drag(m.left("warm").0 + 72.0, m.top("warm") + 9.0);
+    m
+}
+
+#[cfg(windows)]
+fn finish_selection(m: &mut Mounted<nsh_platform_windows::DWriteTextEngine>) {
+    m.shell.chat.fixture_update(|_, runs| {
+        runs.apply_state(RunId(7), MAIN, Phase::Done, None);
+    });
+    m.tell(|conversation, _| conversation.changed());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_finished_answer_keeps_a_drag_touching_a_paragraph_edge_or_the_caret() {
+    for (from, start, to, end, expected, ending) in [
+        ("First", 200.0, "Second", 200.0, "Second", ""),
+        ("First", 0.0, "Second", 0.0, "First", ""),
+        ("Third", 200.0, "Second", 0.0, "Third", ""),
+        ("Second", 0.0, "Third", 200.0, "Third", "\n"),
+    ] {
+        let mut m = streaming(&format!(
+            "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.{ending}"
+        ));
+        let native = m.selection.as_ref().unwrap();
+        native.down(m.left(from).0 + start, m.top(from) + 9.0);
+        let down = if ending.is_empty() { 9.0 } else { 60.0 };
+        native.drag(m.left(to).0 + end, m.top(to) + down);
+        native.up();
+        let before = native.selected();
+        assert!(before.contains(expected), "{from}: {before:?}");
+        finish_selection(&mut m);
+        assert_eq!(
+            m.selection.as_ref().unwrap().selected(),
+            before.strip_suffix(ending).unwrap_or(&before),
+            "{from}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_finished_answer_keeps_a_drag_across_an_empty_table_cell() {
+    let mut m = streaming("| Name | Note |\n|---|---|\n| one | | \n| two | three |\n\nAfter it.");
+    let native = m.selection.as_ref().unwrap();
+    native.down(m.left("Name").0 + 1.0, m.top("Name") + 9.0);
+    native.drag(m.left("three").0 + 60.0, m.top("three") + 9.0);
+    native.up();
+    let before = native.selected();
+    assert!(
+        before.contains("one") && before.contains("three"),
+        "{before:?}"
+    );
+    finish_selection(&mut m);
+    assert_eq!(m.selection.as_ref().unwrap().selected(), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn selecting_a_finished_answer_omits_its_loaded_preview() {
+    const LINK: &str = "https://start.example/guide";
+    let mut m = streaming(&format!("Read [the guide]({LINK}) today."));
+    finish_selection(&mut m);
+    m.shell.chat.fixture_preview(
+        RowKey::Answer(RunId(7)),
+        LINK,
+        crate::platform::shell::chat::PreviewShown::Loaded(
+            kumochi_protocol::preview::PreviewText {
+                title: Some("The guide".into()),
+                description: Some("How to start.".into()),
+                host: Some("start.example".into()),
+            },
+        ),
+    );
+    m.tell(|conversation, _| conversation.changed());
+    assert!(m.says("How to start."));
+    let native = m.selection.as_ref().unwrap();
+    native.mount(&nsh_core::MountBatch {
+        items: vec![MountItem::Command {
+            id: m.text_of("Read the guide").unwrap(),
+            command: Command::SelectAll,
+        }],
+    });
+    assert_eq!(native.selected(), "Read the guide today.");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_finished_answer_keeps_dragging_from_the_same_anchor() {
+    let mut m = selecting("The kettle is warm on the shelf.");
+    let before = m.selection.as_ref().unwrap().selected();
+    assert!(before.contains("kettle"), "{before:?}");
+    finish_selection(&mut m);
+    let native = m.selection.as_ref().unwrap();
+    assert_eq!(native.selected(), before);
+    native.drag(m.left("warm").0 + 300.0, m.top("warm") + 9.0);
+    native.up();
+    assert!(native.selected().ends_with("shelf."));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_finished_answer_keeps_the_selected_words_before_a_diagram() {
+    let mut m = selecting(&format!(
+        "The kettle is on the shelf.\n\n{}\n\nThe cup is warm.",
+        charted(CHART)
+    ));
+    let native = m.selection.as_ref().unwrap();
+    native.up();
+    let before = native.selected();
+    assert!(
+        before.contains("flowchart") && before.contains("cup"),
+        "{before:?}"
+    );
+    finish_selection(&mut m);
+    assert_eq!(m.selection.as_ref().unwrap().selected(), before);
+    m.draw_next();
+    assert_eq!(m.images.len(), 1);
+    assert_eq!(
+        m.selection.as_ref().unwrap().selected(),
+        before.lines().next().unwrap()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_finished_answer_keeps_a_selection_after_a_list_and_a_changing_diagram() {
+    let mut m = selecting(&format!(
+        "- Tea\n- Water\n\n{}\n\nThe kettle is warm.",
+        charted(CHART)
+    ));
+    let native = m.selection.as_ref().unwrap();
+    native.up();
+    let before = native.selected();
+    assert!(before.contains("kettle"));
+    finish_selection(&mut m);
+    m.draw_next();
+    assert_eq!(m.images.len(), 1);
+    assert_eq!(m.selection.as_ref().unwrap().selected(), before);
 }
 
 #[test]

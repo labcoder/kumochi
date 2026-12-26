@@ -483,14 +483,11 @@ pair so far), with Darwin-only modules gated inside it - process custody, the li
 instance adapter stay Mac-only until their Darwin calls split - while `platform/macos/` keeps
 what only Darwin has (the event tap, CoreAudio capture, privacy links and VoiceOver).
 
-The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
-with one signature per operation on every target; Windows-only operations such as `hold_file` stay
-direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
-`hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
-already private, and the model operations forward to storage's anchored ones (OSC-1509);
-markers, plain holds and generic deletion return `Unsupported` until the erase's native adapters
-are activated, except that an absent marker reads as none, so a profile that never owed anything
-opens. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
+The brain's `platform/protected.rs` forwards folder checks, plain holds, markers and deletion
+to `kumochi-storage` on Windows and macOS. Mac model operations use storage's anchored checks
+(OSC-1509). Only Windows needs `private_dir` after opening a folder; the Mac checks privacy
+in `owner_only_dir`. `platform/claude.rs` adds the Mac lane's local-chain and private-tree
+checks before a start. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
 only off Windows, for an operation with no admitted adapter, and `Untrusted::is_unsupported` asks
 for it, so shared code needs no OS branch. A marker is a
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
