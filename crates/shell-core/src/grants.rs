@@ -198,6 +198,9 @@ pub struct RowState {
     pub failed: bool,
     /// What the machine saw while the row was off.
     pub witness: Witness,
+    /// The row's last ask found no handler for its link to System Settings: the path in words
+    /// is all that's sure, until an ask leads somewhere or the row reads granted.
+    pub unopened: bool,
     /// The system can still ask this launch: the read offers its prompt and none went out yet.
     pub prompt: bool,
     /// This row's open attempt, with the ticket its Not now ends.
@@ -244,6 +247,7 @@ struct Row {
     again: ReadAgain,
     failed: bool,
     witness: Witness,
+    unopened: bool,
     spent: bool,
     revision: u64,
 }
@@ -256,6 +260,7 @@ impl Row {
             (true, false) => Witness::Lost,
             (false, false) => self.witness,
         };
+        self.unopened &= !seen.access.granted();
         self.seen = seen;
         self.failed = false;
     }
@@ -293,6 +298,7 @@ impl Grants {
                     again: ReadAgain::No,
                     failed: false,
                     witness: Witness::None,
+                    unopened: false,
                     spent: false,
                     revision: 0,
                 });
@@ -432,6 +438,7 @@ impl Grants {
             if route.is_ok() {
                 grants.rows[index].witness = Witness::Asked;
             }
+            grants.rows[index].unopened = route == Err(Refused::Unopened);
             if matches!(
                 route,
                 Ok(Route::Prompt | Route::Handed) | Err(Refused::Spent)
@@ -593,6 +600,7 @@ impl Grants {
             seen: row.seen,
             failed: row.failed,
             witness: row.witness,
+            unopened: row.unopened,
             prompt: prompts(row),
             open,
             revision: row.revision,

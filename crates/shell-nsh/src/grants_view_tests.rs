@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use kumochi_shell_core::grants::{Effect, End, Grants, Guide, Offer, Page, Route, Seen};
+use kumochi_shell_core::grants::{Effect, End, Grants, Guide, Offer, Page, Refused, Route, Seen};
 use nsh_core::desktop::WindowState;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, signal};
 use nsh_core::{ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, Points, Size};
@@ -508,6 +508,68 @@ fn showing_reads_the_rows_and_each_button_sends_what_its_row_drew() {
         &EventPayload::None
     ));
     assert_eq!(ASKED.take(), [GrantPress::Check(SETTINGS)]);
+}
+
+/// A press whose link to System Settings didn't open leaves the row saying where the permission
+/// is, with Open Settings to try the link again and, while macOS can still ask, Ask macOS
+/// instead, which asks only when it's pressed. Mutations: forget the link that didn't open; drop
+/// Ask macOS instead; offer it once macOS won't ask.
+#[test]
+fn a_link_that_did_not_open_leaves_the_path_and_ask_macos_instead() {
+    let off = Some(seen(Access::Off, Offer::Prompt));
+    let mut grants = Grants::new(&[Grant::Keys]);
+    let effects = grants.refresh(SETTINGS);
+    read(&mut grants, &effects, off);
+    let effects = grants.press(Grant::Keys, row(&grants).revision, How::Main);
+    let [Effect::Ask(attempt, ..)] = read(&mut grants, &effects, off)[..] else {
+        panic!("one ask");
+    };
+    assert_eq!(
+        grants.asked(attempt, Err(Refused::Unopened)),
+        [Effect::Release(attempt, End::Refused(Refused::Unopened))]
+    );
+    let unopened = row(&grants);
+    let path = "It's in System Settings › Privacy & Security › Input Monitoring.";
+
+    let (mut core, items, _post) = mount(shown(&[keys(unopened)], (0, None)));
+    ASKED.take();
+    let drawn = texts(&items);
+    assert!(drawn.iter().any(|text| text == path), "{drawn:?}");
+    assert!(!drawn.iter().any(|text| text == "Allow"), "{drawn:?}");
+    for label in ["Open Settings", "Ask macOS instead"] {
+        assert!(core.component_event(button(&items, label), EventKind::Press, &EventPayload::None));
+    }
+    let asked = ASKED.take();
+    assert!(
+        matches!(
+            asked[..],
+            [
+                GrantPress::Ask { how: How::Settings, revision: r1, .. },
+                GrantPress::Ask { how: How::Request, revision: r2, .. },
+            ] if r1 == unopened.revision && r2 == unopened.revision
+        ),
+        "{asked:?}"
+    );
+    let effects = grants.press(Grant::Keys, unopened.revision, How::Request);
+    assert!(
+        matches!(
+            read(&mut grants, &effects, off)[..],
+            [Effect::Ask(_, Grant::Keys, How::Request)]
+        ),
+        "the press asks macOS, after its own check"
+    );
+
+    let spent = RowState {
+        prompt: false,
+        ..unopened
+    };
+    let (_core, items, _post) = mount(shown(&[keys(spent)], (0, None)));
+    let drawn = texts(&items);
+    assert!(drawn.iter().any(|text| text == path), "{drawn:?}");
+    assert!(
+        !drawn.iter().any(|text| text == "Ask macOS instead"),
+        "{drawn:?}"
+    );
 }
 
 /// A row drawn before its window lost the focus still presses under a live claim once the focus

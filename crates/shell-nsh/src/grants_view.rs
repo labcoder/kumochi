@@ -121,7 +121,10 @@ fn face(row: &GrantRow) -> Face {
                     Witness::Asked if !row.reopen => Text::GrantAsked,
                     Witness::Asked | Witness::None => Text::GrantOff,
                 };
-                if line == Text::GrantOff && state.prompt {
+                if state.unopened && state.prompt {
+                    let buttons = [(Button::OpenSettings, false), (Button::AskMacos, false)];
+                    face(Some(line), true, &buttons)
+                } else if line == Text::GrantOff && state.prompt {
                     face(Some(line), false, &[(Button::Allow, false)])
                 } else {
                     face(Some(line), true, &[(Button::OpenSettings, false)])
