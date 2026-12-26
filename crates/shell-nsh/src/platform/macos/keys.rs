@@ -91,7 +91,7 @@ pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView)
         |deliver, lost| {
             let mtm = MainThreadMarker::new().ok_or(KeysRefused::Tap)?;
             MacKeys::arm(mtm, deliver, lost, || {
-                dock_hold().is_some_and(|hold| hold.checking())
+                dock_hold().is_some_and(|hold| hold.live().checking())
             })
         },
     );

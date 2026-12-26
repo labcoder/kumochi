@@ -593,10 +593,11 @@ impl Tap {
         }
         let at = Instant::now();
         self.scoped(|scope| scope.read(raw, stamp, at));
-        self.dispatch(raw, stamp, at, secure_input());
+        self.dispatch(raw, stamp, at, secure_input);
     }
 
-    fn dispatch(&self, raw: Raw, stamp: Option<u64>, at: Instant, secure: bool) {
+    fn dispatch(&self, raw: Raw, stamp: Option<u64>, at: Instant, secure: fn() -> bool) {
+        let secure = secure();
         let hidden = secure && raw == Raw::Deadline && (self.checking_hold)();
         let (events, flags) = mac_keys::TALK.decode(self.prev.get(), raw, secure && !hidden);
         self.prev.set(flags);

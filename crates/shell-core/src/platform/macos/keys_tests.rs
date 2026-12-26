@@ -12,7 +12,7 @@ use super::{
 };
 use crate::input::hold::{Fence, Intent};
 use crate::input::shortcut::{self, Wants};
-use crate::input::{Edge, Event, Gesture, Key, PhysicalKey};
+use crate::input::{Edge, Event, Key, NativeKeys, PhysicalKey};
 use crate::platform::delivery::{EventTime, Refusal};
 use crate::platform::mac_focused::Focused;
 use crate::platform::microphone::CollectionGate;
@@ -33,7 +33,7 @@ fn the_keyboard_clock_is_nonzero_and_counts_nanoseconds() {
 fn a_clean_chord_after_a_reset_or_esc_re_arms_the_gesture() {
     for stop in [Event::Reset, Event::Escape] {
         let mut fence = Fence::new(CollectionGate::default());
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         let start = Instant::now();
         let at = EventTime::new(start).with_keyboard_read(Ok);
         assert_eq!(at.recovery_time(), Ok(start), "the Mac's layout is current");
@@ -132,8 +132,12 @@ fn secure_input_hides_a_hold_sample_but_still_resets_a_start_deadline() {
             Box::new(|| true),
             if checking { || true } else { || false },
         );
-        tap.dispatch(Raw::Deadline, None, Instant::now(), true);
-        let expected = if checking { Event::Deadline } else { Event::Reset };
+        tap.dispatch(Raw::Deadline, None, Instant::now(), || true);
+        let expected = if checking {
+            Event::Deadline
+        } else {
+            Event::Reset
+        };
         assert_eq!(*events.borrow(), [(expected, None)]);
     }
 }

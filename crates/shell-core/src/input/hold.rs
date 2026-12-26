@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use kumochi_protocol::message::GestureId;
 
-use super::{Edge, Effect, Event, Gesture, Key, shortcut};
+use super::{Edge, Effect, Event, Key, NativeKeys, shortcut};
 use crate::platform::delivery::EventTime;
 use crate::platform::microphone::{CollectionGate, Generation, MicError};
 
@@ -92,7 +92,7 @@ impl Fence {
     /// warm-up, no armed collection and no intent, so nothing reaches the owner.
     pub fn reduce(
         &mut self,
-        state: &mut Gesture,
+        state: &mut NativeKeys,
         event: Event,
         now: Instant,
         paused: &Cell<bool>,
@@ -109,81 +109,57 @@ impl Fence {
 
     pub fn reduce_native(
         &mut self,
-        state: &mut Gesture,
+        state: &mut NativeKeys,
         event: Event,
         at: EventTime,
         session: impl Fn() -> Option<u64>,
     ) -> Delivery {
-        let pair = |[first, second]: [bool; 2]| {
-            super::TalkHeld([
-                first.then_some(super::PhysicalKey(0)),
-                second.then_some(super::PhysicalKey(1)),
-                None,
-                None,
-            ])
-        };
-        if let Some(check) = &mut state.recheck {
-            let valid = match event {
-                Event::Deadline if at.instant >= check.due => {
-                    check.check(at.instant, pair([true; 2]), at.default_down.map(pair))
-                }
-                Event::Key {
-                    key: Key::ChordFirst,
-                    edge,
-                } => check.allows(super::PhysicalKey(0), edge, at.instant),
-                Event::Key {
-                    key: Key::ChordSecond,
-                    edge,
-                } => check.allows(super::PhysicalKey(1), edge, at.instant),
-                _ => true,
-            };
-            if !valid {
-                return self.settle(state.reset(), true, Recognition::Deadline, session);
-            }
-        }
-        let delivery = self.reduce_with_keyboard_read(
-            state,
-            event,
-            at.instant,
-            at.queued_press.filter(|_| !at.repeated_modifier),
-            session,
-            || at.recovery_time().ok(),
-        );
-        if !state.held() {
-            state.recheck = None;
-        } else if matches!(
-            state.timing.phase,
-            super::Phase::Active { holding: true, .. }
-        ) {
-            state.recheck.get_or_insert_with(|| {
-                shortcut::Recheck::new(at.instant, at.default_down == Some([true; 2]))
-            });
-        }
-        delivery
+        self.native(state, event, at, session, || at.recovery_time().ok())
     }
 
     pub fn reduce_with_keyboard_read(
         &mut self,
-        state: &mut Gesture,
+        state: &mut NativeKeys,
         event: Event,
         now: Instant,
         queued_press: Option<u64>,
         session: impl Fn() -> Option<u64>,
         read: impl FnOnce() -> Option<Instant>,
     ) -> Delivery {
-        let now = state.recover(event, queued_press, read).unwrap_or(now);
-        let reduced = state.recognize(event, now, |reason| {
+        let mut at = EventTime::new(now);
+        at.queued_press = queued_press;
+        self.native(state, event, at, session, read)
+    }
+
+    fn native(
+        &mut self,
+        state: &mut NativeKeys,
+        event: Event,
+        at: EventTime,
+        session: impl Fn() -> Option<u64>,
+        read: impl FnOnce() -> Option<Instant>,
+    ) -> Delivery {
+        let queued = at.queued_press.filter(|_| !at.repeated_modifier);
+        let now = state.recover(event, queued, read).unwrap_or(at.instant);
+        let down = state.down;
+        let active = state.live.pressed();
+        let reduced = state.read(event, now, queued, at.default_down);
+        let reason = if active && event.breaks_continuity() {
+            Some(InputReason::Reset)
+        } else if active && reduced.cancelled {
+            Some(InputReason::Interrupted)
+        } else if down != state.down && state.down == [true; 2] {
+            Some(if state.live.pressed() {
+                InputReason::ChordStarted
+            } else {
+                InputReason::ChordSuppressed
+            })
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
             tracing::debug!(stage = ?InputStage::Gesture, ?reason, "held speech input boundary");
-        });
-        let cancelled = matches!(
-            event,
-            Event::Reset
-                | Event::Escape
-                | Event::Key {
-                    key: Key::Escape(_) | Key::Other(_),
-                    ..
-                }
-        );
+        }
         let by = match event {
             Event::Key {
                 edge: Edge::Down, ..
@@ -192,7 +168,7 @@ impl Fence {
             Event::Scheduled => Recognition::Scheduled,
             _ => Recognition::Deadline,
         };
-        let mut delivery = self.settle(reduced, cancelled, by, session);
+        let mut delivery = self.settle(reduced.effects, reduced.cancelled, by, session);
         if matches!(event, Event::Reset | Event::Escape) {
             self.gate.cancel_current();
             if !delivery
@@ -452,13 +428,19 @@ mod tests {
         }
     }
 
-    fn key(fence: &mut Fence, state: &mut Gesture, key: Key, edge: Edge, at: Instant) -> Delivery {
+    fn key(
+        fence: &mut Fence,
+        state: &mut NativeKeys,
+        key: Key,
+        edge: Edge,
+        at: Instant,
+    ) -> Delivery {
         fence.reduce(state, Event::Key { key, edge }, at, &Cell::new(false))
     }
 
-    fn begin() -> (Fence, Gesture, Instant) {
+    fn begin() -> (Fence, NativeKeys, Instant) {
         let mut fence = Fence::new(CollectionGate::default());
-        let mut state = Gesture::default();
+        let mut state = NativeKeys::default();
         let at = Instant::now();
         key(&mut fence, &mut state, Key::ChordFirst, Edge::Down, at);
         let pressed = key(&mut fence, &mut state, Key::ChordSecond, Edge::Down, at);
@@ -487,7 +469,7 @@ mod tests {
         let gate = CollectionGate::default();
         gate.arm(GestureId(7)).unwrap().discard_unstarted().unwrap();
         let mut fence = Fence::new(gate);
-        let mut state = Gesture::default();
+        let mut state = NativeKeys::default();
         let at = Instant::now();
         key(&mut fence, &mut state, Key::ChordFirst, Edge::Down, at);
         let pressed = key(&mut fence, &mut state, Key::ChordSecond, Edge::Down, at);
@@ -624,7 +606,7 @@ mod tests {
     fn exhausted_identifiers_cannot_wrap_or_arm() {
         let mut fence = Fence::new(CollectionGate::default());
         fence.last = u32::MAX;
-        let mut state = Gesture::default();
+        let mut state = NativeKeys::default();
         let at = Instant::now();
         key(&mut fence, &mut state, Key::ChordFirst, Edge::Down, at);
         let pressed = key(&mut fence, &mut state, Key::ChordSecond, Edge::Down, at);
@@ -643,7 +625,7 @@ mod tests {
     /// each reduced with its own `paused` value.
     fn whole_hold(
         fence: &mut Fence,
-        state: &mut Gesture,
+        state: &mut NativeKeys,
         threshold: Event,
         at: Instant,
         paused: [bool; 3],
@@ -683,7 +665,7 @@ mod tests {
     fn a_paused_hold_is_dropped_on_every_recognition_path_and_the_next_one_is_not() {
         let gate = CollectionGate::default();
         let mut fence = Fence::new(gate.clone());
-        let mut state = Gesture::default();
+        let mut state = NativeKeys::default();
         let mut at = Instant::now();
         for threshold in [
             Event::Deadline,
@@ -725,7 +707,7 @@ mod tests {
     fn a_hold_that_meets_a_pause_on_either_side_of_its_press_stays_dropped() {
         let gate = CollectionGate::default();
         let mut fence = Fence::new(gate.clone());
-        let mut state = Gesture::default();
+        let mut state = NativeKeys::default();
         let at = Instant::now();
         let begun = whole_hold(
             &mut fence,
@@ -751,7 +733,7 @@ mod tests {
     fn only_a_chord_started_on_the_current_connection_can_arm_capture() {
         let gate = CollectionGate::default();
         let mut fence = Fence::new(gate.clone());
-        let mut state = Gesture::default();
+        let mut state = NativeKeys::default();
         let at = Instant::now();
         for (index, origin) in [None, Some(7), Some(8)].into_iter().enumerate() {
             let start = at + Duration::from_secs(u64::try_from(index).unwrap() * 2);
@@ -808,7 +790,7 @@ mod tests {
     #[test]
     fn a_hold_reaches_the_owner_only_as_resting_and_a_double_tap_still_opens_typing() {
         let mut fence = Fence::new(CollectionGate::default());
-        let mut state = Gesture::default();
+        let mut state = NativeKeys::default();
         let at = Instant::now();
         let hold = whole_hold(&mut fence, &mut state, Event::Deadline, at, [false; 3]);
         let effects: Vec<_> = hold.iter().map(|delivery| delivery.effects).collect();

@@ -1,5 +1,4 @@
-//! Checked shortcut edges and the same gesture timing as the default, for a press being set, a
-//! practice attempt and the saved custom chord heard from any window.
+//! Checked edges for capture, practice and the live talk shortcut.
 
 use std::{
     fmt,
@@ -8,7 +7,7 @@ use std::{
 
 use kumochi_protocol::message::ShortcutChord;
 
-use super::{ChordEdge, Edge, Effect, Phase, PhysicalKey, TalkHeld, Timing};
+use super::{Edge, Effect, Phase, PhysicalKey, TalkHeld, Timing};
 
 pub mod binding;
 pub mod capture;
@@ -21,33 +20,21 @@ pub const DEFAULT: ShortcutChord = crate::platform::DEFAULT_CHORD;
 const RECHECK: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy)]
-pub(super) struct Recheck {
-    pub(super) due: Instant,
+struct Recheck {
+    due: Instant,
     /// None until a sample has seen the whole chord, then the keys last seen up.
     missing: Option<TalkHeld>,
 }
 
 impl Recheck {
-    pub(super) fn new(now: Instant, confirmed: bool) -> Self {
-        Self {
-            due: now + RECHECK,
-            missing: confirmed.then(TalkHeld::default),
-        }
-    }
-
-    pub(super) fn allows(self, id: PhysicalKey, edge: Edge, read: Instant) -> bool {
+    fn allows(self, id: PhysicalKey, edge: Edge, read: Instant) -> bool {
         self.missing.is_none_or(|up| {
             up == TalkHeld::default()
                 || (edge == Edge::Up && read < self.due && up.0.contains(&Some(id)))
         })
     }
 
-    pub(super) fn check(
-        &mut self,
-        now: Instant,
-        expected: TalkHeld,
-        sample: Option<TalkHeld>,
-    ) -> bool {
+    fn check(&mut self, now: Instant, expected: TalkHeld, sample: Option<TalkHeld>) -> bool {
         self.due = self.due.max(now) + RECHECK;
         let Some(held) = sample else {
             return true;
@@ -160,7 +147,7 @@ pub enum Wants {
     Keys(Option<Instant>),
 }
 
-/// The custom input boundary. Creating it never registers keys or enables voice or screen input.
+/// The shortcut input boundary. Creating it never registers keys or enables voice or screen input.
 #[derive(Clone, Copy)]
 pub struct Shortcut {
     chord: ShortcutChord,
@@ -272,7 +259,7 @@ impl Shortcut {
         }
         self.held = TalkHeld([None; 4]);
         Reduction {
-            effects: self.timing.block(),
+            effects: self.timing.cancel(),
             cancelled: true,
             repeat: None,
         }
@@ -294,8 +281,8 @@ impl Shortcut {
             Key::Modifier(side) => count(mask & (side.bit() - 1)),
             _ => modifiers,
         };
-        let (change, repeat) = match (edge, self.held.0[index]) {
-            (Edge::Down, Some(owner)) if owner == id => (ChordEdge::Repeat, Some(id)),
+        let (complete, repeat) = match (edge, self.held.0[index]) {
+            (Edge::Down, Some(owner)) if owner == id => (false, Some(id)),
             (Edge::Down, None) if !self.held.0.contains(&Some(id)) => {
                 if matches!(key, Key::Function(_))
                     && !self.held.0[..modifiers].iter().all(Option::is_some)
@@ -305,26 +292,25 @@ impl Shortcut {
                 self.held.0[index] = Some(id);
                 let complete = (matches!(key, Key::Function(_)) || self.chord.function().is_none())
                     && self.held.0[..modifiers].iter().all(Option::is_some);
-                (
-                    ChordEdge::Press {
-                        complete,
-                        clear: true,
-                    },
-                    None,
-                )
+                (complete, None)
             }
             (Edge::Up, Some(owner)) if owner == id => {
                 self.held.0[index] = None;
-                let neutral = self.held.0.iter().all(Option::is_none);
-                (ChordEdge::Release { neutral }, None)
+                (false, None)
             }
             _ => return self.cancel(),
         };
         if !same_keys(self.held, proof) {
             return self.cancel();
         }
+        let threshold = self.timing.advance(now);
+        let effects = match (edge, self.timing.phase) {
+            (Edge::Down, Phase::Ready) if complete => self.timing.start(now),
+            (Edge::Up, Phase::Active { .. }) => self.timing.finish(now, threshold),
+            _ => [threshold, None, None],
+        };
         Reduction {
-            effects: self.timing.participant(change, now, |_| {}),
+            effects,
             cancelled: false,
             repeat,
         }
@@ -409,7 +395,7 @@ impl Practice {
     }
 }
 
-/// The saved custom chord, heard from any window. Practice's recognizer, which any doubt cancels
+/// The live chord, heard from any window. Practice's recognizer, which any doubt cancels
 /// and only the next neutral arms again.
 #[derive(Clone, Copy)]
 pub struct Live {
@@ -503,12 +489,31 @@ impl Live {
     /// its event is read, so a proof that only misses keys waits for that event until the next one.
     /// That one cancels, even with the key down again, since a press can't undo a lost release. Any
     /// other key down cancels at once.
-    pub fn observe(&mut self, mut event: Event, now: Instant, queued: Option<u64>) -> Reduction {
-        if let Event::Deadline { due, held } = event
+    pub fn observe(&mut self, event: Event, now: Instant, queued: Option<u64>) -> Reduction {
+        let sample = match event {
+            Event::Deadline { held, .. } => Some(held),
+            _ => None,
+        };
+        self.read(event, now, queued, sample)
+    }
+
+    #[must_use]
+    pub fn checking(&self) -> bool {
+        self.recheck.is_some()
+    }
+
+    pub(super) fn read(
+        &mut self,
+        mut event: Event,
+        now: Instant,
+        queued: Option<u64>,
+        sample: Option<TalkHeld>,
+    ) -> Reduction {
+        if let Event::Deadline { due, .. } = event
             && let Some(check) = &mut self.recheck
             && due == check.due
         {
-            if check.check(now, self.shortcut.held, Some(held)) {
+            if check.check(now, self.shortcut.held, sample) {
                 return Reduction::default();
             }
             event = Event::Uncertain;
@@ -539,8 +544,12 @@ impl Live {
             Phase::Active { holding: true, .. }
         );
         self.recheck = holding.then(|| {
-            self.recheck
-                .unwrap_or_else(|| Recheck::new(now, matches!(event, Event::Deadline { .. })))
+            self.recheck.unwrap_or_else(|| Recheck {
+                due: now + RECHECK,
+                missing: sample
+                    .filter(|held| same_keys(self.held(), *held))
+                    .map(|_| TalkHeld::default()),
+            })
         });
         reduced
     }

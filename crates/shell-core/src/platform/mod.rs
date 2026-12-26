@@ -300,12 +300,17 @@ pub(crate) const KEY_NAMES: KeyNames = if cfg!(target_os = "macos") {
 
 /// The talk chord while none is stored: left Control + left Command on a Mac, where Control +
 /// Option is `VoiceOver`'s modifier, and left Ctrl + left Alt elsewhere.
-pub(crate) const DEFAULT_CHORD: kumochi_protocol::message::ShortcutChord = {
-    let modifiers = if cfg!(target_os = "macos") {
-        1 | 64
+pub(crate) const DEFAULT_KEYS: [crate::input::shortcut::Modifier; 2] = {
+    use crate::input::shortcut::Modifier;
+    if cfg!(target_os = "macos") {
+        [Modifier::LeftControl, Modifier::LeftWin]
     } else {
-        1 | 4
-    };
+        [Modifier::LeftControl, Modifier::LeftAlt]
+    }
+};
+
+pub(crate) const DEFAULT_CHORD: kumochi_protocol::message::ShortcutChord = {
+    let modifiers = DEFAULT_KEYS[0].bit() | DEFAULT_KEYS[1].bit();
     match kumochi_protocol::message::ShortcutChord::new(modifiers, None) {
         Ok(chord) => chord,
         Err(_) => panic!("the default chord is valid"),

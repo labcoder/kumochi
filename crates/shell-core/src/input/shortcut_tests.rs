@@ -1,6 +1,6 @@
 use super::capture::{Capture, Outcome};
 use super::{Event, Key, Live, Modifier, Practice, Practiced, Reduction, Shortcut, Wants};
-use crate::input::{Edge, Effect, Gesture, PhysicalKey, TalkHeld};
+use crate::input::{Edge, Effect, NativeKeys, PhysicalKey, TalkHeld};
 use kumochi_protocol::message::ShortcutChord;
 use std::time::{Duration, Instant};
 
@@ -549,7 +549,7 @@ fn fixture_chord_shape_and_input_diagnostics_are_redacted() {
             Err(kumochi_protocol::message::InvalidShortcutChord)
         );
     }
-    let mut gesture = Gesture::default();
+    let mut gesture = NativeKeys::default();
     let legacy = crate::input::Event::Key {
         key: crate::input::Key::Other(id(973)),
         edge: Edge::Down,
