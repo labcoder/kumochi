@@ -238,6 +238,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let built = build(args.shell, features, args.mode)?;
     let shell_app = args.out.join(format!("{}.app", product.display_name));
     let brain_app = shell_app.join(format!("Contents/Helpers/{BRAIN_EXE}.app"));
+    if args.speech_libraries.is_some() {
+        speech::private_directories(&brain_app)?;
+    }
     for (role, app) in [(&shell, &shell_app), (&brain, &brain_app)] {
         stage(role, app, &built, version).with_context(|| format!("staging the {}", role.name))?;
     }
@@ -441,6 +444,9 @@ fn signing_identity(value: Option<String>) -> Result<String> {
 impl Args {
     /// The default-off features the Dev build turns on, if any.
     fn features(&self) -> Option<&'static str> {
+        if self.speech_libraries.is_some() {
+            return Some("kumochi-brain/speech-leaf-libraries");
+        }
         if self.speech_leaf_fixture {
             return Some(SPEECH_LEAF_FIXTURE);
         }

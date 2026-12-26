@@ -1,4 +1,4 @@
-//! The dormant Mac speech leaf, with no runtime, profile or native speech code.
+//! The dormant Mac speech leaf, with no runtime, profile or model.
 
 use std::fs::File;
 use std::io;
@@ -25,6 +25,12 @@ use crate::startup::parent_bound::gate::{GATE_RETRY, HelpersGate, admitting};
 pub const CHECK_ARG: &str = "--speech-leaf-check";
 /// The admission socket the executable owns. The helpers lock stays on fd 4.
 pub const CONTROL_FD: i32 = channel::ADMISSION_FD;
+/// The empty control cannot stand in for a successful package check.
+pub const RECEIPT: &str = if cfg!(feature = "speech-leaf-libraries") {
+    "Authenticated; Unloaded; reaped; start-to-admitted-us="
+} else {
+    "Unloaded; reaped; start-to-admitted-us="
+};
 
 /// Serves one empty unload, but only after the Darwin admission has yielded a seat.
 ///
@@ -34,8 +40,10 @@ pub fn serve_leaf(socket: OwnedFd) -> Result<(), FrameError> {
     if !admits_parent_bound(ProductIdentity::ACTIVE) {
         return Err(FrameError::Io(io::ErrorKind::Unsupported.into()));
     }
-    let _seat = admit(LeafRole::Speech, socket);
-    crate::speech::fixture::serve(&mut io::stdin().lock(), &mut io::stdout().lock())
+    let seat = admit(LeafRole::Speech, socket);
+    crate::speech::fixture::serve(&mut io::stdin().lock(), &mut io::stdout().lock(), || {
+        !cfg!(feature = "speech-leaf-libraries") || seat.authenticate_speech()
+    })
 }
 
 /// Runs one no-model request on this executable's admitted leaf and confirms retirement.

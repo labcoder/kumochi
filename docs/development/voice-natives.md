@@ -78,6 +78,25 @@ and re-export load commands, and any `LC_LOAD_DYLIB` with an `options` line.
 The outer signature covers the nested helper; `codesign` must read back the exact two-hash
 constraint. An unrecognized tool output fails packaging.
 
+## Signed Mac speech package
+
+The packager writes the protocol module's 88-byte `SignedLibraries` record to the helper's
+`Contents/Resources/speech-libraries.bin` before sealing it. After the header come two fixed
+slots, ONNX Runtime then sherpa-onnx: final signed size and raw SHA-256, no paths. It isn't
+on the speech wire. The codec alone doesn't authenticate files.
+
+The [signed package check](mac-dev-bundle.md#dormant-speech-leaf-check) requires arm64
+macOS 14 or later. On the first `Unload` the seated worker holds the record and two
+single-link dylibs open. Security checks the nested helper seal strictly and offline.
+The helper must have the Dev brain identifier, Apple development signing, hardened
+runtime and exactly the three expected grants. Dynamic validity binds **both** running
+processes to the verified helper's CodeDirectory hash. The worker then checks both
+signed sizes and SHA-256 pins and rechecks all three names. It loads neither library.
+
+The operator verifies the signed executable pin, including its library policy, before
+launch. The installation must stay under the packager's custody: open descriptors do
+not freeze names on macOS. These are not checks against a concurrent same-user writer.
+
 ## Offline Mac arm64 ABI fixture
 
 The test-only `platform::sherpa::arm64_fixture` exercises the pinned sherpa/ORT pair without
@@ -92,12 +111,6 @@ pathnames reported for both exports. A nonprivate stage parent or same-size libr
 wrong hash must refuse.
 The normal arm64 Mac CI runs those two refusal tests with local scratch and synthetic bytes.
 It does not need the vendor archive or run the native load.
-
-The packager writes the protocol module's 88-byte `SignedLibraries` record to the helper's
-`Contents/Resources/speech-libraries.bin` before sealing it. After the header come two fixed
-slots, ONNX Runtime then sherpa-onnx: final signed size and raw SHA-256, no paths. It isn't
-on the speech wire. The codec alone doesn't authenticate files. A future loader must still
-authenticate the package and check both final files **before** loading either.
 
 With the pins already extracted, build the brain test binary with
 `cargo test --locked --offline -p kumochi-brain --lib --no-run`. Run the reported executable

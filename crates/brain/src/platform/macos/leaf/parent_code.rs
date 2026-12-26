@@ -17,6 +17,8 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+#[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub(super) struct AuditToken(pub(super) [u8; 32]);
 
 impl AuditToken {
@@ -68,10 +70,16 @@ pub(super) fn code_matches(token: &AuditToken) -> bool {
     }
     // SAFETY: a successful Copy transferred ownership of a non-null SecRequirement.
     let requirement = unsafe { SecRequirement::wrap_under_create_rule(requirement.cast()) };
+    guest(token).is_some_and(|parent| {
+        parent
+            .check_validity(Flags::NO_NETWORK_ACCESS, &requirement)
+            .is_ok()
+    })
+}
+
+pub(super) fn guest(token: &AuditToken) -> Option<SecCode> {
     let token = CFData::from_buffer(&token.0);
     let mut guest = GuestAttributes::new();
     guest.set_audit_token(token.as_concrete_TypeRef());
-    SecCode::copy_guest_with_attribues(None, &guest, Flags::NONE)
-        .and_then(|guest| guest.check_validity(Flags::NO_NETWORK_ACCESS, &requirement))
-        .is_ok()
+    SecCode::copy_guest_with_attribues(None, &guest, Flags::NONE).ok()
 }

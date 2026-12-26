@@ -326,7 +326,7 @@ mod connected_shell;
 mod counter;
 mod erase_files;
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, test, speech_leaf_fixture)),
     expect(
         dead_code,
         reason = "the Mac speech load policy is its first caller (G4)"
