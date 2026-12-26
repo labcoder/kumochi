@@ -57,8 +57,9 @@ certify how much native memory returned to Windows.
 It also drops setup waiting for a removal to finish, without stopping the removal.
 Some loading or finishing work cannot be stopped, including a model loading at startup.
 Installed files and reusable partial downloads are kept. A request answer is not a cancellation
-or release receipt: the current status can stay loading or later become ready. The page shows
-request-pending, send-failure and refusal feedback separately from the brain's model status.
+or release receipt: the current status can stay loading or later become ready. While a request is
+pending, the model's row says **Starting setup…**, **Loading…**, **Cancelling…** or **Removing…**.
+If the request fails or is refused, the reason appears below.
 Only that status establishes whether a model is ready or unloaded.
 
 Tab and Shift+Tab reach the labeled controls; Enter or Space activates a focused model button.
