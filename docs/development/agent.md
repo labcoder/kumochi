@@ -74,7 +74,8 @@ new folder and a copy of each file.
   were lost, not that they still mean the same.
 - **His own work.** A file this job made may be renamed, moved or rewritten as an
   addition while its identity, version and place still match the record. Sending
-  it to the bin asks. A file that took the place of the person's is not his.
+  it to the bin asks. A file that went where the person's was is not his, even if
+  it first landed somewhere else.
 - **Nearest wins.** A setting covers its folder and everything inside, until a
   nearer one. A list meets the strictest folder it touches. Moving a folder
   touches every folder inside it.

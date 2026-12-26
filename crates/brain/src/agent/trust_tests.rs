@@ -1087,6 +1087,13 @@ fn his_own_untouched_file_is_still_his_work() {
     let own = own(Place::In(DOCS, 9));
     assert_eq!(
         verdict(&desk.suggest(&who, &[own])),
+    let mut desk = Desk::new(&[(DOCS, Add)]);
+    desk.run(&[made]);
+    desk.run(&[own(Place::Out(1)), again]);
+    let who = desk.who.clone();
+    let renamed = item(2, made.to, Place::In(DOCS, 9));
+    assert_eq!(verdict(&desk.suggest(&who, &[renamed])), Goes, "rewritten");
+
         Asks,
         "never put there by him"
     );
@@ -1098,7 +1105,15 @@ fn a_file_that_took_the_place_of_the_persons_is_not_his() {
     let edited = item(1, Place::New(1), place);
     let edit = [item(5, place, Place::Out(5)), edited];
     let moved = [item(5, place, Place::In(DOCS, 6))];
-    for lists in [vec![&edit[..]], vec![&moved[..], &edit[1..]]] {
+    let beside = Place::In(DOCS, 7);
+    let waits = [item(1, Place::New(1), beside)];
+    let steps_in = [item(1, beside, place)];
+    for lists in [
+        vec![&edit[..]],
+        vec![&moved[..], &edit[1..]],
+        vec![&edit[..1], &waits[..], &steps_in[..]],
+        vec![&waits[..], &moved[..], &steps_in[..]],
+    ] {
         let mut desk = Desk::new(&[(DOCS, Add)]);
         for list in lists {
             desk.run(list);
@@ -1128,6 +1143,23 @@ fn a_file_put_back_by_undo_never_becomes_his() {
     let Some(Action::Ask(card)) = desk.send(undo).pop() else {
         panic!("putting it back changes what's there")
     };
+    for (from, expected) in [(Some(1), Goes), (None, Refused)] {
+        let mut desk = Desk::new(&[(DOCS, Add)]);
+        desk.run(&edit[..1]);
+        desk.run(&waits);
+        let who = desk.who.clone();
+        let id = desk.job.view();
+        desk.suggest(&who, &steps_in);
+        desk.send(Event::Saved(id));
+        let at = Visit { id, index: 0 };
+        desk.send(Event::Ready(at, Some(steps_in[0].file)));
+        desk.send(Event::Observed(at, Finding::Locations { from, to: None }));
+        let view = desk.job.view();
+        desk.send(Event::Resume(view));
+        let next = [item(1, beside, Place::In(DOCS, 9))];
+        let found = verdict(&desk.suggest(&who, &next));
+        assert_eq!(found, expected, "still beside it: {from:?}");
+    }
     desk.send(Event::Yes(card, None));
     let back = [
         item(1, old.from, Place::New(1)),

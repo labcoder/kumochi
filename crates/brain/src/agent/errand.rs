@@ -507,18 +507,23 @@ impl Errand {
         }
     }
 
-    /// Files he made in this job, at the version he left them. One that took the place of
-    /// the person's file isn't his.
+    /// Files he made in this job, at the version he left them. One that went where the
+    /// person's file was isn't his, however it got there.
     fn made(&self) -> BTreeSet<File> {
         let mut made = BTreeSet::new();
         let mut theirs = BTreeSet::new();
         for (item, end) in self.attempts.iter().flat_map(Attempt::items) {
-            if !item.from.is_new() {
-                if !made.contains(&item.file) {
-                    theirs.insert(item.from);
+            if !item.from.is_new() && !made.contains(&item.file) {
+                theirs.insert(item.from);
+            }
+            match end {
+                Ending::Worked | Ending::Unknown if theirs.contains(&item.to) => {
+                    made.remove(&item.file);
                 }
-            } else if end == Ending::Worked && !theirs.contains(&item.to) {
-                made.insert(item.file);
+                Ending::Worked if item.from.is_new() => {
+                    made.insert(item.file);
+                }
+                _ => {}
             }
         }
         made
