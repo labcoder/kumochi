@@ -2688,8 +2688,9 @@ sequenceDiagram
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
 growing to six, then scrolling inside), then a row as tall as a compact button
 (`button::compact_height`), that ends in the talk keys while the
-box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
-run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
+box is empty, Send once it holds words, or Stop while this chat's own turn works or a hold waits
+on the speech it cut (another task's run leaves Send, which asks first); `Composer::trailing`
+picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
 aren't heard (`shortcut::heard_chord`: the `Report` has no `Keys` backend, or the keys were refused
 or lost), the empty box mounts neither keycaps nor their accessible name, and a later loss
@@ -2861,14 +2862,20 @@ answer), or with `TYPED_SCREEN` off.
   it on Esc.
 - **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
   from the last composer shown: the pair, run, newest turn sent, waiting intent, drain and cover
-  permits, and two possible gestures. A released hold can still own its run while a second hold
-  waits for that run's speech to drain. The mounted route (`ChatMount::composing`) checks the
-  visit first: with none it does nothing. Otherwise `compose::press_stop` revokes the waiting
-  gesture's input, or the held gesture's when there's no waiter, through the view's `InputFence`
-  before posting. No captured audio can cross while the press waits for the pump.
+  permits, and the hold that may own the run. The mounted route (`ChatMount::composing`) checks the
+  visit first: with none it does nothing. Otherwise `compose::press_stop` ends every hold recognized
+  by then through the view's `InputFence::stop_holds` before posting: it marks the newest one in the
+  state the link shares and revokes the held input. So no captured audio can cross while the press
+  waits for the pump, and no marked hold starts, even if Kumo goes quiet meanwhile. A Stop still
+  shown from an older connection marks and revokes nothing.
 
-  Delivery drops the exact waiter, following it into custody if the drain already opened. A
-  lost visit ends only the named holds. A press for a pictured cover cancels only that permit
+  That hold can be one the box hasn't shown: a hold that cuts Kumo off can be recognized just as the
+  person clicks. Stop ends it too, since losing a recording is better than sending words after Stop.
+  A hold recognized after the press is new work and goes on, even if its keys were already down.
+
+  The pump refuses a marked hold whose news comes after the press (`LinkHandle::hold_stopped`), and
+  delivery drops one that waits on the drain or that custody holds. A
+  lost visit ends only those holds. A press for a pictured cover cancels only that permit
   and ends the holds; a duplicate never falls through to the run. Otherwise, on the same pair,
   `Runs::stoppable_for` requires the shown run, a turn sent by then or a named gesture's run.
   The pump fences that run and `stop_named` stops its own drawing and speaker before `Veto::StopFor`

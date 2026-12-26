@@ -69,13 +69,13 @@ pub(crate) enum Told {
     Box(BoxTold),
 }
 
-/// The work shown at the press. A released hold can still own its run while another gesture
-/// waits for that run's speech to drain.
+/// The work shown at the press. The holds it ends are the link's to say
+/// ([`InputFence::stop_holds`]): a released hold can still own its run while another gesture waits
+/// for that run's speech to drain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StopFor {
     pub(crate) pair: u64,
     pub(crate) hold: Option<GestureId>,
-    pub(crate) waiting_hold: Option<GestureId>,
     pub(crate) run: Option<RunId>,
     pub(crate) newest: u32,
     pub(crate) waiting: Option<u64>,
@@ -92,7 +92,6 @@ impl StopFor {
             hold: (custody.holding())
                 .filter(|(_, held)| *held == pair)
                 .map(|(gesture, _)| gesture),
-            waiting_hold: shell.hold_waiting(pair),
             run: m.runs.stoppable(),
             newest: m.runs.newest_submission(),
             waiting: custody.waiting(),
@@ -105,11 +104,12 @@ impl StopFor {
     }
 }
 
-/// The box's Stop on its way to the pump, with a visit to go with: the hold it was pressed for
-/// stops taking input now, before the pump hears the press, and the press is posted.
+/// The box's Stop on its way to the pump, with a visit to go with: every hold recognized by now on
+/// the connection it was shown for ends before the pump hears the press, not just those the box had
+/// shown.
 pub(crate) fn press_stop(stop: StopFor, fence: Option<&InputFence>, post: impl FnOnce(Input)) {
-    if let Some((gesture, fence)) = stop.waiting_hold.or(stop.hold).zip(fence) {
-        fence.revoke(gesture);
+    if let Some(fence) = fence {
+        fence.stop_holds(stop.pair);
     }
     post(Input::Stop(stop));
 }
@@ -123,7 +123,8 @@ pub(crate) fn press_stop(stop: StopFor, fence: Option<&InputFence>, post: impl F
 pub(crate) struct Composer {
     /// A pair is open, so Send can be pressed.
     pub(crate) online: bool,
-    /// This chat's own turn works, so Stop shows instead of Send.
+    /// This chat's own turn works, or a hold waits on the speech it cut, so Stop shows instead of
+    /// Send.
     pub(crate) working: bool,
     /// What Stop stops, while it shows.
     pub(crate) stop: Option<StopFor>,
@@ -534,9 +535,9 @@ impl Shell {
 
     /// The box's Stop, delivered: it stops only the work it was pressed for. On the pair it was
     /// pressed on, the run proven to be that work is fenced and stopped by name first, with its own
-    /// drawing and speaker; then the hold it was pressed for alone is retired, and the turns sent
-    /// by then are cancelled. Later turns, and another hold, keep going. A press whose visit is
-    /// gone retires only its hold.
+    /// drawing and speaker; then a hold recognized by the press is retired, and the turns sent by
+    /// then are cancelled. Later turns and holds keep going. A press whose visit is gone retires
+    /// only its hold.
     fn stop_for(&mut self, stop: StopFor, visit: Option<&Visit>) {
         self.stop_for_pair(stop, visit);
         // A cancel is retried and a stop is not, so the press's own stops go first.
@@ -546,14 +547,11 @@ impl Shell {
     /// [`Self::stop_for`]'s stops, before the preview cancels they yield to.
     fn stop_for_pair(&mut self, stop: StopFor, visit: Option<&Visit>) {
         let now = Instant::now();
-        if let Some(gesture) = stop.waiting_hold {
-            self.drain_hold_gave_way(stop.pair, gesture, now);
-        }
-        let holds = [stop.hold, stop.waiting_hold];
+        self.drain_hold_gave_way(now);
         let hold = self
             .chat
             .custody(|custody| custody.holding())
-            .filter(|(gesture, pair)| *pair == stop.pair && holds.contains(&Some(*gesture)))
+            .filter(|(gesture, pair)| *pair == stop.pair && self.link.hold_stopped(*gesture))
             .map(|(gesture, _)| gesture);
         let end_hold = |chat: &Chat| {
             if let Some(gesture) = hold {
@@ -589,7 +587,7 @@ impl Shell {
         if let Some(session) = session.clone() {
             let fenced = {
                 let mut m = self.chat.0.borrow_mut();
-                let run = holds
+                let run = [stop.hold, hold]
                     .into_iter()
                     .find_map(|gesture| m.runs.stoppable_for(stop.run, stop.newest, gesture));
                 run.and_then(|run| m.runs.fence_run(run))
@@ -808,14 +806,15 @@ impl Shell {
             slot.is_some_and(|slot| drafts.custody.held_pictured(slot)),
             slot.and_then(|slot| drafts.given_back(slot)),
         );
-        // Another task's run asks before it stops, so Send stays for it.
-        let working = online && m.runs.working() && m.runs.hold_warning().is_none();
+        // Another task's run asks before it stops, so Send stays for it. A hold's cut fences the run
+        // it stops at once, so while that hold waits for the quiet it is the work.
+        let runs = m.runs.working() && m.runs.hold_warning().is_none();
         let stop = open
-            .filter(|_| working)
+            .filter(|&pair| runs || self.hold_waiting(pair).is_some())
             .map(|pair| StopFor::shown(pair, self, &m));
         let shown = Composer {
             online: online && !m.runs.maintenance_connection(),
-            working,
+            working: stop.is_some(),
             stop,
             stops,
             asking: m.compose.asking.as_ref().map(|(_, question)| Asking {
@@ -954,6 +953,11 @@ impl Shell {
             .open_session()
             .map_or(0, |session| session.generation());
         let m = self.chat.0.borrow();
-        Input::Stop(StopFor::shown(pair, self, &m))
+        let mut pressed = None;
+        let fence = self.link.input_fence();
+        press_stop(StopFor::shown(pair, self, &m), Some(&fence), |input| {
+            pressed = Some(input);
+        });
+        pressed.expect("a Stop is posted")
     }
 }
