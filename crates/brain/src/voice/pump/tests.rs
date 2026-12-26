@@ -129,7 +129,7 @@ impl Harness {
         assert!(matches!(self.next().1, TtsEvent::Done { .. }));
         let frames = self.stream();
         let _runtime = self.runtime.enter();
-        assert!(self.pump.prepare(SECOND, 24_000, "private marker".into()));
+        self.pump.prepare(SECOND, 24_000, "private marker".into());
         self.wait_entered();
         frames
     }
@@ -233,26 +233,37 @@ fn held_samples_need_both_matching_permission_and_credit_in_either_order() {
 }
 
 #[test]
-fn a_known_failure_overtakes_the_private_audio_even_with_a_full_channel() {
-    for allowed in [false, true] {
+fn a_failure_behind_private_audio_follows_it_after_allow_even_with_a_full_channel() {
+    for count in [1, super::CHANNEL + 1] {
         let mut h = Harness::for_output(OutputMode::Conducted);
-        let frames = h.prepare(if allowed { 8 } else { 0 });
-        for _ in 0..if allowed { 1 } else { super::CHANNEL + 1 } {
+        let frames = h.prepare(0);
+        for _ in 0..count {
             send(&frames, 2);
         }
         frames.send(Err(TtsError::NonFinite)).unwrap();
-        if allowed {
-            let until = std::time::Instant::now() + WAIT;
-            while !h.pump.active.as_ref().unwrap().events.is_closed() {
-                assert!(std::time::Instant::now() < until);
-                std::thread::yield_now();
-            }
-            h.pump.release(SECOND);
+        h.wait_buffered();
+        h.assert_pending();
+        h.pump.release(SECOND);
+        h.assert_pending();
+        h.pump.credit(RunId(1), u64::try_from(count * 2).unwrap());
+        for _ in 0..count {
+            assert_eq!(h.next(), pcm(1, 1, 2));
         }
         assert_eq!(h.next(), ended(1, 1, TtsError::NonFinite));
         h.pump.release(SECOND);
         h.assert_pending();
     }
+}
+
+#[test]
+fn a_private_stream_closed_before_allow_fails_without_credit() {
+    let mut h = Harness::for_output(OutputMode::Conducted);
+    let frames = h.prepare(0);
+    h.pump.tts.cancel();
+    drop(frames);
+    assert_eq!(h.next(), ended(1, 1, TtsError::Synthesis));
+    h.pump.release(SECOND);
+    h.assert_pending();
 }
 
 #[test]
@@ -329,7 +340,7 @@ fn an_expired_private_speak_restarts_only_on_allow_and_never_after_first_pcm_fai
         h.assert_pending();
         h.advance(Duration::from_secs(29));
         h.assert_pending();
-        assert!(h.pump.preparing());
+        assert_eq!(h.pump.tts.generation(), generation);
         h.advance(Duration::from_secs(1));
         h.assert_pending();
         assert_eq!(h.pump.tts.generation(), generation + 1);
@@ -571,7 +582,6 @@ fn a_busy_owner_does_not_arm_first_pcm_for_the_rejected_speak() {
             language: SpokenLanguage::English,
             gpu: None,
             opening: None,
-            completion: None,
             supertonic: None,
         }),
         Ok(())

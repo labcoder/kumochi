@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, error::TrySendError};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 use super::{LoadEvent, Reports, gpu as gpu_voice, supertonic as cpu_voice};
 use kumochi_audio::Resampler;
@@ -96,7 +96,6 @@ pub(crate) struct Speak {
     pub text: String,
     pub language: SpokenLanguage,
     pub out: mpsc::Sender<TtsEvent>,
-    pub completion: Option<oneshot::Sender<Option<TtsError>>>,
     pub gpu: Option<Arc<gpu_voice::Resident>>,
     /// While nothing of the reply was heard: how long `gpu` has to make its first [`OPENING`] of
     /// audio, all of it held until then, before the Speak fails with nothing sent.
@@ -334,8 +333,8 @@ impl Owner {
                         }
                     }
                 }
-                Next::Speak(mut speak) => {
-                    self.speak(engine.as_ref().map(|(_, loaded)| loaded), &mut speak);
+                Next::Speak(speak) => {
+                    self.speak(engine.as_ref().map(|(_, loaded)| loaded), &speak);
                 }
             }
         }
@@ -389,7 +388,7 @@ impl Owner {
     }
 
     /// Returning drops the stream, which stops and joins Phonon's workers on this thread.
-    fn speak<E: Engine>(&mut self, engine: Option<&E>, speak: &mut Speak) {
+    fn speak<E: Engine>(&mut self, engine: Option<&E>, speak: &Speak) {
         let mine = speak.generation;
         if self.moved(mine) {
             return;
@@ -435,9 +434,6 @@ impl Owner {
         } else {
             Some(TtsError::NotLoaded)
         };
-        if let Some(completion) = speak.completion.take() {
-            completion.send(failure).ok();
-        }
         if let Some(error) = failure {
             self.deliver(&speak.out, mine, failed(speak.segment, error));
         }

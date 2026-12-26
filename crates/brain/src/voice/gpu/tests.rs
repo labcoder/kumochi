@@ -1349,7 +1349,7 @@ async fn a_failed_or_retired_gpu_never_releases_private_samples_or_reopens_on_cp
             output: OutputGeneration(1),
             segment: SegmentId(1),
         };
-        assert!(pump.prepare(key, 24_000, "Next.".into()));
+        pump.prepare(key, 24_000, "Next.".into());
         let (second, request) = timeout(WAIT, rig.next()).await.unwrap();
         assert!(matches!(request, VoiceRequest::Speak { seq: 1, .. }));
         rig.reply(second, &tone(1, 2)).await;
@@ -1367,11 +1367,18 @@ async fn a_failed_or_retired_gpu_never_releases_private_samples_or_reopens_on_cp
             .await
             .unwrap();
             ready.lost();
-            pump.release(key);
         } else {
             rig.reply(second, &VoiceReply::Refused(SpeakFailure::Native))
                 .await;
+            timeout(WAIT, async {
+                while ready.usable() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
         }
+        pump.release(key);
         assert_eq!(
             timeout(WAIT, pump.next()).await.unwrap(),
             (

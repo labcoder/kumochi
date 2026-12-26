@@ -81,6 +81,73 @@ fn playing_step(samples: usize) -> Reply {
     reply
 }
 
+fn prepared_successor() -> Reply {
+    let mut reply = playing_step(240);
+    let made = run(&mut reply, |r, out| {
+        r.say(step(9, 0), "B.", out);
+        r.done(seg(0), out);
+    });
+    assert!(made.contains(&Speech::Prepare(dispatch(1), "B.".into())));
+    reply
+}
+
+#[test]
+fn stop_with_a_private_successor_waits_for_quiet_at_the_playing_step() {
+    let mut reply = prepared_successor();
+    let after_stop = run(&mut reply, |r, out| {
+        r.revoke(Revoker::Shell, out);
+        r.decide(dispatch(1), SpeechDecision::Allow, out).unwrap();
+        r.pcm(seg(1), vec![5; 10], out);
+        r.retired(retirement(0, 240, 120), out).unwrap();
+    });
+    assert_eq!(
+        after_stop,
+        [
+            Speech::Revoke { tell_shell: false },
+            Speech::DecisionTaken(dispatch(1))
+        ]
+    );
+    assert!(!reply.is_final());
+    reply
+        .stopped(Some(Cursor {
+            segment: seg(0),
+            sample: 120,
+        }))
+        .unwrap();
+    assert!(reply.is_final());
+    assert_eq!(
+        reply.heard(),
+        Some(Heard {
+            segment: seg(0),
+            sample: 120,
+            text: 0
+        })
+    );
+}
+
+#[test]
+fn dropping_the_playing_scene_keeps_the_other_scenes_sentence_private() {
+    let mut reply = prepared_successor();
+    let dropped = run(&mut reply, |r, out| {
+        r.scenes_removed(&[SceneId(8)], out);
+        r.retired(retirement(0, 240, 120), out).unwrap();
+        r.pcm(seg(1), vec![5; 10], out);
+    });
+    assert_eq!(dropped, []);
+    assert_eq!(
+        run(&mut reply, |r, out| {
+            r.decide(dispatch(1), SpeechDecision::Allow, out).unwrap();
+            r.pcm(seg(1), vec![5; 10], out);
+        }),
+        [
+            Speech::DecisionTaken(dispatch(1)),
+            Speech::Release(dispatch(1)),
+            Speech::Credit(240),
+            pcm(1, 0, 10, None),
+        ]
+    );
+}
+
 #[test]
 fn the_next_committed_sentence_starts_while_the_previous_one_is_still_playing() {
     let mut reply = playing_step(240);

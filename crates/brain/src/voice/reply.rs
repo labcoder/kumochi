@@ -346,6 +346,7 @@ impl Reply {
         let Some(at) = self.speaking.filter(|&at| at == index(segment)) else {
             return;
         };
+        // The shell ends the pair if it receives sound for a step before its Allow.
         if samples.is_empty() || self.segments[at].decision == Some(Decision::Pending) {
             return;
         }

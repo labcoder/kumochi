@@ -337,10 +337,12 @@ stateDiagram-v2
   already retired step don't start this work.
 - **Speech-start admission.** Only an Allow for that run, output and segment releases
   samples. Before it, the pump can hold one event plus the ordinary bounded TTS channel.
-  Nothing is forwarded, charged to the window or counted as heard. A known failure or
-  closed stream takes precedence over held sound. After one maximum segment (30 s)
-  still waiting for permission, the pump cancels the early job and keeps the text for
-  one ordinary Speak on Allow. Discard or cancellation drops both. An early decision sticks
+  Nothing is forwarded, charged to the window or counted as heard. A failure or closed
+  stream ends an empty segment without waiting for Allow. If samples came first, the
+  failure follows them in order, as in an ordinary Speak. If the Supertonic worker retires
+  before Allow or permission takes longer than one maximum segment (30 s), the pump drops
+  the early job but keeps the text. Allow starts one ordinary Speak with the current
+  resident of that voice. Discard or cancellation drops both. An early decision sticks
   to its announced segment; a duplicate cannot dispatch it again. Discard still owes the ordered
   final. A closed reply waiting only on eligibility invalidates its drain timer; resolving that
   wait immediately checks completion or resumes ordinary drain. The shell's narration
