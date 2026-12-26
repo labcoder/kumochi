@@ -1063,7 +1063,13 @@ async fn a_typed_capture_refused_for_its_display_says_which() {
     let mut desk = Desk::new(&scratch);
     let changed = (NoScreen::DisplayChanged, ErrorKey::ScreenDisplayChanged);
     for (turn, held, refusal, why, key) in [
-        (1, false, Refusal::DisplayChanged, changed.0, Some(changed.1)),
+        (
+            1,
+            false,
+            Refusal::DisplayChanged,
+            changed.0,
+            Some(changed.1),
+        ),
         (
             2,
             false,
