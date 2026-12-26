@@ -167,7 +167,9 @@ impl<H: Hosts> Desk<H> {
             }
             PullInput::Up(at) => {
                 let lifted = self.perch.has_lifted(stamp);
-                let landed = self.perch.released(stamp, at).filter(|_| self.stand());
+                let landed = self.perch.released(stamp, at);
+                // A panel that opened while he was in the hand has him home, as one that opens does.
+                let landed = landed.filter(|_| !self.dock[1] && self.stand());
                 self.unnamed = landed
                     .and(self.perch.host())
                     .map(|host| (host, self.perch.revision()));
@@ -183,6 +185,12 @@ impl<H: Hosts> Desk<H> {
                     })
                 });
                 [left, Some(NativeEvent::Pull(stamp, input))]
+            }
+            // On the peek he had no seat to leave, and the click opens typing.
+            PullInput::Clicked if !self.perch.has_lifted(stamp) => {
+                self.perch.cancelled(stamp);
+                let click = Some(NativeEvent::PeekClicked);
+                [Some(NativeEvent::Pull(stamp, input)), click]
             }
             _ => [self.put_back(stamp), Some(NativeEvent::Pull(stamp, input))],
         }

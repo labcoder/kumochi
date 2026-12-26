@@ -130,7 +130,7 @@ fn the_mask_matches_the_shared_rows_including_every_card_corner() {
             for visibility in [Visibility::Rest, Visibility::Open] {
                 let g = DockGeometry::new(position, area, scale, Some(visibility)).unwrap();
                 let regions = Regions::requested(Some(&g));
-                let [x, y, width, height] = g.shapes.bounds();
+                let [x, y, width, height] = g.proxy;
                 let bounds = regions.bounds.expect("visible mask");
                 let mut painted = vec![false; usize::try_from(width + 2).unwrap()];
                 for row in y - 1..=y + height {
@@ -146,7 +146,7 @@ fn the_mask_matches_the_shared_rows_including_every_card_corner() {
                         let at = [x + i32::try_from(offset).unwrap() - 1, row];
                         assert_eq!(
                             owned,
-                            g.shapes.hit(at, visibility).is_some(),
+                            g.input_shapes().hit(at, visibility).is_some(),
                             "{position:?} {visibility:?} at {at:?}, scale {scale}"
                         );
                     }
@@ -285,7 +285,8 @@ fn the_menu_keeps_all_but_the_mark_and_the_open_corridor_resumes_below_it() {
     let regions = Regions::requested(Some(&g));
     assert_eq!(regions.spans(&g, 0).collect::<Vec<_>>(), [[968, 1032]]);
     assert_eq!(regions.spans(&g, 23).next(), None);
-    assert_eq!(regions.spans(&g, 24).collect::<Vec<_>>(), [[952, 1048]]);
+    // Kumo's columns are the corridor's own there, so the row is told for both.
+    assert_eq!(regions.spans(&g, 24).collect::<Vec<_>>(), [[952, 1048]; 2]);
     let mut pointer = Pointer::default();
     assert_eq!(pointer.to(Some(g), Some([1000, 0])), ENTERED);
     for point in [[967, 1], [1032, 1], [1000, 6], [1000, 23]] {
@@ -300,14 +301,14 @@ fn a_half_point_camera_edge_expands_the_window_not_the_hover_or_click_rows() {
         work: [0, 76, 3456, 2158],
         top: Some(DisplayTop {
             width: 3456,
-            cutout: Some([1401, 2055, 64]),
+            cutout: Some([1341, 2115, 64]),
         }),
         ..DockArea::default()
     };
     let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Open)).unwrap();
     let regions = Regions::requested(Some(&g));
-    assert_eq!(regions.approach, Some([1369, 0, 718, 76]));
-    assert_eq!(regions.bounds, Some([1368, 0, 720, 376]));
+    assert_eq!(regions.approach, Some([1309, 0, 838, 76]));
+    assert_eq!(regions.bounds, Some([1308, 0, 840, 440]));
     assert_eq!(regions.spans(&g, 0).next(), None);
     assert_eq!(regions.spans(&g, 64).collect::<Vec<_>>(), [[1664, 1792]]);
 }
@@ -1341,6 +1342,8 @@ fn a_grant_that_finds_no_button_or_no_esc_aborts_the_press_once() {
         native::REFUSE.set(false);
         native::TRUSTED.set(true);
         native::PRESSED.set(true);
+        hear(Contact::Up(KUMO));
+        assert!(matches!(heard.try_recv(), Ok(NativeEvent::PeekClicked)));
         stamp = press_kumo(&heard);
     }
 }

@@ -40,6 +40,8 @@ Kumochi** from the menu bar item.
   typing box opens under the dock and takes focus. [Esc](escape.md) hides it after stopping
   work and clearing any drawing. Whatever you typed is kept for next time, and the app you
   were using gets focus back. Input goes to Kumo unless you explicitly [switch tasks](tasks.md).
+  In NativeShell, after you [put Kumo on an app](dock.md#put-kumo-on-an-app), the first double tap
+  starts a [task linked to that app](tasks.md#a-task-linked-to-an-app) instead.
 
 Pressing any other key while holding the shortcut cancels it, and that key still reaches your
 app. AltGr, used for characters like @ or € on many keyboard layouts, never triggers the shortcut.

@@ -12,6 +12,8 @@ enum Told {
     Pull(PullInput),
     Offer(Option<WatchGen>),
     Seat(Option<Perched>),
+    /// The peek's click, which opens typing.
+    Typing,
 }
 
 struct Rig {
@@ -107,6 +109,7 @@ fn said(told: [Option<NativeEvent>; 2]) -> Vec<Told> {
         NativeEvent::Pull(7, input) => Told::Pull(input),
         NativeEvent::KumoOffer(7, offer) => Told::Offer(offer.map(|offer| offer.watch)),
         NativeEvent::Perched(seat) => Told::Seat(seat),
+        NativeEvent::PeekClicked => Told::Typing,
         _ => panic!("only the pull and the seat are told"),
     });
     told.collect()
@@ -153,6 +156,37 @@ fn a_release_is_told_once_as_a_landing_only_where_his_window_can_stand() {
     rig.windows.stuck.set(true);
     let (_, told) = rig.let_go();
     assert_eq!(told, [Told::Pull(PullInput::Up(BAR))], "home");
+    assert_eq!(rig.windows.watches.get(), 0);
+}
+
+/// Mutations: open typing for a click on a seated Kumo, for a drop, or before the pull is over; keep
+/// the watch his few pixels of travel began.
+#[test]
+fn a_click_on_kumo_in_the_peek_opens_typing_and_one_on_his_seat_doesn_t() {
+    let click = Told::Pull(PullInput::Clicked);
+    let mut rig = Rig::new();
+    assert_eq!(rig.ask(Ask::Step(7, PullInput::Move(BAR))).len(), 2);
+    let told = rig.ask(Ask::Step(7, PullInput::Clicked));
+    assert_eq!(told, [click, Told::Typing]);
+    assert_eq!(rig.windows.watches.get(), 0);
+
+    let mut rig = Rig::new();
+    let (_, seat) = rig.seated();
+    assert!(rig.desk.perch.lift(7, seat.revision));
+    let told = rig.ask(Ask::Step(7, PullInput::Clicked));
+    assert!(
+        matches!(told[..], [Told::Seat(Some(_)), Told::Pull(_)]),
+        "{told:?}"
+    );
+}
+
+/// Mutation: seat him under a panel that opened while he was in the hand.
+#[test]
+fn a_drop_with_the_panel_open_sends_him_home() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.ask(Ask::Dock([false, true])), []);
+    let (_, told) = rig.let_go();
+    assert_eq!(told, [Told::Pull(PullInput::Up(BAR))]);
     assert_eq!(rig.windows.watches.get(), 0);
 }
 

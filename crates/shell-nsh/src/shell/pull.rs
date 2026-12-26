@@ -17,7 +17,7 @@ use super::seat::Perched;
 use crate::ui::kumo::{TRAIL_FADE, bar_body, pull_body};
 
 /// Whether Kumo can be pulled. Off, he takes no press on any perch and the pump admits none.
-pub(crate) const PULL_ENABLED: bool = false;
+pub(crate) const PULL_ENABLED: bool = true;
 
 /// How far, in points, he may still swing about the peek as its trail comes back.
 const LANDED: f64 = 2.0;

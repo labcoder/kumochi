@@ -352,7 +352,7 @@ impl Pointer {
                 let start = self.geometry.is_some_and(corridor).then_some(at);
                 self.rules.press(target, start);
                 if target.is_some_and(|press| press.hit == Hit::Kumo) {
-                    self.ask_kumo(Origin::Dock, at);
+                    self.ask_kumo(Origin::Dock, at, self.geometry.map_or(1.0, |g| g.scale));
                 } else if let (Some(g), Some(_), Some(_)) = (self.geometry, target, start)
                     && self
                         .rules
@@ -383,8 +383,8 @@ impl Pointer {
     }
 
     /// Asks for Kumo's pull by a press on him at `at`.
-    fn ask_kumo(&self, origin: Origin, at: [i32; 2]) {
-        let ask = self.rules.ask_kumo(input(Input::stamp), origin, at);
+    fn ask_kumo(&self, origin: Origin, at: [i32; 2], scale: f32) {
+        let ask = (self.rules).ask_kumo(input(Input::stamp), origin, at, scale);
         if ask.is_some_and(|ask| !binding::try_tell(ask)) {
             self.rules.pulled(Event::SourceClosed);
         }
@@ -400,7 +400,7 @@ impl Pointer {
     ) -> Option<Heard> {
         if !self.rules.pulling() {
             if let (Contact::Down(at), Some(seat)) = (contact, seat) {
-                self.ask_kumo(Origin::App(seat), at);
+                self.ask_kumo(Origin::App(seat), at, seat.scale());
             }
             return None;
         }
@@ -476,7 +476,7 @@ impl Pointer {
             return false;
         };
         self.rules.drop_press();
-        if let NativeEvent::Pull(stamp, PullInput::Up(_)) = ended {
+        if let NativeEvent::Pull(stamp, PullInput::Up(_) | PullInput::Clicked) = ended {
             self.give_back();
             self.told.push(if native::escape_trusted() {
                 ended
@@ -697,7 +697,9 @@ pub(super) fn grant_pull(stamp: u64) {
         match caught_up {
             Some(moved) => pointer.told.push(moved),
             None if pointer.rules.asked(stamp) => {
+                let press = pointer.rules.may_click();
                 pointer.stop_pull(Event::SourceClosed, holds_peek);
+                pointer.rules.keep_press(press);
             }
             None => {}
         }

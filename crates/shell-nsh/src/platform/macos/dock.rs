@@ -1257,7 +1257,7 @@ mod tests {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
         assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
-        assert_eq!(pointer::native::INPUT.get(), Some(placed.shapes.bounds()));
+        assert_eq!(pointer::native::INPUT.get(), Some(placed.proxy));
         hide_with(|| {
             assert_eq!(pointer::native::INPUT.get(), None, "the visual is leaving");
             assert_eq!(pointer::acts_on(), None, "the visual is leaving");

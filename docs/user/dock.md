@@ -25,6 +25,35 @@ focuses the peek. In Chat, the draft field is the only Tab stop for now. **Esc**
 closes Chat and returns you to the previous window if you haven't switched away.
 When you opened Chat from the notification area, that window is the taskbar.
 
+## Put Kumo on an app
+
+In NativeShell you can pull Kumo off the open peek with the mouse and leave him on another app's
+window.
+
+1. Open the peek, press on Kumo and drag him out. He follows the pointer.
+2. Hold him over the title bar of a window. When it can take him, a label says "Drop on" and names
+   the window, or the app on a Mac.
+3. Let go. He sits on the title bar and moves with that window.
+
+Let go anywhere else, or press [Esc](escape.md), and he flies back to the dock. Some windows can't
+take him, such as one with no room on its title bar or one whose title bar Kumochi can't find.
+Then no label shows.
+
+To move him, press on him where he sits and drag him to another window. If you let go over
+nothing, he goes back to the dock. Esc puts him back where he was sitting, and a plain click leaves
+him there. A click beside him goes to the app, as usual.
+
+He comes back to the dock by himself when you open the peek or a panel, when you hold to talk, or
+when his window is closed or minimized, or hidden on a Mac. While another window covers his, he is
+covered too.
+
+He is never in the screenshots Kumochi sends to your model. If you hold to talk while he sits on a
+window and let go before he is back at the dock, your words go [without a
+screenshot](voice.md#showing-your-screen), and Kumochi says so.
+
+While he sits on an app, a double tap of the [shortcut](shortcut.md) starts a
+[task linked to that app](tasks.md#a-task-linked-to-an-app).
+
 The rest of this page describes the default shell.
 
 The dock is a short line at the top center of your screen's work area. Move the pointer onto

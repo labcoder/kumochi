@@ -833,7 +833,9 @@ pub(super) mod tests {
     use super::super::tray::tests::NOTIFY;
     use super::*;
     use crate::platform::shell::peek::sizes_changed;
+    use crate::platform::shell::pointer::PullInput;
     use crate::platform::shell::{KeyEffect, Pick};
+    use crate::platform::{Dock as _, Os};
 
     pub(super) const DOCK_SURFACE: SurfaceId = SurfaceId {
         slot: Slot::Dock,
@@ -1297,24 +1299,50 @@ pub(super) mod tests {
     #[test]
     fn a_click_that_lets_a_new_height_in_is_told_first() {
         use pointer::native::TELL_LOSS;
-        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
+        use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
 
         let (notices, told) = async_channel::unbounded();
         binding::watch(notices);
-        with_peek(|_, _, _| {
-            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
-            drag_message(proxy, WM_LBUTTONDOWN, 202);
-            assert!(pointer::native::TIMER.get().is_some(), "capture began");
-            while told.try_recv().is_ok() {}
-            needs(24);
-            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
-            TELL_LOSS.set(true);
-            drag_message(proxy, WM_LBUTTONUP, 202);
-            TELL_LOSS.set(false);
-            assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
-            assert_eq!(fitted(&told), [24]);
-            sizes_changed(|sizes| sizes.taller = 0);
-        });
+        // Beside Kumo, and on him with his pull granted, which tells the hover it has.
+        for (x, on_kumo) in [(182, false), (202, true)] {
+            with_peek(|_, _, _| {
+                let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+                if on_kumo {
+                    drag_message(proxy, WM_MOUSEMOVE, x);
+                }
+                while told.try_recv().is_ok() {}
+                drag_message(proxy, WM_LBUTTONDOWN, x);
+                if on_kumo {
+                    let Ok(NativeEvent::GrabKumo(press, ..)) = told.try_recv() else {
+                        panic!("a press on him asks for his pull");
+                    };
+                    let stamp = *press.upgrade().expect("still down");
+                    assert!(Os::grant_pull(stamp));
+                }
+                assert!(pointer::native::TIMER.get().is_some(), "capture began");
+                while told.try_recv().is_ok() {}
+                needs(24);
+                assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+                TELL_LOSS.set(true);
+                drag_message(proxy, WM_LBUTTONUP, x);
+                TELL_LOSS.set(false);
+                if on_kumo {
+                    let ended = told.try_recv();
+                    assert!(matches!(
+                        ended,
+                        Ok(NativeEvent::Pull(_, PullInput::Clicked))
+                    ));
+                }
+                assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
+                if on_kumo {
+                    assert_eq!(fitted(&told), [0; 0], "the pointer is still over the peek");
+                    drag_message(proxy, WM_MOUSELEAVE, 0);
+                }
+                assert_eq!(fitted(&told), [24]);
+                sizes_changed(|sizes| sizes.taller = 0);
+            });
+        }
     }
 
     /// Mutations: fit it under the pointer; don't fit it as the pointer leaves.
@@ -1352,7 +1380,8 @@ pub(super) mod tests {
         with_peek(|window, _, _| {
             while told.try_recv().is_ok() {}
             let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
-            drag_message(proxy, WM_LBUTTONDOWN, 202);
+            // The corridor beside Kumo, who takes the presses on him.
+            drag_message(proxy, WM_LBUTTONDOWN, 182);
             assert!(pointer::native::TIMER.get().is_some(), "capture began");
             drag_message(proxy, WM_MOUSEMOVE, 209);
             check(window, proxy, &told);
@@ -1644,7 +1673,7 @@ pub(super) mod tests {
                 LPARAM(x | (y << 16)),
             )
         };
-        send(WM_LBUTTONDOWN, 202, 40); // the corridor
+        send(WM_LBUTTONDOWN, 182, 40); // the corridor beside Kumo
         let timer = pointer::native::TIMER
             .get()
             .expect("mouse press armed its timer");
@@ -1768,11 +1797,11 @@ pub(super) mod tests {
         }
         let press = |y| {
             SAMPLE.set(Some(true));
-            send(WM_LBUTTONDOWN, 1, 202, y);
+            send(WM_LBUTTONDOWN, 1, 182, y);
             SAMPLE.set(Some(false));
         };
         press(40);
-        queue_up(202, 40);
+        queue_up(182, 40);
         tick();
         dispatch_up();
         assert!(

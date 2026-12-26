@@ -205,6 +205,10 @@ screenshots: then the dock's panel says so from the start. If the screenshot cou
 display is mirrored and can't be captured yet, the screenshot was too large, the model doesn't support screenshots, or you turned the setting off
 during the hold. Turning the setting off while a screenshot is waiting to be sent withdraws it.
 
+In NativeShell, holding to talk brings [Kumo back from an app](dock.md#put-kumo-on-an-app). If you let
+go while he is still on his way, your words go without the screenshot, and the reason is that the
+screen wasn't ready.
+
 In chat history, a small screen icon under your message means a screenshot may have gone with it.
 Point at the icon to read that. When no screenshot was included, a line under the message says
 why instead. The screenshot goes to the model service you connected, for the model you chose,
