@@ -363,7 +363,10 @@ fn SensitiveOps() -> impl IntoElement {
         let ticket = Ticket { node: 1, epoch: 1 };
         let key = || SensitiveText::new("sk-fill".to_owned());
         let in_ms = |ms| nsh_core::time::now() + Duration::from_millis(ms);
-        let take = sensitive::take(ticket).await.map(|r| r.map(drop));
+        let take = sensitive::guarded(ticket, || true)
+            .take_into([0; 8])
+            .await
+            .map(|(_, r)| r.map(drop));
         let show = sensitive::show(ticket, true).await.map(|r| r.map(drop));
         let clear = sensitive::clear(ticket).await.map(|r| r.map(drop));
         let fresh = sensitive::fill(ticket, key(), in_ms(60_000))

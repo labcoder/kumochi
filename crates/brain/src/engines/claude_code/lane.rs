@@ -39,7 +39,7 @@ pub(crate) const VERSION_CAP: usize = 4 * 1024;
 pub(crate) const STATUS_CAP: usize = 64 * 1024;
 /// stderr is read and dropped, up to this.
 pub(crate) const STDERR_CAP: usize = 64 * 1024;
-/// How long a call may run before it's ended [guess]. Ending it then takes up to the job's own
+/// How long a call gets to start and exit [guess]. Ending it then takes up to the job's own
 /// bound to confirm empty, up to [`PIPE_GRACE`] for the root to finish exiting, and up to
 /// [`PIPE_GRACE`] for each pipe.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
@@ -124,8 +124,7 @@ pub(crate) enum Outcome {
 /// Why a call gave nothing. It carries nothing Claude Code printed and no path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
-    /// The lane is stuck or closing, and nothing more starts: this or an earlier call's
-    /// processes weren't confirmed ended, or it was told to close.
+    /// The call was withdrawn or the lane is stuck or closing.
     Refused,
     /// Nothing started: another brain holds Claude Code's lock, or this one doesn't hold the
     /// vault's.
@@ -137,7 +136,7 @@ pub(crate) enum Failure {
     Cleanup,
     /// It couldn't be started.
     Spawn,
-    /// It didn't exit and close its pipes in time.
+    /// It didn't start, exit and close its pipes in time.
     Deadline,
     /// It printed more than its cap.
     TooLong,
@@ -335,7 +334,7 @@ struct Worker {
     host: Host,
     /// Held from the first call until the lane ends, and never let go while a call's processes
     /// may still run.
-    guard: Option<claude::Lock>,
+    guard: Option<Arc<claude::Lock>>,
     /// A call's processes weren't confirmed ended: nothing else starts.
     stuck: bool,
     /// The last install `Version` found, for the calls after it.
@@ -350,18 +349,20 @@ pub(super) struct Folders {
     pub(super) held: Vec<File>,
 }
 
-pub(super) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);
+pub(crate) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);
 
 pub(super) struct Run {
     pub(super) job: Arc<Job>,
-    child: Option<platform::Helper>,
+    child: Option<claude::Child>,
+    lock: Arc<claude::Lock>,
 }
 
 impl Run {
-    pub(super) fn new() -> Result<Self, Failure> {
+    pub(super) fn new(lock: Arc<claude::Lock>) -> Result<Self, Failure> {
         Ok(Self {
             job: Arc::new(Job::new().map_err(|_| Failure::Spawn)?),
             child: None,
+            lock,
         })
     }
 
@@ -372,8 +373,8 @@ impl Run {
         cwd: &Path,
         data: &LaunchData,
         stdio: Stdio,
-        remaining: Option<&dyn Fn() -> Option<Duration>>,
-    ) -> Result<StandardPipes, Failure> {
+        remaining: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<StandardPipes> {
         let launch = Launch {
             exe,
             args: &data.args,
@@ -382,16 +383,7 @@ impl Run {
             stdio,
             jobs: &[&host.brain_job, &self.job],
         };
-        let spawned = if let Some(remaining) = remaining {
-            platform::spawn_if(&launch, remaining).map_err(|error| match error.kind() {
-                io::ErrorKind::Interrupted => Failure::Refused,
-                _ => Failure::Spawn,
-            })?
-        } else {
-            platform::spawn(&launch).map_err(|_| Failure::Spawn)?
-        };
-        self.child = Some(spawned.process);
-        Ok((spawned.stdin, spawned.stdout, spawned.stderr))
+        claude::spawn(&mut self.child, &launch, &self.lock, remaining)
     }
 
     pub(super) fn exits_within(&self, wait: Duration) -> io::Result<bool> {
@@ -401,20 +393,32 @@ impl Run {
     }
 
     pub(super) fn end(&self, host: &Host) -> io::Result<()> {
+        #[cfg(all(test, target_os = "macos"))]
+        if let Some(guard) = &self.child {
+            return guard.end().map(drop);
+        }
         end_call(host, &self.job, |wait| self.exits_within(wait))
     }
 }
 
 impl Worker {
+    fn current(&self, generation: u64, recheck: Option<&Recheck>) -> Result<(), Failure> {
+        if self.closing.load(Ordering::Acquire)
+            || self.current.load(Ordering::Acquire) != generation
+        {
+            return Err(Failure::Refused);
+        }
+        recheck.map_or(Ok(()), Recheck::check)
+    }
+
     fn run(
         &mut self,
         generation: u64,
         work: Work,
         recheck: Option<&Recheck>,
     ) -> Result<Outcome, Failure> {
-        if let Some(recheck) = recheck {
-            recheck.check()?;
-        }
+        let current = |worker: &Self| worker.current(generation, recheck);
+        current(self)?;
         let piped = |cap| Call {
             generation,
             stdio: Stdio::Piped,
@@ -425,15 +429,17 @@ impl Worker {
         match work {
             Work::Version => {
                 self.found = None;
-                self.settle()?;
+                self.settle(current)?;
                 let program = (self.host.find)().map_err(Failure::Find)?;
                 let folders = self.preflight()?;
-                let (exit, stdout) = self.call(
-                    &program,
-                    &folders.paths,
-                    &EntryPoint::Version,
-                    piped(VERSION_CAP),
-                )?;
+                let (exit, stdout) = self
+                    .call(
+                        &program,
+                        &folders.paths,
+                        &EntryPoint::Version,
+                        piped(VERSION_CAP),
+                    )?
+                    .ok_or(Failure::Deadline)?;
                 let version = (exit == 0)
                     .then(|| install::parse_version(&stdout))
                     .flatten()
@@ -442,21 +448,23 @@ impl Worker {
                 Ok(Outcome::Version(version))
             }
             Work::Status => {
-                self.settle()?;
+                self.settle(current)?;
                 let (program, version) = self.found()?;
                 let folders = self.preflight()?;
-                let (exit, stdout) = self.call(
-                    &program,
-                    &folders.paths,
-                    &EntryPoint::Status,
-                    piped(STATUS_CAP),
-                )?;
+                let (exit, stdout) = self
+                    .call(
+                        &program,
+                        &folders.paths,
+                        &EntryPoint::Status,
+                        piped(STATUS_CAP),
+                    )?
+                    .ok_or(Failure::Deadline)?;
                 let signed_in = auth::parse_status(&stdout, exit, &folders.paths.config, version)
                     .map_err(Failure::Status)?;
                 Ok(Outcome::Status { version, signed_in })
             }
             Work::Login => {
-                self.settle()?;
+                self.settle(current)?;
                 let (program, _) = self.found()?;
                 let folders = self.preflight()?;
                 let login = Call {
@@ -469,21 +477,21 @@ impl Worker {
                 let user = platform::user_folders().map_err(|_| Failure::Spawn)?;
                 let entry = EntryPoint::Login { user: &user };
                 match self.call(&program, &folders.paths, &entry, login) {
-                    Err(Failure::Refused) => Err(Failure::Refused),
+                    Err(error @ (Failure::Refused | Failure::Deadline)) => Err(error),
                     _ => Ok(Outcome::LoginEnded),
                 }
             }
             Work::Disconnect => {
                 let _base = platform::hold_chain(&self.host.base).map_err(|_| Failure::Cleanup)?;
-                self.hold()?;
+                self.hold(current)?;
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
                 self.found = None;
-                self.settle()?;
+                self.settle(current)?;
                 Ok(Outcome::Removed)
             }
             Work::Cleanup => {
-                self.settle()?;
+                self.settle(current)?;
                 Ok(Outcome::Removed)
             }
         }
@@ -497,18 +505,27 @@ impl Worker {
             start.refuse(refused);
             return;
         }
-        let ready = self.ready();
+        let ready = self.ready(&start);
+        if let Err(refused) = start.due(&self.closing) {
+            start.refuse(refused);
+            return;
+        }
         if supervisor::run(start, ready, &self.host, &self.closing) == Teardown::Stuck {
             self.stuck = true;
         }
     }
 
     /// What a question needs before its own folder: everything a Status call needs.
-    fn ready(&mut self) -> Result<Ready, Failure> {
-        self.settle()?;
+    fn ready(&mut self, start: &Start) -> Result<Ready, Failure> {
+        self.settle(|worker| start.due(&worker.closing).map_err(|_| Failure::Refused))?;
         let (program, _) = self.found()?;
         let folders = self.preflight()?;
-        Ok(Ready { program, folders })
+        let lock = self.guard.clone().ok_or(Failure::Busy)?;
+        Ok(Ready {
+            program,
+            folders,
+            lock,
+        })
     }
 
     fn found(&self) -> Result<(Program, ClaudeVersion), Failure> {
@@ -518,9 +535,9 @@ impl Worker {
     /// Under this brain's lock, deletes Kumochi's folder and then the marker when a Disconnect
     /// left one, and until both are gone nothing else starts; otherwise sweeps what launches a
     /// stopped brain left. The lock comes first, so no other brain's live launch is touched.
-    fn settle(&mut self) -> Result<(), Failure> {
+    fn settle(&mut self, check: impl Fn(&Self) -> Result<(), Failure>) -> Result<(), Failure> {
         let _held = platform::hold_chain(&self.host.base).map_err(|_| Failure::Folders)?;
-        self.hold()?;
+        self.hold(check)?;
         // Something at the marker's name that isn't a valid marker asks for no deletion.
         let Some(marker) = platform::marker(&self.host.base.join(CLAUDE_CODE_DELETING))
             .map_err(|_| Failure::Cleanup)?
@@ -560,7 +577,7 @@ impl Worker {
 
     /// The lane open and not stuck, and this brain's lock, taken on first use only while this
     /// brain holds the vault's.
-    fn hold(&mut self) -> Result<(), Failure> {
+    fn hold(&mut self, check: impl Fn(&Self) -> Result<(), Failure>) -> Result<(), Failure> {
         if self.stuck || self.closing.load(Ordering::Acquire) {
             return Err(Failure::Refused);
         }
@@ -568,8 +585,11 @@ impl Worker {
             if !self.host.vault_held.load(Ordering::Acquire) {
                 return Err(Failure::Busy);
             }
-            let lock = claude::lock(&self.host.base.join(CLAUDE_CODE_LOCK)).ok_or(Failure::Busy)?;
-            self.guard = Some(lock);
+            let lock = claude::lane_lock(&self.host.base.join(CLAUDE_CODE_LOCK), &|| {
+                check(self).is_ok()
+            });
+            check(self)?;
+            self.guard = Some(Arc::new(lock.ok_or(Failure::Busy)?));
         }
         Ok(())
     }
@@ -577,70 +597,59 @@ impl Worker {
     /// Everything that must hold before a start: the lane open and not stuck, this brain's
     /// lock, and Kumochi's folders made and held.
     fn preflight(&mut self) -> Result<Folders, Failure> {
-        self.hold()?;
+        self.hold(|_| Ok(()))?;
         owned_folders(&self.host.base).map_err(|_| Failure::Folders)
     }
 
     /// Runs one call to its end: its exit within its deadline, or sooner once a newer generation
     /// or closing ends it, then its job emptied and both pipes ended, each within its own bound.
-    /// The exit code and stdout, or why not.
+    /// No exit after a successful start still needs a Status check for Login.
     fn call(
         &mut self,
         program: &Program,
         folders: &OwnedFolders,
         entry: &EntryPoint<'_>,
         how: Call<'_>,
-    ) -> Result<(u32, Vec<u8>), Failure> {
+    ) -> Result<Option<CallOutput>, Failure> {
         let data = program.prepare(folders, entry)?;
-        let mut run = Run::new()?;
-        let live = || {
-            !self.closing.load(Ordering::Acquire)
-                && self.current.load(Ordering::Acquire) == how.generation
-        };
-        if !live() {
-            return Err(Failure::Refused);
-        }
-        if let Some(recheck) = how.recheck {
-            recheck.check()?;
-        }
-        let remaining = || {
-            let recheck = how.recheck?;
-            (live() && recheck.check().is_ok())
-                .then(|| {
-                    recheck
-                        .control
-                        .end
-                        .saturating_duration_since(Instant::now())
-                })
-                .filter(|left| !left.is_zero())
-        };
-        let (stdin, stdout, stderr) = run.start(
-            &self.host,
-            &program.exe,
-            &folders.work,
-            &data,
-            how.stdio,
-            if how.recheck.is_some() {
-                Some(&remaining)
-            } else {
-                None
-            },
-        )?;
-        drop(stdin);
-        let stdout = stdout.map(|pipe| drain(pipe, how.cap));
-        let stderr = stderr.map(|pipe| drain(pipe, STDERR_CAP));
+        self.run_call(&program.exe, &folders.work, &data, how)
+    }
+
+    fn run_call(
+        &mut self,
+        exe: &Path,
+        work: &Path,
+        data: &LaunchData,
+        how: Call<'_>,
+    ) -> Result<Option<CallOutput>, Failure> {
+        let mut run = Run::new(self.guard.clone().ok_or(Failure::Busy)?)?;
         let deadline = Instant::now() + how.deadline;
         let deadline = how
             .recheck
             .map_or(deadline, |r| deadline.min(r.control.end));
-        let exited = loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if !live()
-                || left.is_zero()
-                || how.recheck.is_some_and(|recheck| recheck.check().is_err())
-            {
-                break false;
+        let remaining = || {
+            self.current(how.generation, how.recheck)?;
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+                .ok_or(Failure::Deadline)
+        };
+        remaining()?;
+        let Ok((stdin, stdout, stderr)) =
+            run.start(&self.host, exe, work, data, how.stdio, &|| remaining().ok())
+        else {
+            let failure = remaining().err().unwrap_or(Failure::Spawn);
+            if run.child.is_some() && run.end(&self.host).is_err() {
+                self.stuck = true;
+                return Err(Failure::Refused);
             }
+            return Err(failure);
+        };
+        drop(stdin);
+        let stdout = stdout.map(|pipe| drain(pipe, how.cap));
+        let stderr = stderr.map(|pipe| drain(pipe, STDERR_CAP));
+        let exited = loop {
+            let Ok(left) = remaining() else { break false };
             match run.exits_within(POLL.min(left)) {
                 Ok(true) => break true,
                 Ok(false) => {}
@@ -670,8 +679,8 @@ impl Worker {
         };
         let stdout = ended(stdout, remaining);
         let stderr = ended(stderr, PIPE_GRACE);
-        let exit = exit.ok_or(Failure::Deadline)?;
-        Ok((exit, output(stdout, stderr)?))
+        let Some(exit) = exit else { return Ok(None) };
+        Ok(Some((exit, output(stdout, stderr)?)))
     }
 }
 
@@ -688,6 +697,8 @@ pub(super) fn end_call(
     root_exits(PIPE_GRACE).ok();
     Ok(())
 }
+
+type CallOutput = (u32, Vec<u8>);
 
 /// How one call runs.
 #[derive(Clone, Copy)]

@@ -279,7 +279,10 @@ answer always comes: ending the job waits at most 5 s, and the supervisor gets 1
 
 - **A Speak** still goes through the `voice-tts` thread, whether or not Phonon is loaded. Its numbers
   are spelled out in the reply's language, then it's cut into pieces of at most 160 bytes [guess], at a
-  clause where there is one. Each piece is made whole, so that's the wait for the first sound.
+  clause where there is one. Each piece is made whole. The first can begin with half a second
+  of near silence. Before resampling, keep 50 ms before the first sample whose magnitude exceeds
+  98 out of 32,768 and skip anything earlier. Keep the whole piece if none does, and keep later
+  pieces whole so pauses inside a sentence don't change.
 - **Cancel** lets go of the piece being made at once, but the worker finishes it: the next Speak
   waits for that, up to one piece.
 - **Which voice.** Each Speak carries the voice, taken only once its install is recorded, as the GPU
@@ -500,19 +503,27 @@ with: a fetch's result, a handle's report (the token is its ask), a write's resu
 A completion for any other token than the part's current one changes nothing, except while a
 removal holds or drains it (see [Remove](#remove)).
 
-At brain start, with no network, after unfinished removals:
+Windows starts voice after the removal sweep, under kernel containment. `start_speech` starts
+the supervisor and input thread independently of spoken replies. Each handle travels with its
+own report receiver to `Brain::attach_voice`. It starts one installer and orders the receivers
+as `VoicePart::ALL`: speech input, spoken replies, GPU, multilingual. Reconnecting drains
+pending reports into the same installer before the opening view. The parent-bound Mac start
+doesn't attach voice.
 
-1. The speech worker's supervisor with its `SttHandle`, and the `TtsHandle`, start. One that
-   can't start leaves its part `Failed { VoiceLoad }` for the session; it never shows `Loading`.
-   Spoken replies' handle goes into the pump, the one reader of TTS.
-2. Each part listed in `installed` gets a size check of every manifest file. A part that passes
-   loads; one that fails is `Failed { VoiceCorrupt, installed: true }` and doesn't load.
+At startup, without network access:
+
+1. A missing `SttHandle` or `TtsHandle` shows `VoiceUnavailable` for the session, not `Loading`.
+   The pump owns the `TtsHandle`; the GPU and multilingual voices need it too. A started owner
+   whose model fails to load instead reports a load failure.
+2. For each available, installed part, complete manifest sizes allow a load, except that Hold
+   to talk off leaves speech input unloaded. Missing or short files give
+   `Failed { VoiceCorrupt, installed: true }`.
    shortcut: a corrupt file of the right size still loads until an install re-hashes it.
-3. A removal whose folder couldn't be deleted is `Failed { VoiceStorage, installed: false }`.
-   One whose folder is gone shows `NotInstalled` while its `RemoveDone` write is in flight, and
-   stays removing until that write commits. If the write fails, the part is
-   `Failed { VoiceStorage, installed: false }` too. Either failure is retried by the next
-   install or remove of the part, or by the next start (see [Remove](#remove)).
+3. For a part with a handle, a failed removal shows `Failed { VoiceStorage, installed: false }`.
+   Once the folder is gone, the part shows `NotInstalled` while `RemoveDone` is in flight and
+   stays removing until that write commits. A failed write also shows `VoiceStorage`. Without
+   a handle the part shows `VoiceUnavailable` instead. The next install, removal or startup
+   retries the cleanup (see [Remove](#remove)).
 
 ```mermaid
 stateDiagram-v2
@@ -848,9 +859,10 @@ words that ends without a sound also counts as failed.
 Once any audio was forwarded, a failure, including speech cut at its length limit, ends the
 reply's speech rather than changing voices. Even a newly loaded worker has already spoken during
 warm-up. It can miss one opening: the slow Speak is cancelled and the CPU takes that reply, but
-the next reply or Play still gets its own 0.4 s try. If a Speak starts behind an unanswered Cancel
-and times out with no reply or audio of its own, the CPU speaks again without counting that same
-stall twice, even if the Cancel was answered during the try. A partial opening counts as a miss.
+the next reply or Play still gets its own 0.4 s try. A Speak that starts behind an unanswered Cancel
+and gets no reply in its 0.4 s falls back to the CPU without counting as a miss, even if the
+Cancel was answered meanwhile: the earlier request may have used up its time. A partial opening
+or audio arriving right at the deadline counts as a miss.
 A Cancel unanswered for 60 s costs the worker. Otherwise a second consecutive miss or a different
 synthesis failure retires it. A delivered opening earns the allowance back. Stop doesn't count as a miss.
 The installer automatically reloads a lost worker once per session or explicit retry. Replies

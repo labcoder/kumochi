@@ -57,6 +57,12 @@ On Windows, `main` goes in this order:
 4. It logs `shell started` with the build, the identity and the edition.
 5. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
+When the placed pill first has visible geometry and positive opacity, the Windows Gate build
+queues a clock reading on the UI thread, after it applies that style. On quit, off the UI
+thread, the shell writes `pill-style <pid> <qpc>` to stdout. The
+[cold-start gate](input.md#cold-start) excludes presents before the marker. The marker is
+not a paint callback or proof that the pill reached the display.
+
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
 it only through `Host::start`, and the root through the traits [below](#platform-contract). On
 the Mac, `Os` is `Mac` ([The Mac](#the-mac)). On any other system it's
@@ -2435,6 +2441,9 @@ It allows the writing caret's attachment and final line breaks to disappear, but
 searches for matching words.
 If a picture replaces selected code, the range stops on the anchor side; if the anchor went away, so does the
 selection. A drag, Shift+arrows and Copy all use that same range.
+Both desktops pass selection keys to `SelectionModel::extend` and reveal the caret in its
+text view, including inside a sideways scroller. Windows maps Shift+Home/End to line edges
+and Ctrl+Shift+Home/End to document edges. The Mac keeps its AppKit bindings.
 
 Link preview cards and the live region for Copy and link feedback stay outside the range.
 The live region stays mounted and announces changes, but never adds a blank line or its
@@ -3598,8 +3607,12 @@ its late reply cannot release the replacement. Hide does not depend on a Show pe
 A refusal or timeout can clear and report only
 on the original epoch. A returned take can also report on its own empty epoch, never on an
 unrelated empty observation such as Escape. A different editor visit revokes the request.
-A refusal is announced politely for ten seconds or until the next edit. The field remains
-editable. Until the verify-before-save path is integrated, even a taken draft is wiped
+If a native clear retires the editor instead of emptying it, the row mounts a fresh field
+and asks the person to try again if a draft was lost. Each refusal has its own ten-second
+timer on the row, independent of the attempt. Editing dismisses it sooner. Removal and
+retry come from the model's `Removal`, not the heading or notice. Both hide saved dots
+and block entry until settled. Welcome points to Settings for the retry.
+Until the verify-before-save path is integrated, even a taken draft is wiped
 and reported as a temporary failure, never sent to the current
 save-first path. Enabling the row needs both native adapters and the verified-commit owner;
 the latter must supply the submit origin, attempt, expiry, saved-key state and reconciliation.
@@ -5369,7 +5382,7 @@ a repeat, whose modifiers can come after the letter) and no code, and any other 
 passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
 `shown`, a whole `epoch` and a whole `visit`. The visit identifies the editor across edits,
 focus changes, takes and clears. `PasteRequest` carries nothing. The operations are
-`take`, guarded `take_into`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
+guarded `take_into`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
 (`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
 input changes. For a revocable operation, `sensitive::guarded(ticket, live)` checks the caller's
 permit on that thread and passes it to the backend to check again at mutation, including the
@@ -5493,8 +5506,8 @@ The dormant Windows binding associates one empty read-only editor with distinct 
 and Submit buttons in the same root. Either wrapper can initially be hidden; activation still
 requires a visible, enabled control. Submit is not a member of the reveal focus pair.
 The shell supplies the host check and a separate mount, visit and session lifetime. The panel
-also needs its confirmed opening. A bound draft refuses unguarded take, fill and show.
-Guarded take allows a submit button to own focus, fill requires the original focused selection,
+also needs its confirmed opening. A bound draft refuses unguarded fill and show.
+`take_into` allows a submit button to own focus, fill requires the original focused selection,
 and reveal requires focus in the pair. Each rechecks the caller's permit just before mutation.
 Revocation retires the editor before the next batch or main-thread request; redraw also checks
 the lifetime. The motion cache excludes subtrees containing a drawable sensitive editor so an

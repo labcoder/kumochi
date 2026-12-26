@@ -499,7 +499,7 @@ impl InputState {
 
     /// The text, its line breaks `\n`, in UTF-16 units.
     fn units(&self) -> Vec<u16> {
-        // A sensitive input's text leaves RichEdit only through `sensitive::WindowsEditors::take`.
+        // A sensitive input's text leaves RichEdit only through the guarded take.
         if self.is_sensitive() {
             return Vec::new();
         }

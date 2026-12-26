@@ -14,7 +14,7 @@ use async_channel::Sender;
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::{self, Front, TalkEscape};
-use kumochi_shell_core::input::{Event, shortcut as custom};
+use kumochi_shell_core::input::{Event, TalkHeld, shortcut as custom};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
@@ -84,6 +84,8 @@ struct DockHold {
     front: Cell<Front>,
     /// The newest keys' plain Esc.
     escape: RefCell<Weak<EscapeLease>>,
+    /// The newest keys' dispatcher.
+    keys: RefCell<Weak<Keys>>,
     /// A rebuild of the dock waits for the current hold to be done.
     rebuild_owed: Cell<bool>,
 }
@@ -106,6 +108,7 @@ pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView)
         drawing: Cell::new(EscapeAsk::Release),
         front: Cell::new(Front::Other),
         escape: RefCell::default(),
+        keys: RefCell::default(),
         rebuild_owed: Cell::new(false),
     };
     HOLD.with(|cell| cell.set(Rc::new(hold))).ok();
@@ -146,6 +149,12 @@ pub(super) fn defer_rebuild() -> bool {
             current
         })
     })
+}
+
+/// Which of `held`, the talk keys down at a hold's release, are still down.
+pub(super) fn still_down(held: TalkHeld) -> TalkHeld {
+    let keys = HOLD.with(|cell| cell.get().and_then(|hold| hold.keys.borrow().upgrade()));
+    keys.map_or_default(|keys| keys.still_down(held))
 }
 
 /// Gives the talk Esc back if `gesture`'s keys still hold it: the pump's owner refused that hold.
@@ -298,6 +307,7 @@ impl KeysUi {
         escape.draw(hold.drawing.get());
         escape.front(hold.front.get());
         hold.escape.replace(Rc::downgrade(&escape));
+        hold.keys.replace(Rc::downgrade(&keys));
         Some(Self {
             keys,
             escape,
@@ -403,7 +413,7 @@ pub(super) mod tests {
     use kumochi_protocol::geometry::PhysicalPoint;
     use kumochi_protocol::message::GestureId;
     use kumochi_shell_core::escape::SpeechEscapeOwner;
-    use kumochi_shell_core::input::{Edge, Key};
+    use kumochi_shell_core::input::{Edge, Key, PhysicalKey};
     use kumochi_shell_core::platform::microphone::MicError;
     use windows::Win32::UI::WindowsAndMessaging::WM_INPUTLANGCHANGE;
 
@@ -548,6 +558,20 @@ pub(super) mod tests {
             ],
             "the owner retired the first hold's gate, so the second arms"
         );
+    }
+
+    /// The screen watch asks the newest keys which talk keys are still down. Mutations: answer the
+    /// release's as they were; keep no dispatcher to ask.
+    #[test]
+    fn the_newest_keys_say_which_talk_keys_are_still_down() {
+        let _told = wired(ready());
+        let [f5, f6] = [0x3F, 0x40].map(PhysicalKey::new);
+        let both = TalkHeld([f5, f6, None, None]);
+        let old = KeysUi::new().expect("wired");
+        old.keys.press_for_tests(0x3F);
+        let keys = KeysUi::new().expect("wired");
+        keys.keys.press_for_tests(0x40);
+        assert_eq!(super::still_down(both), TalkHeld([None, f6, None, None]));
     }
 
     /// A custom hold's Esc is its own lease, so the default's is still free. Mutation: register the

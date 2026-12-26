@@ -36,7 +36,11 @@ impl crate::platform::Watch for super::Windows {
         screen_watch::prepare(route);
     }
 
-    fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>) {
+    fn screen_run(mut ask: WatchAsk, route: &Sender<NativeEvent>) {
+        // A talk key can come up between the release and here.
+        if let WatchAsk::Start { held, .. } = &mut ask {
+            *held = super::keys::still_down(*held);
+        }
         screen_watch::run(ask, route);
     }
 
