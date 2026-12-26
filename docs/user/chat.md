@@ -189,8 +189,8 @@ still include your screen in a message you type; holds still send none, and the 
 If the model or account changes before you send, your screen comes off the message and a line says so.
 Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
 It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If
-Kumochi can't take a screenshot, it sends nothing and keeps your words. A message tells you when
-Kumochi detects that the display changed. If you press Esc
+Kumochi can't take a screenshot, it sends nothing and keeps your words. Unless you stopped the
+message yourself, a message tells you when Kumochi detects that the display changed. If you press Esc
 before the message goes, nothing is sent, and your words and the tag stay. If you typed something else,
 attached an image or moved to another chat before the words came back, the tag comes off and a line
 says so. If another task is working, stop it first; the tag stays then too.

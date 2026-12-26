@@ -2536,7 +2536,9 @@ fn gates(output: &mut mpsc::Receiver<Vec<u8>>) -> Vec<ScreenHolds> {
 
 /// The Mac's screen worker starts after the brain is built, once the helpers' gate opens, so the
 /// first offer can go without it. Its client is attached as soon as it is seated, and the shell
-/// hears the offer again. Mutation: attach the seated client without sending the offer.
+/// hears the offer again, also when a hold runs out between the seat being taken and its
+/// dispatch. Mutations: attach the seated client without sending the offer; end the expired hold
+/// in place of seating the client.
 #[tokio::test]
 async fn a_screen_worker_seated_late_is_offered_at_once() {
     use kumochi_protocol::message::ScreenOff;
@@ -2556,8 +2558,12 @@ async fn a_screen_worker_seated_late_is_offered_at_once() {
         gates(&mut output),
         [ScreenHolds::Off(ScreenOff::Unsupported)]
     );
+    recording(&mut brain);
     brain.screen_seat().try_send(client).expect("an empty seat");
-    let seated = super::next(&mut brain.holds).await;
+    let seated = tokio::time::timeout(Duration::from_secs(5), super::next(&mut brain.holds))
+        .await
+        .expect("the seat is taken");
+    brain.holds.pending.as_mut().expect("the hold").deadline = Instant::now();
     brain.hold_event(seated, &mut link).unwrap();
     assert!(matches!(gates(&mut output)[..], [ScreenHolds::On { .. }]));
     brain.close().await;

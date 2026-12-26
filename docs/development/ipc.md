@@ -1890,8 +1890,8 @@ retires it and owes nothing. A capture the worker refuses because the display ch
 mirrored, before its frame or after it, refuses its turn with `TurnRefused { reason }`: appended
 error keys 90 `ScreenDisplayChanged` and 91 `ScreenMirrored`, whose line the shell shows beside the
 words it gives back, unless the person stopped that turn in the shell before the refusal arrived:
-the stop wins, so the words and their check come back and nothing is said. Every other refusal of a screen turn before its run carries no reason, and
-the shell says only that the screen couldn't be included. At the seal the checks after the read
+the stop wins, so the words come back, with their check when they are the untouched draft again, and nothing is said. Every other refusal of a screen turn before its run carries no reason, and
+the shell says only that the screen couldn't be included, again unless the person stopped that turn. At the seal the checks after the read
 run again (a stop or lapse,
 the offer and gate, the recipient on its read's sign-in), and the picture is handed to the turn,
 which is admitted as a typed turn is, then refused unless its thread isn't being deleted and its

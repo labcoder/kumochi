@@ -195,12 +195,22 @@ struct Capture {
     expired: bool,
 }
 
-/// Serves stdin/stdout after the caller initializes content-free logging. Replies go to an
-/// unbuffered stdout, since they can carry window text and images.
+/// Serves a detached brain's worker on stdin/stdout, after the caller initializes content-free
+/// logging. Replies go to an unbuffered stdout, since they can carry window text and images.
 ///
 /// # Errors
 /// Returns an unsupported-runtime, framing or transport failure, never request contents.
 pub fn serve() -> Result<(), frame::FrameError> {
+    crate::platform::require_mode(crate::platform::Mode::Detached)?;
+    serve_admitted()
+}
+
+/// [`serve`] for a worker whose caller has shown it may serve: a Mac's leaf, which calls this
+/// only while it holds the seat its brain admitted it to, and opens no log.
+///
+/// # Errors
+/// As [`serve`], without the unsupported runtime.
+pub(crate) fn serve_admitted() -> Result<(), frame::FrameError> {
     serve_with(open)
 }
 
@@ -211,11 +221,11 @@ pub fn serve() -> Result<(), frame::FrameError> {
 /// As [`serve`].
 #[cfg(draw_replay)]
 pub fn serve_marks() -> Result<(), frame::FrameError> {
+    crate::platform::require_mode(crate::platform::Mode::Detached)?;
     serve_with(crate::platform::marks_capturer)
 }
 
 fn serve_with(open: fn() -> Result<Box<dyn Capturer>, Failure>) -> Result<(), frame::FrameError> {
-    crate::platform::require_screen_worker()?;
     serve_on(
         std::io::stdin(),
         &mut crate::platform::raw_stdout()?,

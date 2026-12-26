@@ -99,11 +99,6 @@ pub(in crate::startup) trait Prerequisites {
         custody: &SessionCustody,
         launch: LeafLaunch,
     ) -> Result<Option<HelpersGate>, BrainError>;
-    /// The brain's own image, which the helpers' job starts its workers from; none where no
-    /// worker is to start.
-    fn helper_image(&self) -> Option<std::path::PathBuf> {
-        None
-    }
 }
 
 /// The log's start: production's blocking work, which the root runs off the dispatcher, or a
@@ -140,7 +135,8 @@ impl ProcessInit {
 /// The parent-bound prerequisites: ready only where parent-bound is supported, the macOS build.
 /// No name an earlier build wrote may be in the Keychain. The root is the
 /// one custody holds, an earlier run's or a new one; the store, the authority and the settings
-/// judge what's in it. The log is in its `logs`; there are no helpers.
+/// judge what's in it. The log is in its `logs`; its one helper is the screen worker, which
+/// starts through the helpers' gate once the build captures displays.
 pub(in crate::startup) struct Ordinary {
     /// The run's model requests; OAuth and catalog traffic never draw on it.
     budget: Budget,
@@ -350,10 +346,6 @@ impl Prerequisites for Ordinary {
         HelpersGate::open(gate::admitting(file, image, launch), GATE_RETRY)
             .map(Some)
             .map_err(BrainError::Helpers)
-    }
-
-    fn helper_image(&self) -> Option<std::path::PathBuf> {
-        std::env::current_exe().ok()
     }
 }
 
@@ -754,13 +746,9 @@ impl<S: InstanceStore> Root<S> {
         // Only a gate starts a worker here, and the Mac's capture is off until it takes
         // screenshots, so none starts before then.
         if platform::DISPLAY_CAPTURE
-            && let (Some(gate), Some(brain), Some(image)) = (
-                &self.helpers,
-                self.stages.brain.as_mut(),
-                pre.helper_image(),
-            )
+            && let (Some(gate), Some(brain)) = (&self.helpers, self.stages.brain.as_mut())
         {
-            crate::screen::HoldClient::start_when_open(gate, image, brain.screen_seat());
+            crate::screen::HoldClient::start_when_open(gate, brain.screen_seat());
         }
         fence().map_err(|_| ParentBoundError::Refused)?;
         Ok(Staged::Ordinary)

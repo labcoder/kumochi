@@ -533,7 +533,7 @@ pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
-pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_job};
+pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start};
 #[cfg(not(target_os = "macos"))]
 pub(crate) use protected::private_dir;
 pub(crate) use protected::{
@@ -563,9 +563,7 @@ fn no_launch_mode_has_an_adapter_elsewhere() {
 }
 
 pub(crate) use kumochi_process::DumpExclusion;
-pub(crate) use runtime_admission::{
-    require_mode, require_screen_worker, serve_speech, serve_voice,
-};
+pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};
 #[cfg(test)]

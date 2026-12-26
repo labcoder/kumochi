@@ -149,7 +149,7 @@ fn the_screen_worker_starts_when_the_gate_opens_and_is_reaped_with_it() {
             let admit = admitting(open(&lock), exe.clone(), LeafLaunch::fixture());
             let gate = HelpersGate::open(admit, RETRY).expect("the gate");
             let (seat, mut seats) = tokio::sync::mpsc::channel(1);
-            HoldClient::start_when_open(&gate, exe, seat);
+            HoldClient::start_when_open(&gate, seat);
             let client = tokio::time::timeout(BOUND, seats.recv())
                 .await
                 .expect("the start ran");

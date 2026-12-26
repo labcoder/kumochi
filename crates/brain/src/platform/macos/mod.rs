@@ -52,18 +52,6 @@ pub mod speech_fixture;
 )]
 mod speech_package;
 
-/// Set once this process is a screen leaf its brain admitted.
-static SCREEN_SEATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether this process may serve the screen worker: only a leaf that has earned its seat.
-pub(crate) fn require_screen_seat() -> std::io::Result<()> {
-    if SCREEN_SEATED.load(std::sync::atomic::Ordering::SeqCst) {
-        Ok(())
-    } else {
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
-}
-
 /// Serves the screen worker once the brain that started it has admitted it on `socket`, the
 /// inherited admission socket. A refused admission exits without serving. The seat is held while
 /// it serves. It opens no log: a leaf has no environment to find one in.
@@ -82,8 +70,7 @@ pub fn serve_screen_leaf(
         ));
     }
     let _seat = leaf::admit(super::unix::process::LeafRole::Screen, socket);
-    SCREEN_SEATED.store(true, std::sync::atomic::Ordering::SeqCst);
-    crate::screen::serve()
+    crate::screen::serve_admitted()
 }
 
 /// Parent-bound is the one launch with an adapter here: a private process group and the

@@ -177,6 +177,12 @@ impl Job {
         Self::start(Some((lock, image, launch)), reaper_thread)
     }
 
+    /// The image an admitted job starts its workers from; none for a test's job.
+    pub(crate) fn image(&self) -> Option<&Path> {
+        let (_, image, _) = self.shared.admitted.as_ref()?;
+        Some(image)
+    }
+
     /// A job that caps how many processes run at once. Nothing here can enforce one, so a worker
     /// that needs it doesn't start.
     ///
