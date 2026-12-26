@@ -186,12 +186,12 @@ The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) w
 actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
 the same helpers gate and job restricted to its own image, but only takes a new lock file
 under a private, held scratch folder. It never opens the profile, inherited shell pair or
-credential store. The fixture refuses any further job launch before starting the supervisor
-loop, and pins the unload to the original generation; shipping supervisors still recover as
-before. The executable takes fd 3 only; the platform retains the seat while serving
-the single framed reply, and the inherited lock stays on fd 4. Success requires both a typed
-reply and a confirmed reap after the gate stops. Every seat retains the original audit
-token, not just a PID. After a valid `Unload` the signed package variant checks that
+credential store. The one-shot control refuses further launches. The optional model loop
+uses normal supervised replacement after confirmed exit, but only generation zero can
+complete the check. The executable takes fd 3 only; the platform retains the seat while
+serving, and the inherited lock stays on fd 4. Success requires typed replies and a
+confirmed reap after the gate stops. Every seat retains the original audit token, not
+just a PID. After a valid first `Unload` or `Load` the signed package variant checks that
 guest and itself against the sealed helper, including live, non-debugged status.
 It [checks and loads the pinned pair](voice-natives.md#signed-mac-speech-package)
 before replying. A malformed or unsupported first request triggers neither check nor

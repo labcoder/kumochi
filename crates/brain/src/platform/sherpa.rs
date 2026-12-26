@@ -1,6 +1,6 @@
 //! Parakeet and Supertonic through sherpa-onnx's C API, loaded at run time under a fixed policy (see
 //! `docs/development/voice.md`, "Speech input"). Windows stages the DLLs; the Mac fixture checks
-//! this ABI on its resident signed pair without creating a recognizer.
+//! this ABI on its resident signed pair and can reuse it across recognizers.
 //!
 //! Nothing here is `Send`: the libraries, the recognizer, its streams and their results all live
 //! on the thread that loaded them, and each guard borrows from the one that made it, so the borrow
@@ -34,7 +34,11 @@ use self::abi::{
 use super::Untrusted;
 use super::library::{Library, RawExport};
 
+#[cfg(speech_leaf_fixture)]
+pub(crate) use super::speech_fixture::Models;
 pub(crate) use super::speech_wire::NativeError;
+#[cfg(not(speech_leaf_fixture))]
+pub(crate) type Models = Path;
 #[cfg(windows)]
 pub(crate) use staging::staging_root;
 #[cfg(windows)]
@@ -256,7 +260,10 @@ impl Sherpa {
     }
 
     /// Creates Parakeet's recognizer from the model files in `models`.
-    pub(crate) fn recognizer(&self, models: &Path) -> Result<Recognizer<'_>, NativeError> {
+    pub(crate) fn recognizer(&self, models: &Models) -> Result<Recognizer<'_>, NativeError> {
+        #[cfg(speech_leaf_fixture)]
+        let (models, held) = models.open(&MODEL_FILES)?;
+        #[cfg(not(speech_leaf_fixture))]
         let held = super::ModelFiles::open(models, &MODEL_FILES).map_err(|error| match error {
             Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
             error => untrusted(error),

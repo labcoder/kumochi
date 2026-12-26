@@ -84,13 +84,13 @@ impl Package {
         Ok(package)
     }
 
-    pub(super) fn load(self) -> Result<(), NativeError> {
+    pub(super) fn load(self) -> Result<sherpa::Sherpa, NativeError> {
         for lib in [&self.ort, &self.sherpa] {
             if Library::preloaded(&lib.path).map_err(|_| NativeError::Load)? {
                 return Err(NativeError::Conflict);
             }
         }
-        sherpa::Sherpa::resident(self.ort.load()?, || self.sherpa.load()).map(drop)
+        sherpa::Sherpa::resident(self.ort.load()?, || self.sherpa.load())
     }
 }
 

@@ -1,22 +1,20 @@
+use std::borrow::Borrow;
 use std::io;
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
 use std::sync::{Mutex, mpsc};
 use std::thread::{Scope, ScopedJoinHandle};
 
 use kumochi_protocol::frame::FrameError;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use kumochi_protocol::message::SpokenLanguage;
 
 use super::reply;
-#[cfg(debug_assertions)]
-use super::staged::inject;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use super::staged::{loaded, voiced};
 use super::supervisor::Speech;
 use super::wire::{SpeechReply, SpeechRequest, check_audio};
-use crate::platform::sherpa::{ NativeError, Recognizer, Sherpa};
-#[cfg(test)]
+use crate::platform::sherpa::{Models, NativeError, Recognizer, Sherpa};
+#[cfg(all(test, windows))]
 use crate::supervise::write_message;
 use crate::supervise::{Kind as _, read_request};
 
@@ -54,12 +52,12 @@ pub(super) fn freed(
     }
 }
 
-pub(super) fn loaded_with<W: io::Write + Send>(
+pub(super) fn loaded_with<W: io::Write + Send, S: Borrow<Sherpa>>(
     input: &mut impl io::Read,
     output: &Mutex<W>,
     id: u64,
-    models: &Path,
-    load: impl FnOnce() -> Result<Sherpa, NativeError>,
+    models: &Models,
+    load: impl FnOnce() -> Result<S, NativeError>,
 ) -> Result<Next, FrameError> {
     let sherpa = match load() {
         Ok(sherpa) => sherpa,
@@ -68,7 +66,7 @@ pub(super) fn loaded_with<W: io::Write + Send>(
             return read(input);
         }
     };
-    let created = sherpa.recognizer(models);
+    let created = sherpa.borrow().recognizer(models);
     if created.is_err() {
         let error = created.map(drop).expect_err("recognizer creation failed");
         drop(sherpa);
@@ -96,14 +94,19 @@ pub(super) fn loaded_with<W: io::Write + Send>(
                         send(output, id, &SpeechReply::Failed(NativeError::Decode))?;
                     }
                 }
+                #[cfg(not(speech_leaf_fixture))]
                 Ok(Some((id, SpeechRequest::Speak { .. }))) => {
                     send(output, id, &SpeechReply::NotLoaded)?;
                 }
-                #[cfg(debug_assertions)]
+                #[cfg(all(windows, debug_assertions))]
                 Ok(Some((id, SpeechRequest::Fault(fault)))) => {
                     if slots
                         .start(move || {
-                            inject(fault, &mut *output.lock().expect("worker output"), id)
+                            super::staged::inject(
+                                fault,
+                                &mut *output.lock().expect("worker output"),
+                                id,
+                            )
                         })
                         .is_err()
                     {
@@ -196,6 +199,7 @@ pub(super) fn send(
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 #[path = "worker_tests.rs"]
 mod tests;
 

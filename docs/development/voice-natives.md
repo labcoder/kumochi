@@ -88,8 +88,9 @@ on the speech wire. The codec alone doesn't authenticate files.
 The [signed package check](mac-dev-bundle.md#dormant-speech-leaf-check) requires arm64
 macOS 14 or later. The worker resolves its executable path once, so a linked parent,
 different case or a renamed outer `.app` need not change the path used for export
-checks. The helper layout stays fixed. On the first `Unload` the seated worker opens the record and two
-dylibs without following links. Each must be a regular, single-link file on the app's
+checks. The helper layout stays fixed. On the first `Unload` or fixed `Load` the seated
+worker opens the record and two dylibs without following links. Each must be a regular,
+single-link file on the app's
 own local volume. It refuses placeholders before opening them. Security checks the
 nested helper seal strictly and offline.
 The helper must have the Dev brain identifier, Apple development signing, hardened
@@ -106,7 +107,7 @@ name with `RTLD_NOLOAD`. It opens ORT by absolute path with `NOW | LOCAL | FIRST
 `FIRST` limits symbol lookup, not imports. `dladdr` checks each export's source path
 before use, not the backing file's identity. Only after API 28 disables telemetry
 does the worker open sherpa the same way, resolve the shared table and check
-`2.0.1` / `af2d8d81`. A failed step ends the worker without `Unloaded`. Windows
+`2.0.1` / `af2d8d81`. A failed step ends the worker without a successful reply. Windows
 releases its staged DLLs on failure, but the Mac keeps each opened library until
 exit because ORT registers Objective-C classes and `dlclose` cannot guarantee a clean reload.
 

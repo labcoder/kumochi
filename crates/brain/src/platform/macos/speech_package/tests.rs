@@ -99,10 +99,10 @@ fn only_the_ordered_pair_in_the_still_named_sealed_package_passes() {
     let system = crate::platform::library::tests::system_library();
     let mut first = checked().unwrap();
     first.ort.path = system.clone();
-    assert_eq!(first.load(), Err(NativeError::Conflict));
+    assert_eq!(first.load().map(drop), Err(NativeError::Conflict));
     let mut second = checked().unwrap();
     second.sherpa.path = system;
-    assert_eq!(second.load(), Err(NativeError::Conflict));
+    assert_eq!(second.load().map(drop), Err(NativeError::Conflict));
     assert_eq!(
         Package::checked(&image, |_| None).err(),
         Some(NativeError::Unsafe)
