@@ -48,9 +48,9 @@ returned `Folder`, not its spelling. Check permission again before reuse.
 `platform/documents/` lists through directory handles and opens one component
 relative to its parent. It checks the opened identity before reading. Windows
 shares delete so that a rename or a save can proceed. Links, reparse points,
-offline placeholders, special files, private roots and known sign-in stores
-are refused. This is a location policy, not detection of secrets copied into
-ordinary documents. A folder named `Library` is not itself a keychain.
+offline placeholders, special files, private roots, dot-prefixed names and
+known sign-in stores are refused. This location policy cannot detect secrets
+copied into ordinary documents. A folder named `Library` is not itself a keychain.
 
 `find` scores filenames, filters modification times in `[since, before)` and
 searches extracted text with ripgrep's matcher. Words are case-insensitive
@@ -64,18 +64,21 @@ cooperative, not an interrupt of a blocked OS call.
 
 `read` names the file and source byte count. Use `page(0)` then `page(next)`
 on **that same snapshot** for up to 16 KiB of UTF-8 at a time. Input is at
-most 8 MiB: UTF-8 or BOM-marked UTF-16, local HTML text (1 MiB), Word main-body
-text or Excel cells. No legacy Windows code page is guessed. Word uses saved
-field results and one branch of alternate content. Excel shows stored values,
-not formatted display: `R2C3` is one-based; `R2C3=` marks a cached formula
+most 8 MiB: UTF-8 or BOM-marked UTF-16, local HTML text (1 MiB), Word text or
+Excel cells. No legacy Windows code page is guessed. Password-protected
+Office packages return `Password`, not `Broken`. Word uses saved field results
+and one branch of alternate content. It appends nonempty headers, footers,
+footnotes, endnotes and comments under their part names. Excel shows stored
+values, not formatted display: `R2C3` is one-based; `R2C3=` marks a cached formula
 result, which may be stale. Nothing recalculates, runs a macro or loads a link.
 
 Check `unread` on the document or any page. Its length counts omissions:
-Word parts such as comments and revisions, or individual Excel sheet and
-cell locations with reasons (missing cache, unsafe number, ambiguous date).
+unread Word parts, revisions, generated list numbers (including inherited
+paragraph numbering) or individual Excel sheets and cells with reasons such
+as a missing cache, unsafe number or ambiguous date.
 Excel streams up to 32 MiB per worksheet, 12 MiB of shared strings and 40 MiB
-of relevant expanded XML overall. Word body and workbook metadata parts are
-limited to 2 MiB each. The two examples under
+of relevant expanded XML overall. Word XML and workbook metadata parts are
+limited to 2 MiB each, with 8 MiB total expanded Word XML. The two examples under
 `crates/brain/fixtures/documents/` are exports of invented text and a CSV from
 LibreOffice Writer and Calc 24.2.7. Run `cargo test -p kumochi-brain --lib documents::`.
 

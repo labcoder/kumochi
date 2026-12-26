@@ -41,6 +41,7 @@ pub(crate) enum Skip {
     TooLarge,
     Unsupported,
     Encoding,
+    Password,
     Broken,
     Revision,
     Formula,
@@ -69,13 +70,14 @@ pub(crate) struct Omission {
     pub(crate) reason: Skip,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
     Header,
     Footer,
     Footnote,
     Endnote,
     Comment,
+    Numbering,
     Revision,
     Symbol,
     Embedded,

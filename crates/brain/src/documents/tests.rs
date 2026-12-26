@@ -174,6 +174,7 @@ fn normalized_names_match_without_bypassing_exclusions() {
     fs::write(root.join("Cafe\u{301}.txt"), "public").unwrap();
     fs::write(root.join("Cafe\u{301}.csv"), "private").unwrap();
     fs::write(root.join(".note.icloud"), "placeholder").unwrap();
+    fs::write(root.join("note.icloud"), "placeholder").unwrap();
     let mut dir = Folder::open(&root, &[root.join("CAFÉ.csv")]).unwrap();
     let q = Query {
         name: "café",
@@ -183,7 +184,7 @@ fn normalized_names_match_without_bypassing_exclusions() {
         assert_eq!(hit.path.extension().unwrap(), "txt");
     });
     assert_eq!(report.hits, 1);
-    assert_eq!(report.excluded[&Skip::Private], 1);
+    assert_eq!(report.excluded[&Skip::Private], 2);
     assert_eq!(report.excluded[&Skip::Offline], 1);
 }
 
@@ -357,12 +358,145 @@ fn package(name: &str, xml: &str) -> Vec<u8> {
 }
 
 fn writer(body: &str) -> Vec<u8> {
-    package(
-        "word/document.xml",
-        &format!(
-            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>{body}</w:body></w:document>"#
+    word_parts(body, &[])
+}
+
+fn word_parts(body: &str, extras: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    let ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    zip.start_file("word/document.xml", options).unwrap();
+    write!(zip, r#"<w:document xmlns:w="{ns}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>{body}</w:body></w:document>"#).unwrap();
+    for &(name, xml) in extras {
+        zip.start_file(format!("word/{name}.xml"), options).unwrap();
+        zip.write_all(
+            xml.replacen("xmlns:w=\"w\"", &format!("xmlns:w=\"{ns}\""), 1)
+                .as_bytes(),
+        )
+        .unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn every_dot_name_is_private_but_known_nonmatches_leave_no_gap() {
+    let (_guard, root) = fixture();
+    let files = [
+        ".pgpass",
+        ".vault-token",
+        ".bash_history",
+        ".zsh_history",
+        ".arbitrary",
+    ];
+    let mut dir = folder(&root);
+    for name in files {
+        fs::write(root.join(name), "private").unwrap();
+        assert_eq!(read(&mut dir, name).err(), Some(Skip::Private));
+    }
+    let stop = AtomicBool::new(false);
+    let query = Query {
+        name: "lease",
+        ..Query::default()
+    };
+    let report = dir.find(&query, &stop, |_| panic!("private"));
+    assert!(report.not_found());
+    assert_eq!(report.excluded[&Skip::Private], 5);
+    fs::create_dir(root.join(".1password")).unwrap();
+    fs::write(root.join(".1password/lease"), "private").unwrap();
+    assert_eq!(
+        read(&mut dir, ".1password/lease").err(),
+        Some(Skip::Private)
+    );
+    assert!(!dir.find(&query, &stop, |_| panic!("private")).not_found());
+    assert!(Folder::open(&root.join(".1password"), &[root.join("private")]).is_err());
+}
+
+#[test]
+fn protected_office_containers_are_distinct_from_broken_files() {
+    let (_guard, root) = fixture();
+    let mut compound = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    compound.create_stream("EncryptionInfo").unwrap();
+    compound.create_stream("EncryptedPackage").unwrap();
+    let bytes = compound.into_inner().into_inner();
+    let mut dir = folder(&root);
+    for name in ["fees.xlsx", "lease.docx"] {
+        fs::write(root.join(name), &bytes).unwrap();
+        assert_eq!(read(&mut dir, name).err(), Some(Skip::Password));
+        fs::write(root.join(name), &bytes[..16]).unwrap();
+        assert_eq!(read(&mut dir, name).err(), Some(Skip::Broken));
+    }
+}
+
+#[test]
+fn word_marks_direct_and_inherited_list_numbers_but_not_disabled_numbering() {
+    let styles = r#"<w:styles xmlns:w="w"><w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Clause"><w:basedOn w:val="Base"/></w:style></w:styles>"#;
+    for (properties, numbered) in [
+        (r#"<w:numPr><w:numId w:val="1"/></w:numPr>"#, true),
+        (r#"<w:pStyle w:val="Clause"/>"#, true),
+        (
+            r#"<w:pStyle w:val="Clause"/><w:numPr><w:numId w:val="0"/></w:numPr>"#,
+            false,
         ),
-    )
+        ("", false),
+    ] {
+        let body = format!("<w:p><w:pPr>{properties}</w:pPr><w:r><w:t>Deposit</w:t></w:r></w:p>");
+        let bytes = word_parts(&body, &[("styles", styles)]);
+        let mut unread = Vec::new();
+        let text = office::word(&bytes, &AtomicBool::new(false), &mut unread).unwrap();
+        assert_eq!(text, "Deposit");
+        assert_eq!(unread.iter().any(|o| o.part == Part::Numbering), numbered);
+    }
+}
+
+#[test]
+fn related_word_text_is_labeled_once_and_bad_or_empty_parts_stay_local() {
+    let bytes = word_parts(
+        "<w:p><w:t>Body</w:t><w:footnoteReference w:id=\"1\"/></w:p>",
+        &[
+            (
+                "header1",
+                r#"<w:hdr xmlns:w="w"><w:p><w:t>Rent</w:t><w:noBreakHyphen/><w:t>free</w:t></w:p></w:hdr>"#,
+            ),
+            ("header2", r#"<w:hdr xmlns:w="w"><w:p/></w:hdr>"#),
+            (
+                "footer1",
+                r#"<w:ftr xmlns:w="w"><w:p><w:t>Page</w:t></w:p></w:ftr>"#,
+            ),
+            (
+                "footnotes",
+                r#"<w:footnotes xmlns:w="w"><w:footnote w:id="1"><w:p><w:t>Lime</w:t></w:p></w:footnote></w:footnotes>"#,
+            ),
+            (
+                "endnotes",
+                r#"<w:endnotes xmlns:w="w"><w:endnote w:id="2"><w:p><w:t>Apple</w:t></w:p></w:endnote></w:endnotes>"#,
+            ),
+            (
+                "comments",
+                r#"<w:comments xmlns:w="w"><w:comment w:id="3"><w:p><w:t>Thanks</w:t></w:p></w:comment></w:comments>"#,
+            ),
+            ("footer2", "<bad>"),
+        ],
+    );
+    let mut unread = Vec::new();
+    let text = office::word(&bytes, &AtomicBool::new(false), &mut unread).unwrap();
+    for line in [
+        "[header1]\nRent‑free",
+        "[footer1]\nPage",
+        "[footnotes]\nLime",
+        "[endnotes]\nApple",
+        "[comments]\nThanks",
+    ] {
+        assert_eq!(text.matches(line).count(), 1);
+    }
+    assert!(text.starts_with("Body\n"));
+    assert!(!text.contains("[header2]"));
+    assert_eq!(
+        unread,
+        vec![Omission {
+            part: Part::Footer,
+            reason: Skip::Broken
+        }]
+    );
 }
 
 #[test]

@@ -7,8 +7,8 @@ use std::sync::atomic::AtomicBool;
 use calamine::{DataRef, ExcelDateTime, Reader as _, SheetType, Xlsx};
 use quick_xml::events::Event;
 
-use super::{MAX_PART, Omission, Part, Skip, archive, inflate, parse, running};
-use crate::documents::MAX_BYTES;
+use super::{MAX_PART, Skip, archive, inflate, parse, running};
+use crate::documents::{MAX_BYTES, Omission, Part};
 
 const MAX_EXPANDED: u64 = 40 * 1024 * 1024;
 const MAX_CELL: usize = 32_767;
@@ -36,25 +36,28 @@ fn number(raw: &str) -> Result<(), Skip> {
     if !n.is_finite() {
         return Err(Skip::Number);
     }
-    let mantissa = value.split(['e', 'E']).next().ok_or(Skip::Number)?;
-    let digits = mantissa
-        .trim_end_matches('0')
-        .bytes()
-        .filter(u8::is_ascii_digit)
-        .skip_while(|b| *b == b'0');
-    if digits.count() > 17 || (n == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'))) {
+    let count = digits(value).count();
+    if count > 17 || (n == 0.0 && count != 0) {
         return Err(Skip::Number);
     }
-    if n.abs() >= 9_007_199_254_740_992.0 {
-        let integer = n.abs().to_string();
-        let source = mantissa
-            .trim_start_matches(['-', '+', '0'])
-            .replace('.', "");
-        if integer.trim_end_matches('0') != source.trim_matches('0') {
-            return Err(Skip::Number);
-        }
+    if (count > 15 || n.is_subnormal())
+        && !digits(value).eq(digits(&format!("{n:e}")))
+        && !digits(value).eq(digits(&format!("{n:.16e}")))
+    {
+        return Err(Skip::Number);
     }
     Ok(())
+}
+
+fn digits(value: &str) -> impl Iterator<Item = u8> + '_ {
+    value
+        .split(['e', 'E'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['0', '.'])
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .skip_while(|b| *b == b'0')
 }
 
 fn cell_header(
@@ -330,6 +333,9 @@ fn date(value: &ExcelDateTime, epoch: Epoch) -> Result<String, Skip> {
 fn append(text: &mut String, cell: &DataRef<'_>, epoch: Epoch) -> Result<(), Skip> {
     match cell {
         DataRef::Int(n) => write!(text, "{n}").expect("writing a String"),
+        DataRef::Float(n) if n.is_finite() && *n != 0.0 && !(1.0e-6..1.0e17).contains(&n.abs()) => {
+            write!(text, "{n:e}").expect("writing a String");
+        }
         DataRef::Float(n) if n.is_finite() => write!(text, "{n}").expect("writing a String"),
         DataRef::Float(_) => return Err(Skip::Number),
         DataRef::DateTime(d) => text.push_str(&date(d, epoch)?),
@@ -441,6 +447,28 @@ mod tests {
     use calamine::ExcelDateTimeType;
 
     use super::*;
+
+    #[test]
+    fn seventeen_saved_digits_round_trip_across_exponents_without_losing_an_integer() {
+        for n in [
+            1.234_567_8e142_f64,
+            -4.094_711_806_131_958e231,
+            45.3,
+            1.234_567_8e-220,
+            1.0e-3,
+        ] {
+            assert_eq!(number(&format!("{n:.16E}")), Ok(()));
+            assert_eq!(number(&n.to_string()), Ok(()));
+        }
+        for value in [
+            "9007199254740993",
+            "9.007199254740993E15",
+            "1.0000000000000001",
+            "1.234567890123456789",
+        ] {
+            assert_eq!(number(value), Err(Skip::Number));
+        }
+    }
 
     #[test]
     fn both_workbook_epochs_and_no_invented_leap_day_or_rounded_time() {

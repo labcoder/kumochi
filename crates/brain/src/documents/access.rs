@@ -224,11 +224,11 @@ pub(super) fn valid(name: &str) -> Result<String, Skip> {
     }) {
         return Err(Skip::InvalidName);
     }
+    if lower.starts_with('.') || private_name(&lower) {
+        return Err(Skip::Private);
+    }
     if lower.ends_with(".icloud") {
         return Err(Skip::Offline);
-    }
-    if private_name(&lower) {
-        return Err(Skip::Private);
     }
     Ok(lower)
 }
@@ -236,32 +236,7 @@ pub(super) fn valid(name: &str) -> Result<String, Skip> {
 fn private_name(lower: &str) -> bool {
     matches!(
         lower,
-        ".ds_store"
-            | ".claude"
-            | ".claude.json"
-            | ".credentials.json"
-            | ".codex"
-            | ".gemini"
-            | ".anthropic"
-            | ".openai"
-            | ".ssh"
-            | ".aws"
-            | ".config"
-            | ".azure"
-            | ".gnupg"
-            | ".kube"
-            | ".docker"
-            | ".mozilla"
-            | ".thunderbird"
-            | ".password-store"
-            | ".netrc"
-            | ".npmrc"
-            | ".git"
-            | ".git-credentials"
-            | ".authinfo"
-            | ".env"
-            | ".local"
-            | "credentials"
+        "credentials"
             | "credentials.json"
             | "credentials.ini"
             | "credentials.yml"
@@ -294,10 +269,7 @@ fn private_name(lower: &str) -> bool {
             | "id_dsa"
             | "id_ecdsa"
             | "id_ed25519"
-    ) || lower.starts_with(".env.")
-        || lower.starts_with(".claude.json.")
-        || lower.starts_with(".credentials.json.")
-        || lower.starts_with("login data-")
+    ) || lower.starts_with("login data-")
         || lower.starts_with("cookies-")
         || matches!(
             lower.rsplit('.').next(),

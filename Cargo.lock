@@ -4281,6 +4281,7 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "calamine",
+ "cfb",
  "core-foundation 0.10.1",
  "fend-core",
  "fluent-bundle",

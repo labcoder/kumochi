@@ -18,6 +18,7 @@ path = "src/agent/tests.rs"
 [dependencies]
 base64 = "0.22"
 calamine = { version = "0.41", default-features = false }
+cfb = "0.17"
 fend-core = "1.5.9"
 fluent-bundle.workspace = true
 kumochi-attach-seal.workspace = true
