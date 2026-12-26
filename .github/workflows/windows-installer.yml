@@ -1,0 +1,104 @@
+name: Windows installer (manual)
+
+# Setup and the release app use the real profile, so they're tried here, on a throwaway Windows
+# Server, and not on a computer someone uses. Nothing is uploaded, signed in to or asked of a model.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  installer:
+    name: Setup installs, starts and uninstalls
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Install NSIS 3.13
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o nsis.zip 'https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download'
+          echo 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8 *nsis.zip' | sha256sum -c
+          unzip -q nsis.zip
+          cygpath -w "$PWD/nsis-3.13" >> "$GITHUB_PATH"
+      - name: Build Setup
+        run: cargo xtask package-windows "$env:RUNNER_TEMP\package"
+      - name: Install, start and uninstall
+        run: |
+          $package = "$env:RUNNER_TEMP\package"
+          $installed = "$env:RUNNER_TEMP\Installed Kumochi"
+          $userData = "$env:LOCALAPPDATA\Kumochi"
+          $run = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run'
+
+          function Assert($holds, $claim) {
+            if (-not $holds) { throw "failed: $claim" }
+            Write-Host "ok: $claim"
+          }
+          function Exit-Code($file, $arguments) {
+            (Start-Process $file $arguments -Wait -PassThru).ExitCode
+          }
+          # NSIS takes the rest of the line as the folder, so its space needs no quotes.
+          function Install { Exit-Code "$package\Kumochi-Setup.exe" "/S /D=$installed" }
+          function Files($folder, $except) {
+            (Get-ChildItem $folder -Recurse -File | Where-Object Name -NotIn $except | Sort-Object FullName |
+              ForEach-Object { "$($_.FullName.Substring($folder.Length)) $((Get-FileHash $_.FullName).Hash)" }) -join "`n"
+          }
+          function Assert-Installed($when) {
+            $added = 'Uninstall.exe', 'Kumochi.install.ini'
+            foreach ($name in $added) { Assert (Test-Path "$installed\$name") "$name is there $when" }
+            Assert ((Files $installed $added) -eq (Files $package 'Kumochi-Setup.exe')) "the other files are exactly the staged ones $when"
+          }
+
+          Assert (-not (Test-Path $userData)) 'this computer has no Kumochi profile'
+          Assert ((Install) -eq 0) 'Setup installs into a new folder'
+          Assert-Installed 'after installing'
+          Assert ((Install) -eq 2) 'Setup refuses a folder that exists'
+          Assert-Installed 'after the refusal'
+
+          $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=30000' -PassThru
+          if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
+          Assert ($app.ExitCode -eq 0) "the app quits by itself with 0 (it was $($app.ExitCode))"
+          $log = Get-Content "$userData\logs\kumochi-shell.*.log" -Raw
+          Assert ($log -match 'connected to the brain') 'the app connected to its brain'
+          Assert ($log -notmatch "couldn't tell the brain about Quit|the brain didn't close the pipe after Quit|panic") 'the app and its brain ended cleanly'
+          Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
+          Assert (-not (Get-Process kumochi, kumochid -ErrorAction SilentlyContinue)) 'no Kumochi process is left'
+
+          # The startup entry as the app writes it. Only NativeShell writes one, so only its
+          # uninstaller removes it.
+          [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', "`"$installed\kumochi.exe`"")
+          $null = Exit-Code "$installed\Uninstall.exe" '/S'
+          Assert (-not (Test-Path $installed)) 'uninstalling removes the program folder'
+          if (Test-Path target\package-windows-build\x86_64-pc-windows-msvc\release\kumochi-nsh.exe) {
+            Assert ($null -eq [Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null)) "uninstalling removes this copy's startup entry"
+          } else {
+            Write-Host "::notice::Skipped: this Setup carries the GPUI app, which has no startup entry to remove"
+          }
+
+          Assert ((Install) -eq 0) 'Setup installs again after an uninstall'
+          Assert-Installed 'after installing again'
+          $other = "`"$env:RUNNER_TEMP\Other Kumochi\kumochi.exe`""
+          [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', $other)
+          # An uninstaller starts a copy of itself and reports 0. Starting the copy here shows its own code.
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe"
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 0) 'the uninstaller reports success'
+          Assert (-not (Test-Path $installed)) 'uninstalling again removes the program folder'
+          Assert ([Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null) -eq $other) "another copy's startup entry survives"
+          Assert (Test-Path "$userData\logs") 'the profile folder survives'
+      - name: Show what stopped it
+        if: failure()
+        run: |
+          Get-ChildItem "$env:LOCALAPPDATA\Kumochi\logs" -Filter *.log -ErrorAction SilentlyContinue |
+            ForEach-Object { "== $($_.Name)"; Get-Content $_.FullName -Tail 100 }
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 5 -ErrorAction SilentlyContinue |
+            ForEach-Object Message
+          exit 0
