@@ -5,16 +5,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kumochi_shell_core::grants::{Access, AttemptId, Effect, End, Grant, Grants, How, Open, Page};
+use kumochi_shell_core::grants::{AttemptId, Effect, End, Grant, Grants, How, Open, Page};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::role::Report;
 
 use super::voice_settings::{Admission, SettingsHost};
 use super::{KeysLoss, KeysState, Next, Owed, Shell};
-use crate::platform::GrantReport;
 use crate::platform::erase::Page as Shown;
-use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+use crate::platform::grants_view::{GrantRow, GrantsDisplay, SETTINGS, WELCOME};
 use crate::platform::shortcut::keys_wired_for;
+use crate::platform::{GrantReport, Grants as _, Os};
 
 /// A mounted shortcut section's lease on the presses it sends: the section revokes it when it
 /// unmounts or its window loses focus, on the UI thread, whatever its host still passes on.
@@ -85,8 +85,8 @@ pub(crate) enum GrantPress {
     Left(u64),
     /// The person picked another Settings section in the host that sent it.
     Dismissed,
-    /// A page with rows showed or its window took focus again, or Check again: read every row.
-    Check,
+    /// A page showed or its window took focus again, or Check again: read the rows it draws.
+    Check(&'static [Grant]),
 }
 
 /// The page whose row was pressed, which must still be shown until the attempt's ask goes out.
@@ -123,6 +123,8 @@ impl Shell {
             .copied()
             .filter(|grant| match grant {
                 Grant::Keys => keys_wired_for(report),
+                // Nothing uses it yet: the row is the feature.
+                Grant::Control => true,
                 Grant::Microphone | Grant::Screen => false,
             })
             .collect();
@@ -165,8 +167,9 @@ impl Shell {
     }
 
     /// A press from `page`, taken only while that page is admitted and its section's claim holds.
-    /// An attempt it opens keeps both; the check read is admitted against them again, and the
-    /// section's end, if it reaches the pump first, ends the attempt before anything is asked.
+    /// An attempt it opens keeps both, also one that ended another row's attempt to open; the
+    /// check read is admitted against them again, and the section's end, if it reaches the pump
+    /// first, ends the attempt before anything is asked.
     pub(super) fn grant_pressed(&mut self, page: GrantPage, press: GrantPress) {
         match press {
             GrantPress::Left(visit) => {
@@ -197,11 +200,15 @@ impl Shell {
                 Some((grant, visit)),
             ),
             GrantPress::NotNow(id) => (self.grants.end(id, End::NotNow), None),
-            GrantPress::Check => (self.grants.refresh(), None),
+            GrantPress::Check(drawn) => (self.grants.refresh(drawn), None),
             GrantPress::Left(_) | GrantPress::Dismissed => return,
         };
-        if self.pressed.is_none()
-            && let (Some(attempt), Some((grant, visit))) = (self.grants.open(), drawn)
+        // A press that took the attempt from another row owns it from here, with its own page.
+        if let (Some(attempt), Some((grant, visit))) = (self.grants.open(), drawn)
+            && self
+                .pressed
+                .as_ref()
+                .is_none_or(|pressed| pressed.attempt != attempt)
         {
             self.pressed = Some(Pressed {
                 attempt,
@@ -340,7 +347,7 @@ impl Shell {
             self.pressed = None;
         }
         for effect in effects {
-            if let Effect::Say(grant, Access::On) = effect {
+            if let Effect::Say(grant) = effect {
                 self.allowed = (self.allowed.0 + 1, Some(grant));
             } else {
                 self.owed.push(Owed::Next(Next::Grant(effect)));
@@ -353,9 +360,9 @@ impl Shell {
     pub(super) fn grants_display(&self) -> GrantsDisplay {
         let reopen = self.keys.state == KeysState::Lost(KeysLoss::NotGranted);
         GrantsDisplay {
-            rows: [Grant::Microphone, Grant::Keys, Grant::Screen]
-                .into_iter()
-                .filter_map(|grant| {
+            rows: SETTINGS
+                .iter()
+                .filter_map(|&grant| {
                     Some(GrantRow {
                         grant,
                         state: self.grants.row(grant)?,
@@ -364,7 +371,15 @@ impl Shell {
                 })
                 .collect(),
             allowed: self.allowed,
+            pane: Os::control_pane(),
         }
+    }
+
+    /// Whether Welcome has a permission row to draw.
+    pub(super) fn grants_for_welcome(&self) -> bool {
+        WELCOME
+            .iter()
+            .any(|&grant| self.grants.row(grant).is_some())
     }
 }
 
@@ -448,7 +463,8 @@ mod tests {
             shell.welcome_pressed(window, 1, step, WelcomeInput::Grant(press));
             effects(shell)
         };
-        let [Effect::Read(Grant::Keys, read)] = tell(&mut shell, GrantPress::Check)[..] else {
+        let [Effect::Read(Grant::Keys, read)] = tell(&mut shell, GrantPress::Check(WELCOME))[..]
+        else {
             panic!("show reads the row before any press");
         };
         shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
@@ -524,17 +540,40 @@ mod tests {
     fn only_gated_grants_with_wired_features_have_rows() {
         use kumochi_shell_core::presence::role::Role;
 
-        let gated = [Grant::Microphone, Grant::Keys, Grant::Screen];
+        let gated = [
+            Grant::Microphone,
+            Grant::Keys,
+            Grant::Screen,
+            Grant::Control,
+        ];
         let rows = |gated_by_platform: &[Grant], report| {
             let grants = Shell::usable_grants(gated_by_platform, report);
             gated.map(|grant| grants.row(grant).is_some())
         };
         assert_eq!(
             rows(&gated, Report::wired(&[Role::Keys])),
-            [false, true, false]
+            [false, true, false, true]
         );
-        assert_eq!(rows(&gated, Report::wired(&[])), [false; 3]);
-        assert_eq!(rows(&[], Report::wired(&[Role::Keys])), [false; 3]);
+        assert_eq!(
+            rows(&gated, Report::wired(&[])),
+            [false, false, false, true],
+            "the other apps' row waits on no feature"
+        );
+        assert_eq!(rows(&[], Report::wired(&[Role::Keys])), [false; 4]);
+    }
+
+    /// Mutation: open Welcome's Permissions page for a row Welcome doesn't draw.
+    #[test]
+    fn welcome_has_a_permissions_page_only_for_a_row_it_draws() {
+        let (mut shell, _) = shell();
+        assert!(shell.grants_for_welcome());
+        shell.grants = Grants::new(&[Grant::Control]);
+        assert!(!shell.grants_for_welcome());
+        assert_eq!(
+            shell.grants_display().rows.len(),
+            1,
+            "Settings still draws it"
+        );
     }
 
     /// An attempt handed to System Settings, with the helper it opened.
@@ -633,6 +672,73 @@ mod tests {
         shell.grant_told(GrantReport::Dropped(attempt));
         assert_eq!(effects(&mut shell), []);
         assert_eq!(open(&shell), None);
+    }
+
+    /// Other apps' pane was opened from a panel that has since gone, and the person presses Allow
+    /// in the Shortcut section of a new host. That press ends the old handoff as Not now does and
+    /// is its own press on its own page: the old attempt's release doesn't leave it without one,
+    /// and what the old attempt or its panel still say changes nothing. Mutations: drop a press
+    /// on another row; leave the new attempt with the old page, or with none.
+    #[test]
+    fn a_press_on_another_row_takes_the_attempt_and_its_page() {
+        let (mut shell, page) = shell();
+        shell.grants = Grants::new(&[Grant::Keys, Grant::Control]);
+        shell.grant_pressed(page, GrantPress::Check(SETTINGS));
+        for effect in effects(&mut shell) {
+            let Effect::Read(grant, read) = effect else {
+                panic!("only reads");
+            };
+            shell.grant_told(GrantReport::Read(grant, read, Some(OFF)));
+        }
+        let revision = shell.grants.row(Grant::Control).expect("the row").revision;
+        shell.grant_pressed(
+            page,
+            GrantPress::Ask {
+                grant: Grant::Control,
+                revision,
+                how: How::Settings,
+                visit: SECTION.with(Visit::claim),
+            },
+        );
+        let [Effect::Read(Grant::Control, read)] = effects(&mut shell)[..] else {
+            panic!("one read");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Control, read, Some(OFF)));
+        let [Effect::Ask(old, ..)] = effects(&mut shell)[..] else {
+            panic!("one ask");
+        };
+        shell.grant_told(GrantReport::Asked(old, Ok(Route::Settings(Guide::Choose))));
+        effects(&mut shell);
+        shell.pressed.as_mut().expect("the press").page = GrantPage::Settings(Admission {
+            host: SettingsHost::Panel(3),
+            generation: 1,
+        });
+
+        let taken = press(&mut shell, page, How::Main);
+        let [
+            Effect::Helper(None),
+            Effect::Release(ended, End::NotNow),
+            Effect::Read(Grant::Keys, read),
+        ] = taken[..]
+        else {
+            panic!("the old handoff ends, then the new check reads: {taken:?}");
+        };
+        assert_eq!(ended, old);
+        let (new, _) = open(&shell).expect("the keys' attempt");
+        let owner = shell.pressed.as_ref().map(|pressed| {
+            let here = matches!(pressed.page, GrantPage::Welcome { .. });
+            (pressed.attempt, pressed.grant, here)
+        });
+        assert_eq!(owner, Some((new, Grant::Keys, true)));
+        shell.grant_told(GrantReport::Asked(old, Ok(Route::Handed)));
+        shell.grant_host_dismissed(SettingsHost::Panel(3));
+        assert_eq!(effects(&mut shell), [], "nothing more from the old one");
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Ask(new, Grant::Keys, How::Main)],
+            "Allow is usable"
+        );
     }
 
     /// A handoff ends when the page that pressed it is dismissed, another of its host's sections
@@ -1035,7 +1141,11 @@ mod tests {
                 _ => None,
             })
             .expect("Allow");
-        assert_eq!(SENT.take(), [GrantPress::Check], "showing reads the rows");
+        assert_eq!(
+            SENT.take(),
+            [GrantPress::Check(crate::platform::shortcut::ROW)],
+            "showing reads the rows"
+        );
         assert!(core.component_event(allow, EventKind::Press, &EventPayload::None));
         let [pressed] = SENT.take().try_into().expect("one press");
         shell.grant_pressed(page, pressed);
@@ -1055,12 +1165,17 @@ mod tests {
         );
     }
 
-    /// A page with rows reads every row when it shows, only while it's admitted, and never asks.
-    /// Mutations: read for a page no longer shown; ask on a read.
+    /// A page reads the rows it draws when it shows, only while it's admitted, and never asks. It
+    /// never starts the read of a row drawn elsewhere.
+    /// Mutations: read for a page no longer shown; ask on a read; read every row for any page.
     #[test]
     fn a_shown_page_reads_its_rows_and_asks_nothing() {
         let (mut shell, page) = shell();
-        shell.grant_pressed(page, GrantPress::Check);
+        shell.grants = Grants::new(&[Grant::Keys, Grant::Control]);
+        shell.grant_pressed(page, GrantPress::Check(SETTINGS));
+        assert_eq!(effects(&mut shell).len(), 2, "Settings draws both");
+        shell.grants = Grants::new(&[Grant::Keys, Grant::Control]);
+        shell.grant_pressed(page, GrantPress::Check(WELCOME));
         let [Effect::Read(Grant::Keys, read)] = effects(&mut shell)[..] else {
             panic!("one read");
         };
@@ -1069,7 +1184,7 @@ mod tests {
         assert_eq!(open(&shell), None);
 
         shell.page = Shown::Hidden;
-        shell.grant_pressed(page, GrantPress::Check);
+        shell.grant_pressed(page, GrantPress::Check(WELCOME));
         assert_eq!(effects(&mut shell), []);
     }
 

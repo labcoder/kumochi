@@ -74,6 +74,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "NSKeyValueObserving",
     "NSNotification",
     "NSOperation",
+    "NSProcessInfo",
     "NSString",
     "NSTimer",
     "NSURL",
