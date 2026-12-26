@@ -526,7 +526,7 @@ pub(crate) use process::KillRefused;
 pub use process::group_parent_fixture;
 #[cfg(not(windows))]
 pub use process::quiet_failures;
-#[cfg(any(windows, all(test, target_os = "macos")))]
+#[cfg(windows)]
 pub(crate) use process::spawn_if;
 pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,

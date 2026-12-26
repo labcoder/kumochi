@@ -225,12 +225,6 @@ fn our_own_binary_is_not_a_vendor_install() {
         .expect("valid vendor requirement");
     let exe = std::env::current_exe().unwrap();
     assert!(Image::discover(&exe).is_none());
-    assert_eq!(
-        platform::spawn_if(&guard(&exe, &[], Path::new("/")), &|| Some(LIMIT))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::Unsupported
-    );
 }
 
 fn prepared(cwd: &Path) -> Guard {
@@ -484,14 +478,7 @@ fn only_the_suspended_execution_can_be_signalled_on_guard_loss() {
     stale.0[28] ^= 1;
     assert!(stale.recover(Some(&recovery)).is_err());
     token.recover(Some(&recovery)).unwrap();
-    assert_eq!(
-        guard
-            .wait(Instant::now() + LIMIT)
-            .unwrap()
-            .unwrap()
-            .signal(),
-        Some(libc::SIGKILL)
-    );
+    assert_eq!(guard.end().unwrap().unwrap().signal(), Some(libc::SIGKILL));
     assert!(!dir.dir().join("entered").exists());
 }
 
@@ -528,6 +515,7 @@ fn an_unread_resume_ack_also_disarms_recovery_when_the_guard_dies() {
     wait_for(|| rustix::io::ioctl_fionread(&guard.control).unwrap() == 1);
     assert!(!super::exited(guard.pid).unwrap());
     kill_process(guard.pid, Signal::KILL).unwrap();
+    assert!(guard.wait(Instant::now() + LIMIT).is_err());
     assert!(guard.end().is_err());
     assert!(claude::lane_lock(&lock, &|| true).is_none());
     fs::write(dir.dir().join("release"), []).unwrap();

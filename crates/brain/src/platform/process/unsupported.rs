@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::process::Child;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 
 #[cfg(not(target_os = "macos"))]
@@ -169,14 +169,6 @@ pub fn spawn(_: &Launch<'_>) -> io::Result<Spawned> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(test)]
-pub(crate) fn spawn_if(
-    launch: &Launch<'_>,
-    _: &dyn Fn() -> Option<Duration>,
-) -> io::Result<Spawned> {
-    spawn(launch)
-}
-
 /// Starts the shell outside the brain's process group.
 ///
 /// # Errors
@@ -220,12 +212,6 @@ mod tests {
         );
         assert_eq!(
             spawn(&launch).expect_err("no child").kind(),
-            io::ErrorKind::Unsupported
-        );
-        assert_eq!(
-            spawn_if(&launch, &|| panic!("no launch to budget"))
-                .expect_err("no child")
-                .kind(),
             io::ErrorKind::Unsupported
         );
         #[cfg(not(target_os = "macos"))]

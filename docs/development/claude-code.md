@@ -191,7 +191,7 @@ run: there's no list of versions.
   run job in the brain job and keeps the process handle private. The listener shares only
   the job for its peer check. The Mac test adapter owns a guard instead of a job. A guard
   that couldn't start the program reports that nothing ran, so the lane can retry.
-  The Mac host and bridge remain unavailable outside tests.
+  The Mac host stays off outside tests. There is no Mac bridge yet.
 
 ## Discovery and the lane
 

@@ -169,7 +169,9 @@ Only the guard takes the suspended leader's audit token, while it still owns the
 If the guard dies before acknowledging resume, the brain reaps the guard, drains any
 unread acknowledgement and, without one, can signal that exact execution using
 `proc_signal_with_audittoken`. It never signals a saved number or claims a lost guard
-confirmed retirement. A running CLI can outlive its guard.
+confirmed retirement. Even successful recovery leaves the lane closed until Kumochi
+restarts; the freed lock helps the next brain. If the guard dies after acknowledging
+resume, nothing enforces the deadline. A hung CLI keeps the lock for as long as it lives.
 
 macOS 14.0 and 14.1 lack this call. The adapter looks it up at runtime and skips only
 this recovery when it's absent. A suspended child can then hold the lock until the Mac
