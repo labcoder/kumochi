@@ -5,12 +5,12 @@ on macOS: an unsigned or ad-hoc Cargo build can't hold them, so its shell opens 
 brain, and its brain refuses before it makes or locks a data folder. `cargo xtask
 mac-bundle` builds that bundle for the Dev edition by default. It's for development on a Mac
 you've provisioned. `--beta` stages the distinct Release edition with a Developer ID Application
-certificate and two Release Developer ID profiles. That is packaging only: the Release shell and
-parent-bound brain still refuse to start, even if signed. The task does not acquire certificates
-or profiles. The existing beta notarization path still requires its own notary credentials
-([Notarization](#notarization)).
-Both carry the [shell](shell-nsh.md), which refuses Release at startup on the Mac. A Dev bundle
-starts its Dev brain. With `--first-light` it also builds the brain's and the shell's default-off
+certificate and two Release Developer ID profiles. The Release app is Kumochi itself: launching it
+opens the real Kumochi data of the macOS login it runs in, and nothing points it at another folder.
+The task does not acquire certificates or profiles. The existing beta notarization path still
+requires its own notary credentials ([Notarization](#notarization)).
+Both carry the [shell](shell-nsh.md), which starts the brain nested in its own bundle. With
+`--first-light` it also builds the brain's and the shell's default-off
 `first-light` features, which add the offline drawing replay; that flag is refused with
 `--beta`. `--key-paste`, only with `--first-light`, also turns on the shell's
 `key-paste-acceptance`.
@@ -47,12 +47,19 @@ key is refused, before any history opens. The refusal comes late: by then the br
 locked its own edition's folder and replaced its own Keychain item. That takes a bundle assembled
 and signed by hand, since `mac-bundle` refuses a mixed one.
 
-Release still refuses to start on the Mac. `AppleIds::admitted` in `constants.rs` is the one rule
-for which editions may run there. The shell's start and its right to own a brain, the brain's
-start, the Keychain items and the Input Monitoring grant tile all ask it, and it allows Dev
-alone. Tests show the separation with both editions' names in
-one scratch folder; whether macOS keeps the two signed apps' Keychain groups apart needs a signed
-run.
+`AppleIds::admitted` in `constants.rs` is the one rule for which editions may run on the Mac: Dev
+and Release, never Gate. The shell's start and its right to own a brain, the brain's start, the
+Keychain items and the Input Monitoring grant tile all ask it.
+
+Kumochi's test switches stay out of Release. First light, key paste and the storage test hooks don't compile
+in a release build, and the `KUMOCHI_*` test variables and `--live-budget` do nothing or are
+refused. The one exception is `--quit-after-ms`, which works as it does on Windows, where the
+installer check needs it.
+
+Tests show the separation with both editions' names in one scratch folder. No signed Release build
+has run yet, so whether macOS keeps the two signed apps' Keychain groups apart, and how both apps
+behave side by side, is unproved. Both start with the same default shortcut, so one press should
+reach both until one of them is changed. The menu bar item's tooltip names its edition.
 
 ## Dormant speech leaf check
 

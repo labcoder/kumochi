@@ -48,11 +48,21 @@ pub(super) fn prepare() -> bool {
 fn source() -> Option<Retained<NSURL>> {
     let bundle = NSBundle::mainBundle();
     let id = bundle.bundleIdentifier()?;
-    bind(&id, &bundle.bundleURL(), FileId::running_image()?)
+    bind(
+        ProductIdentity::ACTIVE,
+        &id,
+        &bundle.bundleURL(),
+        FileId::running_image()?,
+    )
 }
 
-fn bind(id: &NSString, bundle: &NSURL, running: FileId) -> Option<Retained<NSURL>> {
-    let ids = AppleIds::admitted(ProductIdentity::ACTIVE)?;
+fn bind(
+    edition: ProductIdentity,
+    id: &NSString,
+    bundle: &NSURL,
+    running: FileId,
+) -> Option<Retained<NSURL>> {
+    let ids = AppleIds::admitted(edition)?;
     if !id.isEqualToString(&NSString::from_str(ids.shell))
         || !bundle.isFileURL()
         || !bundle.pathExtension()?.isEqualToString(ns_string!("app"))

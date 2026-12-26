@@ -183,17 +183,16 @@ logical frames, exactly one counted shell receipt per frame, and the 512 KiB cre
 initial send and refill. They also cover Stop and Ping while data is blocked and the 2 s STALL
 deadline across fragment progress, checking both interruptions' durable reasons.
 
-## The instance item (dormant)
+## The instance item
 
 The brain stores each start's capability as one data protection Keychain item, and the shell reads
-it. Parent-bound startup admits it, behind the support check and this build's prerequisites. Only
-the Dev edition has an item.
-Release and Gate builds refuse with `NotAdmitted` before any call, until release packaging
-provisions their identifiers.
+it. Parent-bound startup admits it, behind the support check and this build's prerequisites. The
+Dev and Release editions each have their own item. A Gate build refuses with `NotAdmitted` before
+any call.
 
 - **One selector.** `crates/storage/src/platform/macos/instance.rs` holds it, built by `item.rs`,
   which every instance-group item shares with the paste stage: a generic password
-  in the group `P.<AppleIds::DEV.instance_group>`, with the instance service and account, the data
+  in the group `P.<the edition's AppleIds::instance_group>`, with the instance service and account, the data
   protection keychain, not synchronizable, and `kSecUseAuthenticationUI` set to Fail on every add,
   copy, update and delete. The update payload holds the value alone. The item is
   `AfterFirstUnlockThisDeviceOnly`. There's no LocalAuthentication and no login-keychain fallback.
@@ -222,7 +221,7 @@ custody takes the empty `<DATA_DIR>.instance.lock` in the admitted Application S
 before `session.lock` in the product folder. The edition lock stays outside the profile so a
 moved product still excludes publication in a replacement profile until the old owner, including
 any in-flight blocking item call, releases it. Erase leaves the edition lock alone. Custody
-refusal means no item call; another edition refuses `NotAdmitted` before any folder lookup.
+refusal means no item call; Gate refuses `NotAdmitted` before any folder lookup.
 Like the helpers lock, this coordinates Kumochi processes, not another process running as the
 same user that replaces the lock or Support folder.
 

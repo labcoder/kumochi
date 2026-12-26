@@ -1,7 +1,7 @@
 //! Data protection keychain generic passwords, accessed only by exact target name.
 //!
-//! The native store, reached only through `platform::credential::admitted_store`; only a
-//! Dev brain opens it, after checking every name earlier builds wrote is absent.
+//! The native store, reached only through `platform::credential::admitted_store`; only an
+//! admitted brain opens it, after checking every name earlier builds wrote is absent.
 //! The paste stage is a store of its own, [`StageStore`]: the instance group through storage's
 //! selector, read and delete only.
 
