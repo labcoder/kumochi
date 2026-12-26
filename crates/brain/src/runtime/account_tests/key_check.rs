@@ -297,9 +297,38 @@ async fn a_failed_check_keeps_the_saved_key_and_its_route() {
             (KeyView::Ready, Some(1)),
             "{case}"
         );
+        assert_eq!(brain.account.connections.tag(), tag, "{case}");
         assert_routed(&brain, tag, "claude-haiku-5-5");
         brain.close().await;
     }
+}
+
+#[tokio::test]
+async fn a_checked_key_that_is_cancelled_is_never_saved() {
+    let scratch = Scratch::new("key-entry-cancelled");
+    let (mut brain, wire, private, _) = verified_brain(&scratch).await;
+    let before = private.snapshot();
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        begin(&mut shell).await;
+        assert_eq!(
+            heard(&mut shell).await,
+            Some(KeyCheckOutcome::ReadyToSubmit)
+        );
+        submit(&mut shell, 1, wire).await;
+        assert_eq!(heard(&mut shell).await, Some(KeyCheckOutcome::Checked));
+        op(
+            &mut shell,
+            ConnectionOp::CancelAnthropicKeyCheck { request: 1 },
+        )
+        .await;
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    assert_eq!(private.snapshot(), before);
 }
 
 /// A save that settles after its connection left changed the key for the whole brain, so the next

@@ -610,7 +610,8 @@ impl Connections {
 
 impl Accounts {
     /// A key check's control from the shell on pair `epoch`, answered by these frames. Each
-    /// request hears one terminal outcome: a step that can't apply to it is refused silently.
+    /// request hears at most one terminal outcome: a step that can't apply to it is refused
+    /// silently.
     pub(in crate::runtime) fn key_check(
         &mut self,
         epoch: u64,

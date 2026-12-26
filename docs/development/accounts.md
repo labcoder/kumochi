@@ -227,8 +227,8 @@ the slot, recovery checks take the legacy local path, and Begin answers `Failed(
 Under `Verified`, a pair binds the slot only when its admission minted a key opener; without one
 Begin answers `PairUnsupported`, the one standing refusal. Only under `Verified` does the account
 loop poll the slot, and a legacy brain answers Begin alone: Commit and Cancel hear nothing, as
-before key entry. Each request hears one terminal outcome; a Commit for anything but the checked
-attempt is refused without a reply. An accepted Commit and every settled save or read publish
+before key entry. Each request hears at most one terminal outcome; a Commit for anything but the
+checked attempt is refused without a reply. An accepted Commit and every settled save or read publish
 through the same step as the legacy paths: the coordinator hears the refused key and the route,
 then the connected shell gets its Connections frame and models. A save that settles after its pair
 left still publishes to the next pair; only its receipt is dropped. No production admission mints
