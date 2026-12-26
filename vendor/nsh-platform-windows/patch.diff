@@ -848,6 +848,42 @@ index af2d434..98c5153 100644
      /// `visibility: hidden` takes the view and its subtree out of the tree,
      /// as a browser does, and showing it again brings them back.
      #[test]
+diff --git a/src/app.rs b/src/app.rs
+index 2008d0c..584511e 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: opt in to creating Direct3D during startup.
+ //! `AppView` (one surface in a window, for embedding) and the standalone
+ //! app ([`run_app`]: one `AppView` in a top-level window and the message
+ //! loop).
+@@ -138,6 +139,8 @@ impl AppSource {
+ /// Options of an [`AppView`] and [`run_app`].
+ #[derive(Debug, Clone)]
+ pub struct AppOptions {
++    /// Start the standalone app's Direct3D device before loading its root.
++    pub prepare_graphics: bool,
+     /// Log per-commit timings.
+     pub trace: bool,
+     /// Logs the performance monitor's readings once a second (target
+@@ -246,6 +249,7 @@ pub struct AppOptions {
+ impl Default for AppOptions {
+     fn default() -> Self {
+         AppOptions {
++            prepare_graphics: false,
+             trace: false,
+             fps: false,
+             asset_base: None,
+@@ -779,6 +783,9 @@ fn run_on_this_thread(source: AppSource, options: AppOptions) -> std::process::E
+     ) {
+         return std::process::ExitCode::SUCCESS;
+     }
++    if options.prepare_graphics {
++        crate::gfx::prepare();
++    }
+     // The app to run, when it is known now (a dev server's comes later).
+     let dev_host = source.is_dev_server();
+     let app = match &source {
 diff --git a/src/app_window.rs b/src/app_window.rs
 index dd30890..9390f82 100644
 --- a/src/app_window.rs
@@ -3299,6 +3335,410 @@ index 0016a9c..0fdd690 100644
                      // Drawn again with its new label.
                      ui.invoke(move || {
                          if let Some(ui) = session(key) {
+diff --git a/src/gfx.rs b/src/gfx.rs
+index bed24bf..44f6732 100644
+--- a/src/gfx.rs
++++ b/src/gfx.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: prepare Direct3D while the UI thread loads the app.
+ //! The graphics devices of the main thread and each window's swap chain.
+ //!
+ //! One Direct3D 11 device (hardware, else WARP) and the Direct2D device and
+@@ -22,7 +23,9 @@ use std::{
+     sync::{
+         Arc,
+         atomic::{AtomicBool, Ordering},
++        mpsc::{self, TryRecvError},
+     },
++    task::Poll,
+ };
+ 
+ use windows::{
+@@ -40,7 +43,7 @@ use windows::{
+             },
+             Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
+             Direct3D11::{
+-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
++                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
+                 D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
+                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+                 ID3D11Device,
+@@ -81,6 +84,8 @@ pub(crate) struct Gfx {
+ }
+ 
+ thread_local! {
++    static START: RefCell<Option<Starting>> = const { RefCell::new(None) };
++    static FAILED: Cell<bool> = const { Cell::new(false) };
+     static GFX: RefCell<Option<std::rc::Rc<Gfx>>> = const { RefCell::new(None) };
+     static GENERATION: Cell<u64> = const { Cell::new(1) };
+     /// True once [`trim`] ran while no window on this thread is paintable;
+@@ -89,13 +94,114 @@ thread_local! {
+     static TRIMMED: Cell<bool> = const { Cell::new(false) };
+ }
+ 
++struct Starting {
++    generation: u64,
++    result: Option<mpsc::Receiver<Option<ID3D11Device>>>,
++    waiter: Option<Box<dyn FnOnce(bool)>>,
++    missed_paint: bool,
++}
++
++fn begin() -> mpsc::Sender<Option<ID3D11Device>> {
++    let (send, result) = mpsc::channel();
++    START.set(Some(Starting {
++        generation: generation(),
++        result: Some(result),
++        waiter: None,
++        missed_paint: false,
++    }));
++    send
++}
++
++pub(crate) fn prepare() {
++    let ui = crate::window::UiThread::current();
++    let send = begin();
++    let worker = std::thread::Builder::new().spawn(move || {
++        if send.send(choose_device(create_d3d).ok()).is_ok() {
++            ui.invoke(finish);
++        }
++    });
++    if worker.is_err() {
++        finish();
++    }
++}
++
++/// On the UI thread, when the first window wants to show. A pending result
++/// calls the latest waiter once. A failed start is reported once; a later
++/// request may use the normal lazy creation path.
++pub fn graphics_ready(waiter: impl FnOnce(bool) + 'static) -> Poll<bool> {
++    finish();
++    START.with_borrow_mut(|start| match start {
++        Some(start) => {
++            start.waiter = Some(Box::new(waiter));
++            Poll::Pending
++        }
++        None => Poll::Ready(!FAILED.replace(false)),
++    })
++}
++
++fn finish() {
++    finish_with(Gfx::from_device);
++}
++
++fn finish_with(adopt: impl FnOnce(ID3D11Device) -> Result<Gfx>) {
++    let result = START.with_borrow_mut(|start| {
++        let start = start.as_mut()?;
++        let device = match start.result.as_ref()?.try_recv() {
++            Err(TryRecvError::Empty) => return None,
++            Err(TryRecvError::Disconnected) => None,
++            Ok(device) => device,
++        };
++        start.result = None;
++        Some((start.generation, device))
++    });
++    let Some((epoch, device)) = result else {
++        return;
++    };
++    let gfx = device.filter(|_| generation() == epoch).and_then(|device| {
++        // SAFETY: the worker handed over this device, not a device context.
++        unsafe { device.GetDeviceRemovedReason() }.ok()?;
++        adopt(device).ok()
++    });
++    let Some(start) = START.take() else { return };
++    let ready = if let Some(gfx) = gfx.filter(|_| generation() == epoch) {
++        GFX.set(Some(std::rc::Rc::new(gfx)));
++        true
++    } else {
++        false
++    };
++    if let Some(waiter) = start.waiter {
++        waiter(ready);
++    } else {
++        FAILED.set(!ready);
++    }
++    if start.missed_paint {
++        for surface in crate::surface::Surface::all() {
++            if surface.has_paintable_window() {
++                surface.invalidate();
++            }
++        }
++    }
++}
++
+ /// The thread's devices, made on first use.
+ pub(crate) fn get() -> Result<std::rc::Rc<Gfx>> {
+     TRIMMED.with(|t| t.set(false));
+     if let Some(g) = GFX.with(|g| g.borrow().clone()) {
+         return Ok(g);
+     }
+-    let g = std::rc::Rc::new(Gfx::new()?);
++    let pending = START.with_borrow_mut(|start| {
++        if let Some(start) = start {
++            start.missed_paint = true;
++        }
++        start.is_some()
++    });
++    if pending {
++        return Err(windows::core::Error::from_hresult(
++            windows::Win32::Foundation::E_FAIL,
++        ));
++    }
++    let g = std::rc::Rc::new(Gfx::from_device(choose_device(create_d3d)?)?);
++    FAILED.set(false);
+     GFX.with(|cell| *cell.borrow_mut() = Some(g.clone()));
+     Ok(g)
+ }
+@@ -153,6 +259,8 @@ pub(crate) fn lost() {
+ /// surface closes, so main-thread callers never release COM devices inside
+ /// `ExitProcess` TLS destructors or after `OleUninitialize`.
+ pub(crate) fn release_thread_resources() {
++    START.take();
++    FAILED.set(false);
+     clear_device_caches();
+     crate::native::clear_thread_cache();
+     let _ = GFX.try_with(|g| g.borrow_mut().take());
+@@ -177,11 +285,7 @@ pub(crate) fn is_cached() -> bool {
+ }
+ 
+ impl Gfx {
+-    fn new() -> Result<Gfx> {
+-        let d3d = create_d3d(D3D_DRIVER_TYPE_HARDWARE).or_else(|err| {
+-            log::warn!("no hardware Direct3D device ({err}); drawing with WARP");
+-            create_d3d(D3D_DRIVER_TYPE_WARP)
+-        })?;
++    fn from_device(d3d: ID3D11Device) -> Result<Gfx> {
+         let options = D2D1_FACTORY_OPTIONS {
+             debugLevel: D2D1_DEBUG_LEVEL_NONE,
+         };
+@@ -212,21 +316,25 @@ impl Gfx {
+     }
+ }
+ 
+-fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+-    let mut device = None;
+-    // NSH draws with a device from the thread that made it (video decoding,
+-    // which also uses it, takes Direct3D's multithread lock). The worker
+-    // threads drivers otherwise start for each device (about 28 on NVIDIA,
+-    // 15 on AMD) take that submission off the drawing thread, but here they
+-    // only contend with the UI threads, costing CPU and, with a device per
+-    // thread, frames (docs/dev/windows.md "Devices"). The flag changes no
+-    // thread safety: calls stay valid from any thread, the driver just does
+-    // its work on the calling one.
++fn choose_device<T>(
++    mut create: impl FnMut(D3D_DRIVER_TYPE, D3D11_CREATE_DEVICE_FLAG) -> Result<T>,
++) -> Result<T> {
++    // Prevent extra driver threads, not access from another thread.
+     let base = D3D11_CREATE_DEVICE_BGRA_SUPPORT
+         | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+-    let flags = base | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
++    let mut attempt = |driver| {
++        create(driver, base | D3D11_CREATE_DEVICE_VIDEO_SUPPORT).or_else(|_| create(driver, base))
++    };
++    attempt(D3D_DRIVER_TYPE_HARDWARE).or_else(|err| {
++        log::warn!("no hardware Direct3D device ({err}); drawing with WARP");
++        attempt(D3D_DRIVER_TYPE_WARP)
++    })
++}
++
++fn create_d3d(driver: D3D_DRIVER_TYPE, flags: D3D11_CREATE_DEVICE_FLAG) -> Result<ID3D11Device> {
++    let mut device = None;
+     // SAFETY: out pointer to a local; default feature levels.
+-    let video = unsafe {
++    unsafe {
+         D3D11CreateDevice(
+             None,
+             driver,
+@@ -237,28 +345,172 @@ fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+             Some(&mut device),
+             None,
+             None,
+-        )
+-    };
+-    if video.is_err() {
+-        // Some drivers (and WARP on old systems) lack video support.
+-        // SAFETY: as above.
+-        unsafe {
+-            D3D11CreateDevice(
+-                None,
+-                driver,
+-                Default::default(),
+-                base,
+-                None,
+-                D3D11_SDK_VERSION,
+-                Some(&mut device),
+-                None,
+-                None,
+-            )?
+-        };
++        )?
+     }
+     device.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))
+ }
+ 
++#[cfg(test)]
++mod startup_tests {
++    use super::*;
++    use std::task::Poll;
++    use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_SINGLETHREADED;
++
++    fn deliver(worker: mpsc::Sender<Option<ID3D11Device>>) {
++        std::thread::spawn(move || {
++            let device = create_d3d(D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT)
++                .expect("software Direct3D");
++            worker.send(Some(device)).unwrap();
++        })
++        .join()
++        .unwrap();
++    }
++
++    #[test]
++    fn an_early_device_survives_a_missing_wake_and_is_shared_until_loss() {
++        deliver(begin());
++        assert_eq!(
++            graphics_ready(|_| panic!("already ready")),
++            Poll::Ready(true)
++        );
++        let first = get().unwrap();
++        assert!(std::rc::Rc::ptr_eq(&first, &get().unwrap()));
++        lost();
++        assert!(!is_cached());
++    }
++
++    #[test]
++    fn a_late_device_wakes_only_the_current_waiter_after_adoption() {
++        let worker = begin();
++        assert_eq!(graphics_ready(|_| panic!("expired")), Poll::Pending);
++        let (send, answer) = mpsc::channel();
++        assert_eq!(
++            graphics_ready(move |ok| send.send((ok, is_cached())).unwrap()),
++            Poll::Pending
++        );
++        deliver(worker);
++        finish();
++        assert_eq!(answer.try_recv(), Ok((true, true)));
++        release_thread_resources();
++        assert!(!is_cached());
++    }
++
++    #[test]
++    fn a_stale_or_unusable_device_never_enters_the_cache() {
++        for stale in [false, true] {
++            let worker = begin();
++            let (send, answer) = mpsc::channel();
++            assert_eq!(
++                graphics_ready(move |ok| send.send(ok).unwrap()),
++                Poll::Pending
++            );
++            if stale {
++                lost();
++                assert!(get().is_err());
++            }
++            deliver(worker);
++            finish_with(|_| {
++                assert!(!stale, "a lost generation cannot start Direct2D");
++                Err(windows::core::Error::from_hresult(
++                    windows::Win32::Foundation::E_FAIL,
++                ))
++            });
++            assert_eq!(answer.try_recv(), Ok(false));
++            assert!(!is_cached());
++        }
++    }
++
++    #[test]
++    fn creation_keeps_the_video_and_warp_fallbacks_and_a_transferable_device() {
++        let base = D3D11_CREATE_DEVICE_BGRA_SUPPORT
++            | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
++        let video = base | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
++        let order = [
++            (D3D_DRIVER_TYPE_HARDWARE, video),
++            (D3D_DRIVER_TYPE_HARDWARE, base),
++            (D3D_DRIVER_TYPE_WARP, video),
++            (D3D_DRIVER_TYPE_WARP, base),
++        ];
++        for first_success in 0..=order.len() {
++            let mut calls = Vec::new();
++            let device = choose_device(|driver, flags| {
++                assert!(!flags.contains(D3D11_CREATE_DEVICE_SINGLETHREADED));
++                calls.push((driver, flags));
++                if calls.len() == first_success + 1 {
++                    Ok(())
++                } else {
++                    Err(windows::core::Error::from_hresult(
++                        windows::Win32::Foundation::E_FAIL,
++                    ))
++                }
++            });
++            assert_eq!(device.is_ok(), first_success < order.len());
++            assert_eq!(calls, &order[..(first_success + 1).min(order.len())]);
++        }
++    }
++
++    #[test]
++    fn an_unstarted_worker_fails_the_first_placement_but_allows_a_retry() {
++        drop(begin());
++        assert_eq!(
++            graphics_ready(|_| panic!("already failed")),
++            Poll::Ready(false)
++        );
++        assert_eq!(graphics_ready(|_| panic!("no worker")), Poll::Ready(true));
++        assert!(!is_cached());
++    }
++
++    #[test]
++    fn a_window_drawn_without_the_dock_can_retry_after_startup_failure() {
++        let worker = begin();
++        assert!(get().is_err());
++        worker.send(None).unwrap();
++        finish();
++        let gfx = get().expect("hardware or software Direct3D");
++        assert_eq!(
++            graphics_ready(|_| panic!("already ready")),
++            Poll::Ready(true)
++        );
++        assert!(std::rc::Rc::ptr_eq(&gfx, &get().unwrap()));
++        release_thread_resources();
++    }
++
++    #[test]
++    fn a_pending_device_cannot_be_created_again_and_failure_wakes_the_waiter_once() {
++        let worker = begin();
++        assert!(get().is_err());
++        let (send, answer) = std::sync::mpsc::channel();
++        assert_eq!(
++            graphics_ready(move |ok| send.send(ok).unwrap()),
++            Poll::Pending
++        );
++        assert!(answer.try_recv().is_err());
++        worker.send(None).unwrap();
++        finish();
++        finish();
++        assert_eq!(answer.try_iter().collect::<Vec<_>>(), [false]);
++        assert!(!is_cached());
++    }
++
++    #[test]
++    fn retiring_the_thread_drops_the_waiter_and_the_destination_of_a_late_device() {
++        let worker = begin();
++        let (send, answer) = std::sync::mpsc::channel();
++        assert_eq!(
++            graphics_ready(move |ok| send.send(ok).unwrap()),
++            Poll::Pending
++        );
++        release_thread_resources();
++        assert!(worker.send(None).is_err());
++        finish();
++        assert_eq!(
++            answer.try_recv(),
++            Err(std::sync::mpsc::TryRecvError::Disconnected)
++        );
++        assert!(!is_cached());
++    }
++}
++
+ /// DirectWrite's shared factory (free-threaded: any thread may use it).
+ pub(crate) fn dwrite() -> IDWriteFactory2 {
+     static DWRITE: std::sync::OnceLock<IDWriteFactory2> = std::sync::OnceLock::new();
 diff --git a/src/image.rs b/src/image.rs
 index 0227bf3..5f14fee 100644
 --- a/src/image.rs
@@ -4765,11 +5205,11 @@ index ae0306f..a4f4d78 100644
 +    }
  }
 diff --git a/src/lib.rs b/src/lib.rs
-index 56c93f5..b641637 100644
+index 56c93f5..c8b0cc1 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: test hooks kept out of release builds (docs/development/shell-nsh.md).
++// Modified for Kumochi: graphics readiness and test hooks (docs/development/shell-nsh.md).
  //! Windows backend for nsh: a Win32 window per surface, the views drawn
  //! with Direct2D, text laid out with DirectWrite.
  //!
@@ -4797,7 +5237,15 @@ index 56c93f5..b641637 100644
  #[cfg(feature = "dev")]
  pub use crate::app::set_root;
  pub use crate::{
-@@ -103,4 +114,5 @@ pub use crate::{
+@@ -96,6 +107,7 @@ pub use crate::{
+         set_ui_sets,
+     },
+     compose::Placement,
++    gfx::graphics_ready,
+     image::AssetBase,
+     native::{
+         ComponentContext, ComponentFactory, Components, NativeComponent, Pointer, PointerKind,
+@@ -103,4 +115,5 @@ pub use crate::{
      },
      presenting::{ElementBounds, element_bounds, presenting_window},
      text::DWriteTextEngine,
