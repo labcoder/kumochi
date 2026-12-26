@@ -652,7 +652,7 @@ fn read_now(grant: Grant) -> Option<Seen> {
     match grant {
         Grant::Keys => Some(seen(keys::listen_access())),
         Grant::Control => control_seen(control::access()),
-        Grant::Screen => Some(screen_seen(screen_access::granted())),
+        Grant::Screen => Some(screen_seen(screen_access::access())),
         Grant::Microphone => None,
     }
 }
@@ -670,9 +670,9 @@ fn pane(grant: Grant) -> Option<Pane> {
 
 /// What the row reads for Screen Recording. No read says whether macOS can still show its alert,
 /// so every read offers it and the machine's budget keeps it to one a launch.
-fn screen_seen(granted: bool) -> Seen {
+fn screen_seen(access: Access) -> Seen {
     Seen {
-        access: if granted { Access::On } else { Access::Off },
+        access,
         offer: Offer::Prompt,
     }
 }
@@ -1075,8 +1075,7 @@ mod tests {
             access: Access::Off,
             offer: Offer::Prompt,
         };
-        assert_eq!(screen_seen(false), off);
-        assert_eq!(screen_seen(true).access, Access::On);
+        assert_eq!(screen_seen(Access::Off), off);
 
         let mut machine = Grants::new(&[Grant::Screen]);
         let row = |machine: &Grants| machine.row(Grant::Screen).expect("the row");
@@ -1084,7 +1083,12 @@ mod tests {
             let [Effect::Read(Grant::Screen, read)] = effects[..] else {
                 panic!("one read, got {effects:?}");
             };
-            machine.read(Grant::Screen, read, Some(screen_seen(false)), Page::Current)
+            machine.read(
+                Grant::Screen,
+                read,
+                Some(screen_seen(Access::Off)),
+                Page::Current,
+            )
         };
         // A press as the worker carries it out, here without a tile to drag.
         let press = |machine: &mut Grants, pressed: How| {

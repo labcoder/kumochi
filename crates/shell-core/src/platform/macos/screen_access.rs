@@ -4,9 +4,15 @@
 
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 
+use crate::grants::Access;
+
 /// Whether macOS lets this process record the screen now; any thread, never prompts.
-pub fn granted() -> bool {
-    CGPreflightScreenCaptureAccess()
+pub fn access() -> Access {
+    if CGPreflightScreenCaptureAccess() {
+        Access::On
+    } else {
+        Access::Off
+    }
 }
 
 /// Asks macOS, which shows its own alert at most once. Only a person's press calls this. Its
