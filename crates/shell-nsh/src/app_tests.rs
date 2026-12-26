@@ -3727,7 +3727,7 @@ fn the_window_grant_admits_the_dock_its_panel_both_app_windows_the_helper_and_th
     assert_eq!(
         access.check_window(
             WindowKind::Panel,
-            &crate::platform::grant_helper::attributes(),
+            &crate::platform::grant_helper::attributes(kumochi_shell_core::grants::Grant::Keys),
             4
         ),
         Ok(()),
