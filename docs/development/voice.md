@@ -851,9 +851,10 @@ words that ends without a sound also counts as failed.
 Once any audio was forwarded, a failure, including speech cut at its length limit, ends the
 reply's speech rather than changing voices. Even a newly loaded worker has already spoken during
 warm-up. It can miss one opening: the slow Speak is cancelled and the CPU takes that reply, but
-the next reply or Play still gets its own 0.4 s try. If a Speak starts behind an unanswered Cancel
-and times out with no reply or audio of its own, the CPU speaks again without counting that same
-stall twice, even if the Cancel was answered during the try. A partial opening counts as a miss.
+the next reply or Play still gets its own 0.4 s try. A Speak that starts behind an unanswered Cancel
+and gets no reply in its 0.4 s falls back to the CPU without counting as a miss, even if the
+Cancel was answered meanwhile: the earlier request may have used up its time. A partial opening
+or audio arriving right at the deadline counts as a miss.
 A Cancel unanswered for 60 s costs the worker. Otherwise a second consecutive miss or a different
 synthesis failure retires it. A delivered opening earns the allowance back. Stop doesn't count as a miss.
 The installer automatically reloads a lost worker once per session or explicit retry. Replies
