@@ -1,49 +1,29 @@
 //! What the dock watches on Windows. The screen watch's sources are the UI thread's
 //! (`platform/screen_watch.rs`); the host's display is told here.
 
-use std::cell::RefCell;
-
 use async_channel::Sender;
 use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::presence;
-use kumochi_shell_core::platform::screen_watch::Changed;
 use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY};
 
 use super::binding;
 use crate::platform::screen_watch;
 use crate::platform::shell::{NativeEvent, WatchAsk};
 
-#[derive(Default)]
-pub(super) struct Display(RefCell<Option<Changed>>);
+pub(super) use crate::platform::screen_watch::Display;
 
 impl Display {
-    pub(super) fn ensure_placed(&self) {
-        if self.0.borrow().is_none() {
-            self.placed();
-        }
-    }
-
-    pub(super) fn placed(&self) {
-        let next = Changed::default();
-        if let Some(old) = self.0.replace(Some(next.clone())) {
-            old.set();
-        }
-        binding::tell(NativeEvent::Display(next));
+    /// The dock's display marker, told through the binding's route.
+    pub(super) const fn told() -> Self {
+        Self::new(binding::tell)
     }
 
     pub(super) fn message(&self, message: u32) {
         match message {
-            WM_DISPLAYCHANGE | WM_DPICHANGED if self.0.borrow().is_some() => self.placed(),
+            WM_DISPLAYCHANGE | WM_DPICHANGED => self.changed(),
             WM_NCDESTROY => self.end(),
             _ => {}
-        }
-    }
-
-    pub(super) fn end(&self) {
-        if let Some(old) = self.0.take() {
-            old.set();
-            binding::tell(NativeEvent::ScreenWoke);
         }
     }
 }
@@ -127,10 +107,10 @@ mod tests {
 
     #[test]
     fn hover_keeps_the_same_display_but_display_changes_invalidate_it_immediately() {
-        let display = Display::default();
-        display.placed();
+        let display = Display::told();
+        display.ensure_placed();
         for message in [WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY] {
-            let current = display.0.borrow().clone().expect("current display");
+            let current = display.current().expect("current display");
             for hover in [WM_MOUSEMOVE, WM_MOUSEHOVER, WM_MOUSELEAVE] {
                 display.message(hover);
                 assert!(!current.is_set());
@@ -138,6 +118,6 @@ mod tests {
             display.message(message);
             assert!(current.is_set());
         }
-        assert!(display.0.borrow().is_none());
+        assert!(display.current().is_none());
     }
 }

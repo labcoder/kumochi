@@ -45,6 +45,15 @@ pub fn fell_back_line(strings: &Strings, kind: &PageEventKind) -> Option<String>
         (FallbackReason::OutOfCredit, ConnectionKind::AnthropicKey) => {
             strings.get(Text::PeekAnthropicCredit)
         }
+        (FallbackReason::AnthropicPermission, ConnectionKind::AnthropicKey) => {
+            strings.get(Text::PeekAnthropicPermission)
+        }
+        (FallbackReason::AnthropicBilling, ConnectionKind::AnthropicKey) => {
+            strings.get(Text::PeekAnthropicBilling)
+        }
+        (FallbackReason::AnthropicSpendLimit, ConnectionKind::AnthropicKey) => {
+            strings.get(Text::PeekAnthropicSpendLimit)
+        }
         (FallbackReason::Unreachable, _) => named(Text::FellBackUnreachable),
         (FallbackReason::Outage, _) => named(Text::FellBackOutage),
         (FallbackReason::NotWorking, _) => named(Text::FellBackNotWorking),

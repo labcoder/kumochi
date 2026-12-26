@@ -31,7 +31,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use kumochi_protocol::message::{Effort, RunId, ThreadId, UserError};
+use kumochi_protocol::message::{Effort, ErrorKey, RunId, ThreadId, UserError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
@@ -520,7 +520,9 @@ impl Finish {
             Self::ReceiptOrdered => FinishLog::of("receipt_ordered"),
             Self::Interrupted => FinishLog::of("interrupted"),
             Self::Failed(failure) => match failure {
-                EngineFailure::Provider => FinishLog::failed("provider"),
+                EngineFailure::Provider | EngineFailure::ClaudeProvider(_) => {
+                    FinishLog::failed("provider")
+                }
                 EngineFailure::Stream(Responses::Provider(error)) => FinishLog::refused(*error),
                 EngineFailure::Stream(failure) => FinishLog {
                     detail: Some(stream_kind(*failure)),
@@ -635,6 +637,8 @@ fn stream_kind(failure: crate::connections::model::error::Failure) -> &'static s
 pub enum EngineFailure {
     /// The engine's provider reported the round failed.
     Provider,
+    /// A failed Claude Code result with a known assistant error, still subject to the status check.
+    ClaudeProvider(ErrorKey),
     /// The Responses stream failed, was refused, or broke its rules.
     Stream(crate::connections::model::error::Failure),
     /// The Anthropic stream failed, was refused, or broke its rules.

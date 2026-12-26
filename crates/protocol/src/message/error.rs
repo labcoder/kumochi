@@ -178,6 +178,36 @@ pub enum ErrorKey {
     /// The Ollama on this computer is older than [`crate::constants::OLDEST_OLLAMA`], which can't
     /// answer. Appended.
     LocalOllamaOld,
+    /// The plan can't be used right now.
+    ChatGptPlanOffline,
+    /// The app route or requested capability isn't supported.
+    ChatGptUnsupported,
+    /// The request was invalid.
+    ChatGptInvalid,
+    /// An organization or workspace reached its spending limit.
+    AnthropicSpendLimit,
+    /// The account needs billing attention.
+    AnthropicBilling,
+    /// The key lacks permission for this request.
+    AnthropicPermission,
+    /// The message exceeds the request size limit.
+    AnthropicTooLarge,
+    /// The request was invalid.
+    AnthropicInvalid,
+    /// The provider is overloaded.
+    AnthropicBusy,
+    /// Billing needs attention.
+    ClaudeCodeBilling,
+    /// The sign-in wasn't accepted; sign-out isn't confirmed.
+    ClaudeCodeAuth,
+    /// Access was denied for this account.
+    ClaudeCodeAccess,
+    /// A usage limit was reached.
+    ClaudeCodeRateLimited,
+    /// The request was invalid.
+    ClaudeCodeInvalid,
+    /// The provider is overloaded.
+    ClaudeCodeOverloaded,
 }
 
 macro_rules! catalog {
@@ -214,6 +244,9 @@ impl ErrorKey {
         SignInNeeded,
         ModelUnavailable,
         RenewalUnconfirmed,
+        ChatGptPlanOffline,
+        ChatGptUnsupported,
+        ChatGptInvalid,
 
         // Anthropic
         AnthropicKeyRejected,
@@ -222,6 +255,13 @@ impl ErrorKey {
         AnthropicRateLimited,
         AnthropicCredit,
         AnthropicAnswerLimit,
+        AnthropicRetention,
+        AnthropicSpendLimit,
+        AnthropicBilling,
+        AnthropicPermission,
+        AnthropicTooLarge,
+        AnthropicInvalid,
+        AnthropicBusy,
 
         // Claude Code
         ClaudeCodeNotFound,
@@ -233,6 +273,12 @@ impl ErrorKey {
         ClaudeCodeUnavailable,
         ClaudeCodeBusy,
         ClaudeCodeDrawAsText,
+        ClaudeCodeBilling,
+        ClaudeCodeAuth,
+        ClaudeCodeAccess,
+        ClaudeCodeRateLimited,
+        ClaudeCodeInvalid,
+        ClaudeCodeOverloaded,
 
         // Voice
         VoiceNoSpace,
@@ -278,7 +324,6 @@ impl ErrorKey {
         // This computer's newest
         LocalNotAnswering,
         LocalModelGone,
-        AnthropicRetention,
         LocalUnsent,
         LocalTooLong,
         LocalRemote,

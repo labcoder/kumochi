@@ -163,7 +163,15 @@ fn each_edition_has_its_own_shell_app_id() {
 
 #[test]
 fn mac_packaging_names_are_pinned_and_do_not_overlap() {
-    let names = |ids: AppleIds| [ids.shell, ids.brain, ids.app_group, ids.instance_group];
+    let names = |ids: AppleIds| {
+        [
+            ids.shell,
+            ids.brain,
+            ids.picture,
+            ids.app_group,
+            ids.instance_group,
+        ]
+    };
     let dev = names(AppleIds::DEV);
     let release = names(AppleIds::RELEASE);
     assert_eq!(
@@ -171,6 +179,7 @@ fn mac_packaging_names_are_pinned_and_do_not_overlap() {
         [
             "ai.kumochi.dev.shell",
             "ai.kumochi.dev.brain",
+            "ai.kumochi.dev.picture",
             "ai.kumochi.dev.shared",
             "ai.kumochi.dev.instance",
         ]
@@ -180,6 +189,7 @@ fn mac_packaging_names_are_pinned_and_do_not_overlap() {
         [
             "ai.kumochi.shell",
             "ai.kumochi.brain",
+            "ai.kumochi.picture",
             "ai.kumochi.shared",
             "ai.kumochi.instance",
         ]
@@ -189,7 +199,7 @@ fn mac_packaging_names_are_pinned_and_do_not_overlap() {
             .chain(release)
             .collect::<BTreeSet<_>>()
             .len(),
-        8
+        10
     );
 }
 

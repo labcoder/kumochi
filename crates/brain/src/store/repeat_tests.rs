@@ -22,7 +22,14 @@ type Case = (fn() -> RunEnd, [Begun; 2]);
 
 fn failure(delivery: DeliveryProof) -> RunEnd {
     RunEnd::Failed(Failure::Connection(HistoryFailure {
-        cause: HistoryFailureCause::AnthropicCredit,
+        cause: match delivery {
+            DeliveryProof::NotSent | DeliveryProof::NotAccepted => {
+                HistoryFailureCause::AnthropicCredit
+            }
+            DeliveryProof::PartialAnswer | DeliveryProof::Unproven => {
+                HistoryFailureCause::AnthropicBusy
+            }
+        },
         delivery,
     }))
 }
@@ -140,6 +147,58 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_future_refusal_keeps_its_delivery_and_offers_only_an_explicit_retry() {
+    let scratch = Scratch::new("future-refusal");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, event) = ended(&mut store, None, None, RunEnd::Failed(Failure::Engine));
+    store
+        .conn
+        .execute(
+            "UPDATE runs SET reason = 'connection/future_reason/not_accepted'",
+            [],
+        )
+        .unwrap();
+    let (rows, _) = store.pages().events_page(thread, None, 1).unwrap();
+    assert_eq!(
+        rows[0].kind,
+        PageEventKind::ConnectionFailed {
+            failure: HistoryFailure {
+                cause: HistoryFailureCause::Refused,
+                delivery: DeliveryProof::NotAccepted
+            },
+            screen: None,
+        }
+    );
+    assert_eq!(
+        repeat(&mut store, thread, event, RepeatHow::AskAgain),
+        Begun::Unrepeatable
+    );
+    assert_eq!(
+        repeat(&mut store, thread, event, RepeatHow::TryAgain),
+        Begun::Stored
+    );
+}
+
+#[test]
+fn a_spending_limit_blocks_both_repeat_commands_after_a_refusal() {
+    let scratch = Scratch::new("repeat-limits");
+    let mut store = Store::open(&scratch.db()).unwrap();
+    let failure = HistoryFailure {
+        cause: HistoryFailureCause::AnthropicSpendLimit,
+        delivery: DeliveryProof::NotAccepted,
+    };
+    let (thread, event) = ended(
+        &mut store,
+        None,
+        None,
+        RunEnd::Failed(Failure::Connection(failure)),
+    );
+    for how in [RepeatHow::TryAgain, RepeatHow::AskAgain] {
+        assert_eq!(repeat(&mut store, thread, event, how), Begun::Unrepeatable);
     }
 }
 
@@ -708,6 +767,8 @@ fn an_undelivered_message_reads_so_only_until_a_later_turn_may_have_carried_it()
         HistoryFailureCause::LiveBudgetSpent,
         HistoryFailureCause::Refused,
         HistoryFailureCause::AnthropicRetention,
+        HistoryFailureCause::AnthropicSpendLimit,
+        HistoryFailureCause::AnthropicRateLimited,
     ] {
         for delivery in [
             DeliveryProof::NotSent,
