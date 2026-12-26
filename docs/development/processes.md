@@ -520,6 +520,9 @@ lower the limit for other apps.
 
 On refusal the helper exits without reading or replying. Otherwise it serves one existing
 pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker`.
+`picture/entry.rs` shares admission before input and dispatch with Windows `kumochid`.
+Each supplies its own checks and fonts. If fonts are missing, Windows can still draw
+shapes; the Mac helper refuses the drawing.
 Nothing yet stops a helper mid-decode if its parent dies.
 
 The `picture_worker` test in `macos.yml` needs a fresh GitHub-hosted Mac: launching the ad-hoc
@@ -535,15 +538,20 @@ desktop access. Mac App Sandbox lets the helper find the clipboard, Services, wi
 and settings services. Finding a service doesn't establish what it will let the caller do.
 We found no supported way to deny these lookups. Some decoder dependencies use unsafe Rust.
 
-The macOS 26.5.1 App Sandbox profile also allows the following **by inspection, not
-measurement**. Other privacy and file permissions can still deny access:
+#### Before turning on either Mac picture feature
+
+Keep both features off. Enabling either needs a separate decision accepting both risks
+together, after disclosure. These come from **inspection of the macOS 26.5.1 App Sandbox
+profile, not measurement**. Other privacy and file permissions can still deny access:
 
 - Ask macOS to open an app, file or address. An app opened this way runs outside the
   helper's limits. No network and no new processes cover only what the helper does itself.
-- Read any file's details, such as size and dates.
-- Read most files under `~/Library/Keychains` except in UUID-named subfolders. This is
-  not permission to read Keychain items.
-- Read and write the Trash.
+- Read, write and delete files under `~/Library/Keychains` except in UUID-named
+  subfolders. The base App Sandbox profile allows this for every app using that
+  profile. It doesn't grant access to Keychain items.
+
+The profile also permits reading any file's details, such as size and dates, and
+reading and writing the Trash.
 
 Before enabling either feature the shell must own starts, deadlines and retirement, enforce
 the format limits and watch physical footprint about every millisecond, killing above 256 MiB

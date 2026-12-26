@@ -54,9 +54,12 @@ fn a_scoped_gate_brain_runs_only_its_shell_or_that_shells_contained_workers() {
     );
     assert_eq!(
         parse(&[constants::SEAL_WORKER_ARG]),
-        Some(super::Gated::Seal)
+        Some(super::Gated::Picture(super::Picture::Seal))
     );
-    assert_eq!(parse(&[constants::SVG_WORKER_ARG]), Some(super::Gated::Svg));
+    assert_eq!(
+        parse(&[constants::SVG_WORKER_ARG]),
+        Some(super::Gated::Picture(super::Picture::Svg))
+    );
     assert_eq!(
         parse(&[constants::FORGET_CONTAINERS_ARG]),
         Some(super::Gated::ForgetContainers)
@@ -99,9 +102,9 @@ fn only_the_first_flag_selects_a_route() {
             },
         ),
         (&["--voice"], Route::Voice),
-        (&["--seal-worker"], Route::Seal),
+        (&["--seal-worker"], Route::Picture(super::Picture::Seal)),
         (&["--seal-worker", "--parent-bound"], Route::BadArguments),
-        (&["--svg-worker"], Route::Svg),
+        (&["--svg-worker"], Route::Picture(super::Picture::Svg)),
         (&["--svg-worker", "a.svg"], Route::BadArguments),
         (&["--forget-containers"], Route::ForgetContainers),
         (&["--forget-containers", "Other"], Route::BadArguments),
@@ -248,6 +251,8 @@ fn non_unicode_arguments_follow_the_same_position_rules_without_panicking() {
             Route::Bridge(launch.to_owned()),
         ),
         (vec!["--screen".into(), invalid()], Route::Screen),
+        (vec!["--seal-worker".into(), invalid()], Route::BadArguments),
+        (vec!["--svg-worker".into(), invalid()], Route::BadArguments),
         (
             vec!["--speech".into(), invalid()],
             if cfg!(speech_leaf_fixture) {
