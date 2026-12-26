@@ -2441,6 +2441,9 @@ It allows the writing caret's attachment and final line breaks to disappear, but
 searches for matching words.
 If a picture replaces selected code, the range stops on the anchor side; if the anchor went away, so does the
 selection. A drag, Shift+arrows and Copy all use that same range.
+Both desktops pass selection keys to `SelectionModel::extend` and reveal the caret in its
+text view, including inside a sideways scroller. Windows maps Shift+Home/End to line edges
+and Ctrl+Shift+Home/End to document edges. The Mac keeps its AppKit bindings.
 
 Link preview cards and the live region for Copy and link feedback stay outside the range.
 The live region stays mounted and announces changes, but never adds a blank line or its

@@ -3520,6 +3520,19 @@ mod tests {
     }
 
     #[test]
+    fn a_character_key_moves_the_dragged_end_not_always_the_right_edge() {
+        let texts = column();
+        for (anchor, focus, expected) in [(16.0, 40.0, "llo "), (40.0, 16.0, "lo")] {
+            let mut model = SelectionModel::new();
+            model.press(&texts, at(anchor, 5.0), 1, false);
+            model.drag(&texts, at(focus, 5.0));
+            assert_eq!(model.text(&texts), "llo");
+            model.extend(&texts, Movement::Character, Direction::Forward);
+            assert_eq!(model.text(&texts), expected);
+        }
+    }
+
+    #[test]
     fn a_character_key_extends_from_a_press_and_crosses_texts() {
         let texts = column();
         let mut model = SelectionModel::new();

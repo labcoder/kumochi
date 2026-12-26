@@ -2533,6 +2533,26 @@ impl SelectionTest {
         up(&self.0, Key::Mouse, None, self.0.clock(), false);
     }
 
+    /// Dispatch a selection key through the window's keyboard path.
+    pub fn shift(&self, key: nsh_core::keymap::Key, ctrl: bool) {
+        let event = KeyEvent {
+            vk: key.virtual_key().expect("a Windows key"),
+            down: true,
+            repeat: false,
+            modifiers: Modifiers {
+                shift: true,
+                ctrl,
+                ..Default::default()
+            },
+            scan: 0,
+            extended: true,
+            sys: false,
+            translated: false,
+            time: None,
+        };
+        dispatch_key(&self.0, event, KeyOrigin::Synthetic);
+    }
+
     /// What Copy would use, without touching a clipboard.
     pub fn selected(&self) -> String {
         crate::selectable_view::selected_text(self.0.key(), None).unwrap_or_default()
