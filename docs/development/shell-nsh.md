@@ -2250,11 +2250,11 @@ The heading and the conversation share the page's viewport, and the box and its 
 scrolling one never moves the other. Both rest at their end, where the newest words and the box
 are, until the reader scrolls. A question or notice over the box is never shortened: where it and the
 smallest box don't fit together, the footer rests at its start instead, and typing brings the box
-back (`FooterScroll::notice`). A notice taller than the footer scrolls. Also, a move to another address starts there again. Pressing the
-Tasks tab with a task open brings its heading back. A dock under about 400 points tall can't
+back (`FooterScroll::notice`). A notice taller than the footer scrolls. A move to another address
+starts at the end again. Pressing the Tasks tab with a task open brings its heading back. A dock under about 400 points tall can't
 always give three lines: the box stays whole and the conversation takes what it leaves. The room
-below the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
-returns the footer to the box. The footer also reveals an already focused editor when the dock
+below the header decides which viewport can scroll, and in a short dock the draft does too. Focusing the
+editor returns the footer to the box, or to the notice that rests over it. The footer also reveals an already focused editor when the dock
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
 the same box. The header and virtual history stay outside the footer, and the editor's top
