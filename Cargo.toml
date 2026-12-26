@@ -102,6 +102,15 @@ debug-assertions = true
 debug = "line-tables-only"
 incremental = false
 
+# This crate's debug info is too large for Windows' linker: one test object reached 5 GB, and line
+# tables alone overflow the debug file (LNK1140). Only this crate goes without. Its panics still
+# name their file and line, but its backtraces don't.
+[profile.dev.package.kumochi-shell-nsh]
+debug = false
+
+[profile.bundle.package.kumochi-shell-nsh]
+debug = "line-tables-only"
+
 [profile.dev.package.lyon_tessellation]
 debug-assertions = false
 
