@@ -105,16 +105,23 @@ impl Grants for Mac {
         ATTEMPTS.serve(id, grant);
         let report = tell.clone();
         let job: Job = Box::new(move || {
-            let tile = grant_tile::prepare();
+            // Without a tile, Input Monitoring's alert has listed the app; the other pane may not have.
+            let guide = |listed| {
+                if grant_tile::prepare() {
+                    Guide::Tile
+                } else {
+                    listed
+                }
+            };
             let open = |pane| move || privacy::open_pane(pane);
             let asked = match grant {
                 Grant::Keys => carry_out(&ATTEMPTS, id, keys::listen_access, |listen| {
-                    let guide = if tile { Guide::Tile } else { Guide::Switch };
-                    let open = open(Pane::InputMonitoring);
+                    let (guide, open) = (guide(Guide::Switch), open(Pane::InputMonitoring));
                     keys_route(how, listen, guide, keys::request_listen, open)
                 }),
                 Grant::Control => carry_out(&ATTEMPTS, id, control::pane, |pane| {
-                    control_route(how, pane, tile, control::request, open(Pane::Control))
+                    let (guide, open) = (guide(Guide::List), open(Pane::Control));
+                    control_route(how, pane, guide, control::request, open)
                 }),
                 Grant::Microphone | Grant::Screen => {
                     carry_out(&ATTEMPTS, id, || (), |()| Err(Refused::Unopened))
@@ -652,10 +659,9 @@ fn control_seen(read: ControlAccess) -> Option<Seen> {
     let scoped = read.pane == ControlPane::Override;
     let access = match (read.trusted, read.all) {
         (false, _) => Access::Off,
-        (true, Some(true)) => Access::On,
         (true, Some(false)) => Access::Limited,
         (true, None) if scoped => return None,
-        (true, None) => Access::On,
+        (true, Some(true) | None) => Access::On,
     };
     let offer = if scoped {
         Offer::Settings
@@ -740,17 +746,12 @@ fn keys_route(
 fn control_route(
     how: How,
     pane: ControlPane,
-    tile: bool,
+    guide: Guide,
     request: impl FnOnce(),
     open: impl FnOnce() -> bool,
 ) -> Result<Route, Refused> {
     let scoped = pane == ControlPane::Override;
-    let guide = match (scoped, tile) {
-        (true, _) => Guide::Choose,
-        (false, true) => Guide::Tile,
-        (false, false) => Guide::List,
-    };
-    if !scoped && (how == How::Request || (how == How::Main && !tile)) {
+    if !scoped && (how == How::Request || (how == How::Main && guide != Guide::Tile)) {
         request();
         return Ok(Route::Handed);
     }
@@ -761,7 +762,7 @@ fn control_route(
         request();
     }
     if open() {
-        Ok(Route::Settings(guide))
+        Ok(Route::Settings(if scoped { Guide::Choose } else { guide }))
     } else {
         Err(Refused::Unopened)
     }
@@ -876,18 +877,18 @@ mod tests {
     fn control(
         how: How,
         pane: ControlPane,
-        tile: bool,
-        opens: bool,
+        guide: Guide,
+        opens: fn() -> bool,
     ) -> (Result<Route, Refused>, Vec<&'static str>) {
         let calls = RefCell::new(Vec::new());
         let route = control_route(
             how,
             pane,
-            tile,
+            guide,
             || calls.borrow_mut().push("request"),
             || {
                 calls.borrow_mut().push("open");
-                opens
+                opens()
             },
         );
         (route, calls.into_inner())
@@ -904,44 +905,42 @@ mod tests {
             ControlPane::DeviceControl,
             ControlPane::Override,
         );
+        let (tile, list) = (Guide::Tile, Guide::List);
+        let opens: fn() -> bool = || true;
+        let fails: fn() -> bool = || false;
         let alert = (Ok(Route::Handed), vec!["request"]);
-        let list = |guide| (Ok(Route::Settings(guide)), vec!["open"]);
+        let listed = |guide| (Ok(Route::Settings(guide)), vec!["open"]);
         let chooser = (Ok(Route::Settings(Guide::Choose)), vec!["request", "open"]);
-        for (how, pane, tile, opens, led) in [
-            (How::Main, older, false, true, alert.clone()),
-            (How::Main, renamed, false, true, alert.clone()),
-            (How::Main, older, true, true, list(Guide::Tile)),
-            (How::Request, older, true, true, alert),
-            (How::Settings, older, false, true, list(Guide::List)),
-            (How::Settings, renamed, true, true, list(Guide::Tile)),
-            (
-                How::Settings,
-                older,
-                false,
-                false,
-                (Err(Refused::Unopened), vec!["open"]),
-            ),
-            (How::Main, scoped, true, true, chooser.clone()),
-            (How::Settings, scoped, false, true, chooser),
+        let unopened = |calls| (Err(Refused::Unopened), calls);
+        for (how, pane, guide, opens, led) in [
+            (How::Main, older, list, opens, alert.clone()),
+            (How::Main, renamed, list, opens, alert.clone()),
+            (How::Main, older, tile, opens, listed(tile)),
+            (How::Request, older, tile, opens, alert),
+            (How::Settings, older, list, opens, listed(list)),
+            (How::Settings, renamed, tile, opens, listed(tile)),
+            (How::Settings, older, list, fails, unopened(vec!["open"])),
+            (How::Main, scoped, tile, opens, chooser.clone()),
+            (How::Settings, scoped, list, opens, chooser),
             (
                 How::Request,
                 scoped,
-                false,
-                true,
+                list,
+                opens,
                 (Err(Refused::Spent), vec![]),
             ),
             (
                 How::Settings,
                 scoped,
-                false,
-                false,
-                (Err(Refused::Unopened), vec!["request", "open"]),
+                list,
+                fails,
+                unopened(vec!["request", "open"]),
             ),
         ] {
             assert_eq!(
-                control(how, pane, tile, opens),
+                control(how, pane, guide, opens),
                 led,
-                "{how:?} {pane:?} tile {tile} opens {opens}"
+                "{how:?} {pane:?} {guide:?}"
             );
         }
     }
