@@ -162,6 +162,11 @@ fail without a fallback build or launch. The receipt records `build_seconds=0.0`
 This mode can't also build a `--baseline` checkout. Copying the images doesn't make the
 cold-start result a cold executable-cache measurement.
 
+`cold-start` needs a Gate shell that times the first visible pill style on the UI thread.
+A matching hash alone doesn't prove that. Put `--new-files` before `--prebuilt` only for
+the first start of newly installed or updated files. A new profile or a fresh copy of
+previously run files doesn't qualify. See [Cold start](input.md#cold-start).
+
 ### Prebuilt offline drawing
 
 Build the replay fixture outside the assigned quiet hold. Enable Gate identity only on

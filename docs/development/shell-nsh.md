@@ -57,6 +57,12 @@ On Windows, `main` goes in this order:
 4. It logs `shell started` with the build, the identity and the edition.
 5. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
+When the placed pill first has visible geometry and positive opacity, the Windows Gate build
+queues a clock reading on the UI thread, after it applies that style. On quit, off the UI
+thread, the shell writes `pill-style <pid> <qpc>` to stdout. The
+[cold-start gate](input.md#cold-start) excludes presents before the marker. The marker is
+not a paint callback or proof that the pill reached the display.
+
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
 it only through `Host::start`, and the root through the traits [below](#platform-contract). On
 the Mac, `Os` is `Mac` ([The Mac](#the-mac)). On any other system it's
@@ -2435,6 +2441,9 @@ It allows the writing caret's attachment and final line breaks to disappear, but
 searches for matching words.
 If a picture replaces selected code, the range stops on the anchor side; if the anchor went away, so does the
 selection. A drag, Shift+arrows and Copy all use that same range.
+Both desktops pass selection keys to `SelectionModel::extend` and reveal the caret in its
+text view, including inside a sideways scroller. Windows maps Shift+Home/End to line edges
+and Ctrl+Shift+Home/End to document edges. The Mac keeps its AppKit bindings.
 
 Link preview cards and the live region for Copy and link feedback stay outside the range.
 The live region stays mounted and announces changes, but never adds a blank line or its

@@ -61,13 +61,14 @@ impl std::fmt::Debug for Voice {
     }
 }
 
-/// The voices' handles, each `None` if it didn't start: speech input, Phonon with the thread that
-/// speaks for every voice, the GPU voice and Supertonic.
-pub(crate) type Handles = (
-    Option<SttHandle>,
-    Option<TtsHandle>,
-    Option<Gpu>,
-    Option<Supertonic>,
+/// One owner's handle, if it started, and its own reports.
+pub(crate) type Started<T> = (Option<T>, UnboundedReceiver<LoadReport>);
+
+type Parts = (
+    Started<SttHandle>,
+    Started<TtsHandle>,
+    Started<Gpu>,
+    Started<Supertonic>,
 );
 
 #[derive(Debug)]
@@ -350,6 +351,15 @@ impl Brain {
             .is_some_and(|voice| voice.deletes[installer::index(part)].is_some())
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn attached_voice(&self) -> VoiceView {
+        self.voice
+            .as_ref()
+            .expect("voice attached")
+            .installer
+            .view()
+    }
+
     /// Whether the GPU voice's container, if there is one, was left by a folder deleted outside
     /// Kumochi. A removal still owed deletes its own container and has to hear the result.
     pub(crate) fn gpu_container_unowned(&self, models: &Path) -> bool {
@@ -359,18 +369,16 @@ impl Brain {
 
     /// Starts voice at brain start, with no network: installed parts with complete files load
     /// except speech input when Hold to talk is off. `stuck` names the removals whose folders
-    /// couldn't be deleted; every other
-    /// unfinished removal has its `RemoveDone` queued. A handle that didn't start is `None`, and
-    /// its part fails to load for the session. `reports` are the handles' report receivers, in
-    /// `VoicePart::ALL` order, and `fetcher` fetches what an install asks for.
+    /// couldn't be deleted; every other unfinished removal has its `RemoveDone` queued.
+    /// A missing handle leaves its part unavailable for the session.
     pub(crate) fn attach_voice(
         &mut self,
         models: PathBuf,
         stuck: &[(VoicePart, Folder)],
-        (stt, tts, gpu, supertonic): Handles,
-        reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
+        parts: Parts,
         fetcher: Arc<dyn Fetch>,
     ) {
+        let ((stt, input), (tts, spoken), (gpu, card), (supertonic, multilingual)) = parts;
         let removing = self.config.removing();
         let listed = self.config.installed();
         let durable = VoicePart::ALL.map(|part| {
@@ -402,7 +410,7 @@ impl Brain {
             stt,
             gpu,
             supertonic,
-            reports,
+            reports: [input, spoken, card, multilingual],
             fetcher,
             fetch: None,
             deletes: std::array::from_fn(|_| None),

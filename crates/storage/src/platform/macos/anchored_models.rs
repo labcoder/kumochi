@@ -31,14 +31,14 @@ pub fn anchor_models_at(anchor: &Path) {
 
 /// Whether a fixture `root` and the user's real Application Support share no folder. False when
 /// Support can't be located or either path can't be resolved, so a test fixture never lands there.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn apart_from_support(root: &Path) -> bool {
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
+pub fn apart_from_support(root: &Path) -> bool {
     super::application_support_dir().is_ok_and(|support| apart(root, &support))
 }
 
 /// Whether neither path contains the other. Folders compare by device and inode, since an APFS
 /// firmlink gives one folder two resolved names. Only names are looked up; nothing is opened.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 fn apart(root: &Path, support: &Path) -> bool {
     match (Located::of(root), Located::of(support)) {
         (Some(root), Some(support)) => !root.within(&support) && !support.within(&root),
@@ -50,13 +50,13 @@ fn apart(root: &Path, support: &Path) -> bool {
 /// first, and the missing plain names below it.
 // shortcut: a folder reached through a second mount of its volume has another `st_dev` and
 // compares as a different folder; compare volume UUIDs if a fixture parent can sit on such a mount.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 struct Located {
     chain: Vec<(u64, u64)>,
     missing: Vec<OsString>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 impl Located {
     /// `None` when a lookup fails or a missing name isn't a plain one.
     fn of(path: &Path) -> Option<Self> {

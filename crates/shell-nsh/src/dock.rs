@@ -162,6 +162,9 @@ pub(super) fn content(
             if opacity <= 0.0 {
                 return s.hidden();
             }
+            if kumochi_protocol::constants::GATE_IDENTITY {
+                Os::pill_visible();
+            }
             let [left, top, width, height, radius] = g.local_shape(g.shapes.pill());
             s.left(px(left))
                 .top(px(top))
