@@ -127,7 +127,9 @@ and after it a restore is asked for every receipt held, because an unanswered ex
 been applied. An answer or a proof of destruction that comes at or after the bound grants
 nothing, whether or not the timer has fired yet. A surface opened under a granted lease is
 snapshotted and excluded on its own, with no bound but the lease's lifetime, and the lease isn't
-live until that surface is covered or proved gone. The lifetime ends when its owner's timer
+live until that surface is covered or proved gone. The drawing host's open under a lease covers
+it before it shows, so it joins with its receipt and no snapshot, and a revoke puts it back even
+in the snapshot phase. The lifetime ends when its owner's timer
 fires, as before. A driver applies each surface's asks in the order it took them, reads a slot's
 receipt when it takes the ask, and drives a lease one way only: by the four calls or by asks and
 answers.

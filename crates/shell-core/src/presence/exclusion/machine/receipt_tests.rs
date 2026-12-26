@@ -326,6 +326,54 @@ fn a_slot_opened_while_acquiring_granted_or_restoring() {
     assert_eq!(ops(&drain(&mut owner)), each(Op::Restore, &SLOTS));
 }
 
+/// A surface its open covered is put back however its lease stands: revoked while the acquire's
+/// snapshots are still out, when every receipt only read is let go; already revoked, which refuses
+/// the open; or with its slot's own snapshot unread, which revokes it. Mutations: let it go with
+/// the receipts only read; drop the receipt of an open the lease refuses.
+#[test]
+fn a_covered_open_is_restored_however_its_lease_stands() {
+    type Opens = fn(&mut Exclusion<Slot>, Instant) -> Result<(), Error>;
+    let acquiring: Opens = |owner, now| {
+        owner.begin(9, TURN, now).unwrap();
+        let snapshots = drain(owner);
+        for ask in &snapshots[1..] {
+            let read = (ask.slot != Slot::Drawing).then_some(ask.slot);
+            owner.snapshot(ask.id, Ok(read), now);
+        }
+        let joined = owner.opened_covered(Slot::Drawing, Slot::Drawing);
+        assert_eq!(ops(&drain(owner)), [(Op::Exclude, Slot::Drawing)]);
+        owner.snapshot(snapshots[0].id, Err(Error::Surface), now);
+        joined
+    };
+    let revoked: Opens = |owner, now| {
+        granted(owner, now, Some(Slot::Drawing));
+        owner.revoke();
+        assert_eq!(drain(owner).len(), SLOTS.len() - 1, "the windows' restores");
+        owner.opened_covered(Slot::Drawing, Slot::Drawing)
+    };
+    let unread: Opens = |owner, now| {
+        owner.begin(9, TURN, now).unwrap();
+        assert_eq!(drain(owner).len(), SLOTS.len(), "every snapshot is out");
+        owner.opened_covered(Slot::Drawing, Slot::Drawing)
+    };
+    let now = Instant::now();
+    for (case, opens, joined) in [
+        ("revoked while acquiring", acquiring, Ok(())),
+        ("already revoked", revoked, Err(Error::Busy)),
+        ("its own snapshot unread", unread, Err(Error::Surface)),
+    ] {
+        let mut owner = Exclusion::default();
+        assert_eq!(opens(&mut owner, now), joined, "{case}");
+        let restores = drain(&mut owner);
+        assert_eq!(ops(&restores), [(Op::Restore, Slot::Drawing)], "{case}");
+        owner.restored(restores[0].id, Ok(()));
+        assert_eq!(owner.receipt(Slot::Drawing), None, "{case}");
+    }
+    let mut owner = Exclusion::default();
+    assert_eq!(owner.opened_covered(Slot::Drawing, Slot::Drawing), Ok(()));
+    assert_eq!(owner.stand(), Stand::Idle, "no lease holds nothing");
+}
+
 #[test]
 fn a_revoke_while_an_opened_slots_exclude_is_out_restores_it() {
     let mut owner = Exclusion::default();
