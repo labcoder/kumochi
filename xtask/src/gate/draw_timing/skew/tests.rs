@@ -1,10 +1,9 @@
 use std::fs;
 
 use super::{
-    Display, EXPLANATION, FILE, FILE_CAP, Sample, Spoken, State, ms, parse, pool, rank, read,
-    refresh_hz, summary, trial,
+    DRAW_STEPS, Display, DrawKey, DrawStep, EXPLANATION, FILE, FILE_CAP, Onset, Sample, Spoken,
+    State, ms, parse, pool, rank, read, refresh_hz, summary, trial,
 };
-use crate::gate::observation::{DRAW_STEPS, DrawKey, DrawStep, Onset};
 use crate::scratch;
 
 const DISPLAY: Display = Display {
@@ -24,32 +23,24 @@ fn steps() -> [DrawStep; DRAW_STEPS] {
     let onset = |qpc, conducted| Some(Onset { qpc, conducted });
     [
         DrawStep {
-            key: Some(key(0)),
-            paint: Some(2_000),
-            ..DrawStep::default()
+            key: key(0),
+            paint: 2_000,
+            onset: None,
         },
         DrawStep {
-            key: Some(key(1)),
-            paint: Some(20_000),
+            key: key(1),
+            paint: 20_000,
             onset: onset(15_000, true),
-            narrate: Some((0, 5_000)),
-            allow: Some(6_000),
-            ..DrawStep::default()
         },
         DrawStep {
-            key: Some(key(2)),
-            paint: Some(40_000),
+            key: key(2),
+            paint: 40_000,
             onset: onset(38_000, true),
-            narrate: Some((1, 21_000)),
-            allow: Some(22_000),
-            ..DrawStep::default()
         },
         DrawStep {
-            key: Some(key(3)),
-            paint: Some(52_000),
+            key: key(3),
+            paint: 52_000,
             onset: onset(50_000, false),
-            narrate: Some((2, 41_000)),
-            ..DrawStep::default()
         },
     ]
 }
@@ -74,9 +65,9 @@ fn a_trial_joins_each_speech_onset_with_its_paint_and_derives_the_gap() {
     let dir = scratch::dir("draw-skew-trial");
     let text = trial(&dir, 1_000, &steps(), &SPOKEN, 1_000_000, DISPLAY).unwrap();
     let expected: &str = concat!(
-        "skew run=9 scene=11 index=1 state=measured refresh_hz=144 max_frame_rate=144 onset_us=14000 paint_us=19000 skew_us=5000 narrate_to_allow_us=1000 allow_to_onset_us=9000 derived_gap_us=NA\n",
-        "skew run=9 scene=11 index=2 state=measured refresh_hz=144 max_frame_rate=144 onset_us=37000 paint_us=39000 skew_us=2000 narrate_to_allow_us=1000 allow_to_onset_us=16000 derived_gap_us=3000\n",
-        "skew run=9 scene=11 index=3 state=silent refresh_hz=144 max_frame_rate=144 onset_us=NA paint_us=51000 skew_us=NA narrate_to_allow_us=NA allow_to_onset_us=NA derived_gap_us=NA\n",
+        "skew run=9 scene=11 index=1 state=measured refresh_hz=144 max_frame_rate=144 onset_us=14000 paint_us=19000 skew_us=5000 derived_gap_us=NA\n",
+        "skew run=9 scene=11 index=2 state=measured refresh_hz=144 max_frame_rate=144 onset_us=37000 paint_us=39000 skew_us=2000 derived_gap_us=3000\n",
+        "skew run=9 scene=11 index=3 state=silent refresh_hz=144 max_frame_rate=144 onset_us=NA paint_us=51000 skew_us=NA derived_gap_us=NA\n",
         "summary trials=1 steps=3 measured=2 silent=1 missing=0 refresh_hz=144 max_frame_rate=144 signed_skew_ms_p50=2.000 signed_skew_ms_p95=5.000 signed_skew_ms_max=5.000 abs_skew_ms_p50=2.000 abs_skew_ms_p95=5.000 abs_skew_ms_max=5.000 target_abs_p95_ms=50 met=inconclusive\n",
     );
     assert_eq!(text, format!("{EXPLANATION}{expected}"));
@@ -116,7 +107,7 @@ fn only_a_trial_that_measured_every_speech_step_can_meet_the_target() {
 }
 
 #[test]
-fn a_trial_counts_a_missing_onset_and_refuses_a_crossed_segment() {
+fn a_trial_counts_a_missing_onset() {
     let dir = scratch::dir("draw-skew-missing");
     let mut missing = steps();
     missing[2].onset = None;
@@ -125,17 +116,9 @@ fn a_trial_counts_a_missing_onset_and_refuses_a_crossed_segment() {
     let rows: Vec<_> = text.lines().collect();
     assert_eq!(
         rows[1],
-        "skew run=9 scene=11 index=2 state=missing refresh_hz=144 max_frame_rate=144 onset_us=NA paint_us=39000 skew_us=NA narrate_to_allow_us=1000 allow_to_onset_us=NA derived_gap_us=NA"
+        "skew run=9 scene=11 index=2 state=missing refresh_hz=144 max_frame_rate=144 onset_us=NA paint_us=39000 skew_us=NA derived_gap_us=NA"
     );
     assert!(rows[3].contains(" measured=1 silent=1 missing=1 "));
-    let mut crossed = steps();
-    crossed[1].narrate = Some((1, 5_000));
-    assert_eq!(
-        trial(&dir, 1_000, &crossed, &SPOKEN, 1_000_000, DISPLAY)
-            .unwrap_err()
-            .to_string(),
-        "a narrated segment differs from its step"
-    );
 }
 
 fn sample(skew: i64) -> Sample {
@@ -216,7 +199,7 @@ fn a_summary_needs_rows_of_one_display_and_has_no_target_without_measurements() 
     );
 }
 
-const ROW: &str = "skew run=9 scene=11 index=1 state=measured refresh_hz=60 max_frame_rate=60 onset_us=5 paint_us=2 skew_us=-3 narrate_to_allow_us=NA allow_to_onset_us=NA derived_gap_us=NA\n";
+const ROW: &str = "skew run=9 scene=11 index=1 state=measured refresh_hz=60 max_frame_rate=60 onset_us=5 paint_us=2 skew_us=-3 derived_gap_us=NA\n";
 
 /// `row` as speech steps 1 to `count` of one trial.
 fn rows(row: &str, count: usize) -> String {
@@ -274,18 +257,15 @@ fn a_skew_file_holds_exactly_three_complete_rows() {
         ),
         (
             rows(&ROW.replace("paint_us=2", "paint_us=NA"), 3),
-            "invalid observer integer",
+            "invalid integer",
         ),
         (
             rows(&ROW.replace("onset_us=5", "onset_us=5x"), 3),
-            "invalid observer integer",
+            "invalid integer",
         ),
         (
-            rows(
-                &ROW.replace("narrate_to_allow_us=NA", "narrate_to_allow_us="),
-                3,
-            ),
-            "invalid observer integer",
+            rows(&ROW.replace("derived_gap_us=NA", "derived_gap_us="), 3),
+            "invalid integer",
         ),
         (
             rows(&ROW.replace("state=measured", "state=late"), 3),
@@ -305,7 +285,7 @@ fn a_skew_file_holds_exactly_three_complete_rows() {
         ),
         (
             rows(&ROW.replace(" derived_gap_us=NA", ""), 3),
-            "missing observer field",
+            "missing field",
         ),
     ] {
         assert_eq!(parse(&text).unwrap_err().to_string(), expected, "{text:?}");
@@ -370,7 +350,7 @@ fn a_pool_refuses_a_repeated_file_and_names_the_file_it_cannot_read() {
     );
     assert_eq!(
         format!("{:#}", pool(&[first, malformed]).unwrap_err()),
-        "reading malformed: invalid observer integer"
+        "reading malformed: invalid integer"
     );
     assert_eq!(
         pool(&[]).unwrap_err().to_string(),
@@ -416,8 +396,8 @@ fn the_refresh_rate_is_read_once_from_each_environment_and_must_not_change() {
             "the environment records refresh_hz twice",
         ),
         (environment("0"), "invalid refresh_hz"),
-        (environment(""), "invalid observer integer"),
-        (environment("1x4"), "invalid observer integer"),
+        (environment(""), "invalid integer"),
+        (environment("1x4"), "invalid integer"),
     ] {
         assert_eq!(
             refresh_hz(&bad, &environment("144"))
