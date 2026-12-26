@@ -5,7 +5,7 @@ mod entry;
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
-    reason = "reads this process's signature, entitlements and process limit"
+    reason = "checks this process's grants, resource limits and parent exit"
 )]
 mod macos;
 

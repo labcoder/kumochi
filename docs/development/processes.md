@@ -551,21 +551,33 @@ The brain package's `picture-helper` feature builds `kumochi-picture`, not anoth
 the Keychain-enabled brain. Neither the app nor its packager starts it. Diagrams still show
 as code and attaching is off.
 
-Before reading stdin the helper checks its live code against the edition's signing identifier
+Before reading stdin the helper checks its live code against the picture identifier for an
+edition allowed by `AppleIds::admitted` (currently Dev only)
 (exit 75 on refusal), requires the App Sandbox entitlement on the running task and exactly
 `com.apple.security.app-sandbox = true` in the signature (76), then tries to bind a TCP
 listener on `127.0.0.1:0`. Only `EPERM` passes this live check (77 on any other result).
 App Sandbox alone allows children. The helper refuses a real or effective root user, sets its
 own soft and hard `RLIMIT_NPROC` to zero and reads both back (78 on any failure). macOS checks
 the user's process count against the caller's limit when it forks or spawns. This doesn't
-lower the limit for other apps.
+lower the limit for other apps. It also sets and verifies both `RLIMIT_CPU` limits: 2 CPU
+seconds for a drawing, 15 for sealing. It requires the default, unblocked `SIGXCPU` (79 on
+failure). CPU time doesn't cover a blocked pipe.
+
+The helper registers `NOTE_EXIT` for `getppid()` and checks the parent again before reading.
+It refuses PID 1, a changed parent or a failed watch (80). The watch ends the process on
+parent exit (81), even mid-request or mid-decode. It doesn't authenticate the parent.
 
 On refusal the helper exits without reading or replying. Otherwise it serves one existing
 pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker`.
 `picture/entry.rs` shares admission before input and dispatch with Windows `kumochid`.
 Each supplies its own checks and fonts. If fonts are missing, Windows can still draw
 shapes; the Mac helper refuses the drawing.
-Nothing yet stops a helper mid-decode if its parent dies.
+
+The shell must check the running child before sending the first byte. A suspended child
+could be stranded before starting its watch if the shell died before resuming it. The
+trade-off: the program at that path has already run, without our picture data, by the
+time we can refuse it. If the installation was replaced, checking the live image can't
+prove that no earlier program passed on a copy of a pipe.
 
 The `picture_worker` test in `macos.yml` needs a fresh GitHub-hosted Mac: launching the ad-hoc
 signed helper can create a protected container. Copies with no entitlement, an extra grant
@@ -573,7 +585,10 @@ or a different identifier must leave both requests unread. The admitted copy mus
 both codecs. A debug `test-support` action checks for `EPERM` on read, write and creation in
 a private folder outside the container and on a loopback connection, and `EAGAIN` on `fork`
 and `posix_spawn`. All six must succeed in the ordinary parent. The helper must also get
-`EPERM` when it tries to raise its hard process limit.
+`EPERM` when it tries to raise its hard process limit. A disposable parent observes a
+nonzero physical footprint during a partial seal request. The test kills only that parent,
+keeps the request writer open and checks the exact helper's exit and release of an inherited
+read-only shared lock. Repeated real drawings must end with `SIGXCPU`.
 
 **The Mac boundary is weaker than the Windows job.** Windows also blocks clipboard and
 desktop access. Mac App Sandbox lets the helper find the clipboard, Services, window server
