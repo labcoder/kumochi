@@ -5899,6 +5899,34 @@ index be4adbc..90aa994 100644
      /// With [`Self::follow_end`]: an end that moves away by a large step at
      /// once (a card or chart appearing in the last row) is followed by an
      /// animated scroll whose target keeps up with the end, rather than a
+diff --git a/src/input.rs b/src/input.rs
+index ffd12f8..4218b1a 100644
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: inline context menus (docs/development/shell-nsh.md).
+ //! The decisions of pointer input the desktop backends share, over plain
+ //! data: what a pointer going down may start along the views under it
+ //! ([`Grab`]: touch listeners, pans, scroll drags, a pinch, `PRESSED`
+@@ -1276,6 +1277,18 @@ pub enum ContextMenuTarget {
+     Dismiss(usize),
+ }
+ 
++/// The innermost span hearing a context menu at this UTF-16 character.
++/// Hover-only inner spans leave the surrounding span's action reachable.
++pub fn context_link(links: &[crate::TextLink], at: u32) -> Option<crate::TextLink> {
++    links
++        .iter()
++        .filter(|link| {
++            link.start <= at && at < link.end && link.events.contains(EventKind::ContextMenu)
++        })
++        .min_by_key(|link| link.end - link.start)
++        .copied()
++}
++
+ /// Who answers a secondary click on the first of `hops` (innermost first:
+ /// the view under the pointer, then the views around it), the same on
+ /// every desktop: the nearest view that listens to `onContextMenu`, unless
 diff --git a/src/mount.rs b/src/mount.rs
 index d7eb1a0..c6c704f 100644
 --- a/src/mount.rs

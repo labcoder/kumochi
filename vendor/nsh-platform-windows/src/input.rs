@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs and selection drag ownership (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs, selection drag ownership and inline context menus (docs/development/shell-nsh.md).
 //! Pointer, wheel and keyboard input of a surface: hit testing over the
 //! views, touches for the JS responder system, presses, hover / pressed
 //! states, cursors, native pan / pinch / rotation values, routing wheel,
@@ -1354,33 +1354,40 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, x: f32, y: f32, modifiers: Mod
             }
         })
         .collect();
-    match nsh_core::input::context_menu_target(&hops) {
+    let send = |id, (lx, ly)| {
+        let event = nsh_core::ContextMenuEvent::new(
+            point(Points(lx), Points(ly)),
+            point(Points(x), Points(y)),
+            modifiers.core(),
+            Some(nsh_core::PointerType::Mouse),
+        );
+        surface.event(id, EventKind::ContextMenu, EventPayload::ContextMenu(event));
+        true
+    };
+    let target = input::context_menu_target(&hops);
+    if hit.item.is_none() && !matches!(target, Some(input::ContextMenuTarget::Dismiss(_))) {
+        let (lx, ly) = local(&views[0], x, y);
+        let link = {
+            let state = views[0].state();
+            state.text.as_ref().and_then(|text| {
+                let at = crate::text::char_at(&state, lx, ly)?;
+                input::context_link(&text.text.links, at)
+            })
+        };
+        if let Some(link) = link {
+            surface.chrome.context_area.replace(menu_area(&views[0]));
+            return send(link.node, (lx, ly));
+        }
+    }
+    match target {
         Some(nsh_core::input::ContextMenuTarget::Listener(i)) => {
             let v = &views[i];
             surface.chrome.context_area.replace(menu_area(&views[0]));
-            let (location_x, location_y) = local(v, x, y);
-            let event = nsh_core::ContextMenuEvent::new(
-                point(Points(location_x), Points(location_y)),
-                point(Points(x), Points(y)),
-                modifiers.core(),
-                Some(nsh_core::PointerType::Mouse),
-            );
-            let id = v.state().id;
-            surface.event(id, EventKind::ContextMenu, EventPayload::ContextMenu(event));
-            true
+            send(v.id(), local(v, x, y))
         }
         Some(nsh_core::input::ContextMenuTarget::Dismiss(i)) => {
             // Outside the open overlays: it only closes them.
-            let at = point(Points(x), Points(y));
-            let event = nsh_core::ContextMenuEvent::new(
-                at,
-                at,
-                modifiers.core(),
-                Some(nsh_core::PointerType::Mouse),
-            );
-            let id = views[i].state().id;
-            surface.event(id, EventKind::ContextMenu, EventPayload::ContextMenu(event));
-            true
+            send(views[i].id(), (x, y))
         }
         Some(nsh_core::input::ContextMenuTarget::Field(i)) => {
             crate::text_input::context_menu(surface, &views[i], None);
@@ -3765,6 +3772,47 @@ mod tests {
     }
 
     use crate::geom::rect;
+
+    #[test]
+    fn a_right_click_on_an_inline_link_opens_its_menu_not_the_paragraphs() {
+        use nsh_core::{AttributedText, EventMask, TextEngine, TextLink};
+
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let frame = rect(0.0, 0.0, 300.0, 50.0);
+        surface.root.state_mut().frame = frame;
+        let area = view(&surface.root, 2, ViewKind::View, frame);
+        area.state_mut().props.selectable_view = true;
+        area.state_mut().events.set(EventKind::ContextMenu, true);
+        let paragraph = view(&area, 3, ViewKind::Text, frame);
+        let mut events = EventMask::default();
+        events.set(EventKind::ContextMenu, true);
+        let text = AttributedText {
+            text: "Read the guide".into(),
+            links: vec![TextLink {
+                start: 5,
+                end: 14,
+                node: 4,
+                events,
+                focus_stop: true,
+            }],
+            ..Default::default()
+        };
+        let engine = crate::DWriteTextEngine::default();
+        let layout = engine.layout(&engine.prepare(&text), frame.size);
+        crate::text::set(&paragraph, &text.into(), &layout, frame);
+        for (at, target) in [(1, 2), (9, 4)] {
+            let r = crate::text::range_bounds(&paragraph.state(), at, at + 1).unwrap();
+            let x = r.origin.x.0 + r.size.width.0 / 2.0;
+            let y = r.origin.y.0 + r.size.height.0 / 2.0;
+            assert!(context_menu(&surface, x, y, Modifiers::default()));
+            let events = surface.take_events();
+            assert!(
+                matches!(events.as_slice(), [(id, EventKind::ContextMenu, _)] if *id == target),
+                "{events:?}"
+            );
+        }
+    }
 
     /// Selectable text shows its edit menu, unless its selectable view, or
     /// a view between them, listens to `onContextMenu`, which hears the
