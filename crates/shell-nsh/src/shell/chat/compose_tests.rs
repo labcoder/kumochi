@@ -1793,6 +1793,9 @@ mod picker {
                     failure,
                     screen: None,
                 },
+                PageEventKind::FailedLocal {
+                    failure: Some(failure),
+                },
                 PageEventKind::Repeated {
                     how: RepeatHow::AskAgain,
                     failure: Some(failure),

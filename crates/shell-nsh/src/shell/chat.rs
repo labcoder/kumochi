@@ -693,6 +693,7 @@ impl Chat {
             matches!(
                 event.kind,
                 PageEventKind::ConnectionFailed { failure, .. }
+                    | PageEventKind::FailedLocal { failure: Some(failure) }
                     | PageEventKind::Repeated { failure: Some(failure), .. }
                     if failure.cause == HistoryFailureCause::AnthropicRetention
             )
