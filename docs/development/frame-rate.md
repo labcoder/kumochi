@@ -74,7 +74,9 @@ the cap. They're short or occasional, so they're left until a profile shows them
 
 The NativeShell shell's Kumo ([kumo.md](kumo.md#the-shader-kumo)) has a rate of its own,
 `KumoRate`. Where Kumo is what the person looks at (`Focus::Main`: the peek, onboarding
-and About) it admits every display callback while it animates, at either rate.
+and About) it admits every display callback while the pose animates, at either rate.
+When only the dock smoke moves, Balanced asks for 24 draws a second and Uncapped
+draws on every display callback.
 Where it's small beside other content (`Focus::Ambient`), Balanced keeps it slower by design:
 `kumo_pace` gives the `Pacer` a `Pace::Calm(30)`, which divides the reported refresh by the
 largest whole number, at least two, that still reaches 30 where the display allows, so every

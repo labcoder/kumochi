@@ -344,6 +344,7 @@ pub(crate) struct Reveal {
     picture: Signal<Picture>,
     target: Memo<Target>,
     motion: Memo<Motion>,
+    pub(crate) panel_hover: Signal<Option<u64>>,
     pub(crate) bounds: Memo<Option<[f32; 5]>>,
 }
 
@@ -423,6 +424,7 @@ impl Reveal {
             picture,
             target,
             motion,
+            panel_hover: signal(None),
             bounds,
         }
     }
@@ -446,6 +448,12 @@ impl Reveal {
 
     pub(crate) fn panel_requested(self) -> bool {
         self.target.get() == Target::Panel
+    }
+
+    pub(crate) fn panel_at_rest(self) -> bool {
+        self.panel_requested()
+            && self.picture.get() == Target::Panel.picture()
+            && self.panel_hover.get() != self.geometry.get().and_then(|g| g.panel)
     }
 
     pub(crate) fn panel_content(self) -> f32 {

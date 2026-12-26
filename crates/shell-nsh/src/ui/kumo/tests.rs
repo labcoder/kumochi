@@ -181,6 +181,7 @@ fn the_idle_pose_is_exactly_the_approved_rest_face() {
             glow: [0.08, 0.62, 0.59, 1.0],
             fx: [0.0; 4],
             lid_support: 0.0,
+            drift: 0.0,
         }
     );
 }
@@ -1609,6 +1610,110 @@ impl Component for Peek {
             signal(0),
             pulls,
         ))
+    }
+}
+
+#[test]
+fn the_open_peek_drifts_between_blinks_and_stops_with_the_card() {
+    use nsh_core::element::Root;
+    use nsh_core::time::{Clock, FRAME};
+    use nsh_core::{ApproxTextEngine, Core, EventKind, MountItem, Points, Size};
+
+    let clock = Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let (_tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((KumoPull::default(), inputs)));
+    let (place, docks) = async_channel::unbounded();
+    DOCK.replace(Some(docks));
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_tokens(crate::ui::theme::tokens().expect("theme"));
+    core.mount_root(&Root::new::<Peek>(|| ()));
+    let mut puffs = Vec::new();
+    for frame in 0..300 {
+        if frame == 120 || frame == 270 {
+            place
+                .try_send(DockGeometry {
+                    visibility: Some(Visibility::Rest),
+                    panel: (frame == 120).then_some(7),
+                    ..open(Position::TopCenter, 1.0)
+                })
+                .expect("place");
+        }
+        clock.advance_to(clock.now() + FRAME);
+        if core.wants_frame() {
+            core.run_frame(clock.now());
+        }
+        core.run_component_tasks();
+        for item in core.commit().into_iter().flat_map(|batch| batch.items) {
+            if let MountItem::Shader {
+                id,
+                layer: Some(layer),
+            } = item
+            {
+                if let Some(payload) = core.shader_first_frame(id, layer.source_revision) {
+                    core.component_event(id, EventKind::Ready, &payload);
+                }
+                assert!(frame < 281, "the closed dock painted");
+                if frame < 120 {
+                    puffs.push(f32::from_bits(layer.uniforms[41]));
+                }
+            }
+        }
+        if frame == 260 {
+            assert!(!core.wants_frame());
+            assert_eq!(core.next_task_timer(), None, "the open panel came to rest");
+        }
+    }
+    assert!(
+        puffs.windows(2).filter(|p| p[1] < p[0]).count() > 20,
+        "{puffs:?}"
+    );
+    assert!(!core.wants_frame());
+    assert_eq!(core.next_task_timer(), None);
+}
+
+#[test]
+fn each_puff_hands_over_its_place_while_the_end_puff_is_invisible() {
+    let nominal = place(open(Position::TopCenter, 1.0), None, 1.0, 0.0)
+        .expect("peek")
+        .puffs;
+    let sample = |phase| super::smoke::sample(nominal, phase);
+    let [near, mid, leaving] = sample(0.499_99);
+    let [born, next, far] = sample(0.5);
+    assert!(leaving[3] < 0.001 && born[3] == 0.0);
+    for (a, b) in [(near, next), (mid, far)] {
+        assert!(a.into_iter().zip(b).all(|(x, y)| (x - y).abs() < 0.001));
+    }
+    assert!(sample(0.25)[2][3] < nominal[2][3]);
+    assert!(sample(0.75)[0][3] < nominal[0][3]);
+    assert_eq!(sample(1.0), nominal);
+}
+
+#[test]
+fn the_panel_trail_follows_live_moods_but_not_reduced_motion() {
+    let now = Instant::now();
+    for (preset, moves) in [
+        ("ready", false),
+        ("listening", true),
+        ("thinking", true),
+        ("working", true),
+        ("speaking", true),
+        ("working:still", false),
+    ] {
+        let preset = Preset::parse(preset).expect("preset");
+        let mut input = Input::new(Some(preset), preset.facts_at_mount(now), false, true);
+        input.smoke = super::Smoke::Panel;
+        let mut stage = Stage::new(input.told.facts, now, VoiceLevel::default());
+        stage.step(input, now);
+        assert_eq!(
+            stage
+                .step(input, now + Duration::from_millis(100))
+                .words
+                .drift
+                > 0.0,
+            moves,
+            "{preset:?}"
+        );
     }
 }
 

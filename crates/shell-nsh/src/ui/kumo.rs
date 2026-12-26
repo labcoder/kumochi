@@ -28,6 +28,8 @@ mod puffs;
 pub(crate) use puffs::display_at;
 #[cfg(test)]
 pub(crate) use puffs::tests::DISPLAYS;
+mod smoke;
+use smoke::{Drift, Smoke};
 #[cfg(test)]
 mod tests;
 pub(crate) mod view;
@@ -63,6 +65,7 @@ pub(crate) struct Words {
     /// Grey mix, the mouth's opening, the rain and the rain's seconds.
     pub(crate) fx: [f32; 4],
     lid_support: f32,
+    drift: f32,
 }
 
 impl Words {
@@ -114,6 +117,7 @@ pub(crate) fn words(pose: &FrameState) -> Words {
         ],
         fx: [1.0 - pose.saturation, pose.mouth, pose.rain, pose.rain_secs],
         lid_support: 0.0,
+        drift: 0.0,
     }
 }
 
@@ -167,8 +171,8 @@ impl Place {
     }
 
     /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
-    pub(crate) fn packed(self) -> [[f32; 4]; 5] {
-        let [near, mid, far] = self.puffs;
+    fn packed(self, drift: f32) -> [[f32; 4]; 5] {
+        let [near, mid, far] = smoke::sample(self.puffs, drift);
         [self.k, [self.reach, 0.0, 0.0, 0.0], near, mid, far]
     }
 
@@ -520,6 +524,7 @@ pub(crate) struct Input {
     /// Whether the shader draws. The plain views hold still, so they take no frames.
     pub(crate) shader: bool,
     pub(crate) focus: Focus,
+    smoke: Smoke,
 }
 
 impl Input {
@@ -535,6 +540,7 @@ impl Input {
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             focus: preset.map_or(Focus::Main, |preset| preset.focus),
+            smoke: Smoke::Off,
         }
     }
 }
@@ -552,6 +558,7 @@ pub(crate) struct Shown {
 #[derive(Debug)]
 pub(crate) struct Stage {
     presenter: Presenter,
+    drift: Drift,
     rate: KumoRate,
     /// What the pending hold hears, which Kumo follows while listening: a silent level while no
     /// hold is pending.
@@ -566,6 +573,7 @@ impl Stage {
     pub(crate) fn new(facts: Facts, now: Instant, spoken: VoiceLevel) -> Self {
         Self {
             presenter: Presenter::new(facts.mood(now), 1),
+            drift: Drift::default(),
             rate: KumoRate::Balanced,
             heard: VoiceLevel::default(),
             spoken,
@@ -585,10 +593,19 @@ impl Stage {
         let shown = self.presenter.present(input.told, now, motion, level);
         let mut words = words(&shown.pose);
         words.lid_support = shown.lid_support * RATIO;
+        let mut wake = shown.next_wake;
+        let smoke = if motion == Motion::Full {
+            input.smoke
+        } else {
+            Smoke::Off
+        };
+        words.drift = self
+            .drift
+            .step(now, smoke, shown.state, self.rate, &mut wake);
         Shown {
             state: shown.state,
             words,
-            wake: shown.next_wake,
+            wake,
         }
     }
 
