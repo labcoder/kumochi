@@ -1291,6 +1291,7 @@ impl InputState {
         if y != scroll.y {
             scroll.y = y;
             e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            e.mark_visual_dirty();
         }
     }
 
@@ -2619,6 +2620,11 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         input.follow_limit();
     }
     input.keep_left();
+    if (notes.changed || notes.selection) && input.multiline() && !input.is_composing() {
+        // Modified for Kumochi: RichEdit follows the caret by whole lines, which passes the last
+        // one's place at the bottom of a box that holds part of a line.
+        input.with_editor(|e| input.settle_scroll(e, None));
+    }
     if notes.changed || notes.selection {
         input.wake_caret();
         report_selection(surface, view, input);
@@ -4247,6 +4253,29 @@ mod tests {
         assert_eq!(blank_below(&input, 1.5), 0);
         destroyed(&surface);
         check_filled_box((1.0, 80.0), (1.5, 120.0));
+    }
+
+    /// The box holds two lines and two thirds of a third.
+    #[test]
+    fn a_draft_fills_its_box_as_lines_are_typed() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "");
+        text_size(&surface, &view, 2.25, 120.0);
+        for (line, word) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+            if line > 0 {
+                replace_selection(&input, "\r");
+                process(&surface, &view, &input);
+            }
+            if line > 2 {
+                assert_eq!(blank_below(&input, 2.25), 0, "after line break {line}");
+            }
+            char_input(&surface, word);
+            if line > 2 {
+                assert_eq!(blank_below(&input, 2.25), 0, "after {word}");
+            }
+        }
+        assert_eq!(input.text(), "a\nb\nc\nd\ne");
+        destroyed(&surface);
     }
 
     #[test]
