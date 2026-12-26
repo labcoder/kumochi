@@ -220,6 +220,28 @@ every build after re-checking the recipient. On the Anthropic key and Claude Cod
 conversation's later requests: a key continuation resends the first request verbatim, and Claude
 Code keeps the image in its session. Kumochi can't take it back on either.
 
+### What the Mac's screen watch leaves over
+
+The Mac's sources ([presence.md](presence.md#the-macs-sources)) hear what macOS tells without a
+new permission or a timer. These cases are left, and none of them sends a picture that the
+checks above refused:
+
+- **A window of the app in front that comes forward by itself**, with no key or press. The pump
+  reads the frontmost window at the release and again before the first mark. One that arrives
+  between the release and the frame is in the picture, as a notification is on either system.
+  One that arrives while marks are up leaves them until the next key, press, scroll or switch,
+  or their time limit. If the window in front can't be read, no picture goes.
+- **Keys typed under secure input.** No watch starts while secure input is on. If a password
+  field turns it on later, the keys typed there aren't heard, and marks stay as above.
+- **A lock or screen saver with no sleep.** Only sleep, the screens sleeping and the session
+  resigning are told. Whether macOS reports a lock as another app in front is unknown.
+- **Plain Esc that Kumochi holds.** Whether the tap also hears it is unknown; the pump's own Esc
+  clears the marks either way.
+
+Unknown until a signed sitting on the Mac: whether trackpad momentum reaches the global monitor
+(the first scroll already counts), and whether a system panel that takes the keys while one of
+Kumochi's windows stays key (Spotlight) is heard after its opening key.
+
 ## Capture under a ticket
 
 A hold's `Display { key, ticket, point, excluded, ink }` takes one frame of the display under
@@ -345,6 +367,7 @@ sequenceDiagram
   W->>W: expiry and size checks, then hold the frame
   W-->>B: Acquired(FrameMeta), then Complete, or a refusal
 ```
+
 
 ## macOS Screen Recording consent
 

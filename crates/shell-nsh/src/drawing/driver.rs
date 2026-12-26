@@ -113,6 +113,9 @@ impl Driver<'_> {
     ) {
         if self.generation() == Some(generation) {
             self.place();
+            if let DataToShell::SceneStepCommit { run, .. } = *frame {
+                self.marks_step(run);
+            }
         }
         let effects = self.drawings.presenter.data_with_disposition(
             generation,

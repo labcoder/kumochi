@@ -24,6 +24,10 @@ pub(in crate::platform) enum Read {
     Notice,
     /// The shell's activation message, which comes beside most notices and alone when a window
     /// that opened behind first comes forward. It can only clear.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "only Windows has an activation message")
+    )]
     Activated,
 }
 

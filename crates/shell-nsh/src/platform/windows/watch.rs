@@ -1,17 +1,17 @@
-//! The UI thread owns the native sources; only a sticky change bit crosses to the pump.
+//! What the dock watches on Windows. The screen watch's sources are the UI thread's
+//! (`platform/screen_watch.rs`); the host's display is told here.
 
 use std::cell::RefCell;
-use std::sync::Arc;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::presence;
-use kumochi_shell_core::platform::screen_watch::{Changed, MouseTriggers, ScreenSources};
+use kumochi_shell_core::platform::screen_watch::Changed;
 use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY};
 
 use super::binding;
-use crate::platform::screen_watch::answer;
+use crate::platform::screen_watch;
 use crate::platform::shell::{NativeEvent, WatchAsk};
 
 #[derive(Default)]
@@ -48,46 +48,20 @@ impl Display {
     }
 }
 
-thread_local! {
-    static SOURCES: RefCell<Option<ScreenSources>> = const { RefCell::new(None) };
-}
-
-pub(super) fn prepare(route: &Sender<NativeEvent>) {
-    SOURCES.with_borrow_mut(|sources| {
-        sources.get_or_insert_with(|| {
-            let route = route.clone();
-            ScreenSources::with_triggers(
-                Arc::new(move || {
-                    route.try_send(NativeEvent::ScreenWoke).ok();
-                }),
-                MouseTriggers::KeepShownMarksOnClick,
-            )
-        });
-    });
-}
-
-pub(super) fn run(ask: WatchAsk, route: &Sender<NativeEvent>) {
-    SOURCES.with_borrow_mut(|sources| answer(ask, sources.as_mut(), route));
-}
-
-pub(super) fn shutdown() {
-    SOURCES.with_borrow_mut(Option::take);
-}
-
 impl crate::platform::Watch for super::Windows {
     type Summary = super::fullscreen::Summary;
     type Unwatched = super::backdrop::Unwatched;
 
     fn screen_prepare(route: &Sender<NativeEvent>) {
-        prepare(route);
+        screen_watch::prepare(route);
     }
 
     fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>) {
-        run(ask, route);
+        screen_watch::run(ask, route);
     }
 
     fn screen_shutdown() {
-        shutdown();
+        screen_watch::shutdown();
     }
 
     fn fullscreen_start(_route: &Sender<NativeEvent>) {

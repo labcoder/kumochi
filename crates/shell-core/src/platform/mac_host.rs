@@ -51,6 +51,14 @@ pub(crate) fn under(list: &[Listed], own: i32, point: [f64; 2]) -> Option<Listed
     })
 }
 
+/// The number of the frontmost ordinary window of another process, in a list that runs front to
+/// back; 0 when there is none. Our own windows are passed over, as [`under`] passes them.
+pub(crate) fn front(list: &[Listed], own: i32) -> u32 {
+    list.iter()
+        .find(|window| window.layer == 0 && window.on_screen && window.owner != own)
+        .map_or(0, |window| window.number)
+}
+
 /// The nearest ordinary window of process `own` in front of window `number`, in a list that
 /// runs front to back; none when no window of ours is in front of it or it isn't listed. A
 /// window of ours placed above a host is seen here until the host comes forward over it,
@@ -477,8 +485,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        Follow, HOLD_LIMIT, LIVELY, Listed, Mouse, SETTLE, SPACE_GRACE, Shown, facts, must_order,
-        ours_above, out_of_place, points, shown, under,
+        Follow, HOLD_LIMIT, LIVELY, Listed, Mouse, SETTLE, SPACE_GRACE, Shown, facts, front,
+        must_order, ours_above, out_of_place, points, shown, under,
     };
     use crate::platform::host::{AboveError, Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
@@ -546,6 +554,10 @@ mod tests {
             Some(1),
             "to process 9 its own windows are the ones passed over"
         );
+        // The same window is the one in front wherever the pointer is, which a release reads.
+        assert_eq!(front(&list, 7), 4);
+        assert_eq!(front(&list, 9), 1);
+        assert_eq!(front(&list[..3], 7), 0, "no other app's ordinary window");
     }
 
     /// A 2× display with a 25-point menu bar and a 70-point Dock at the bottom. A window too

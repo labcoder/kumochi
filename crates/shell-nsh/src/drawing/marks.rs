@@ -78,6 +78,43 @@ impl Driver<'_> {
         let effects = self.drawings.presenter.screen_released(after, held, now);
         self.drawings.watched = origin.map(|origin| Watched { origin, run: None });
         owner::scene_effects(self, effects);
+        self.drawings.front = self.drawings.front_window.and_then(|read| read());
+        if self.drawings.front_window.is_some() && self.drawings.front.is_none() {
+            // A window that can't be read can't be seen to stay: no picture goes and no mark shows.
+            self.marks_changed();
+        }
+    }
+
+    /// A step of `run` is about to reach the presenter, which can show the watched release's
+    /// first mark for it.
+    pub(crate) fn marks_step(&mut self, run: RunId) {
+        let watched = self.drawings.watched;
+        if watched.is_some_and(|watched| watched.run == Some(run)) {
+            self.front_read_again();
+        }
+    }
+
+    /// Before the watched release's first mark can show, the window it read in front is read
+    /// again: another one there, or none that can be read, is a changed screen. Nothing is read
+    /// once the marks show or the screen has changed.
+    // shortcut: a window of the app in front that comes forward by itself between the release and
+    // the picture is in the picture, and one that comes while marks are up leaves them until the
+    // next input or their limit (docs/development/screen.md); name the release's window to the
+    // screen worker if that is seen in use.
+    fn front_read_again(&mut self) {
+        let drawings = &mut *self.drawings;
+        let Some((read, front)) = drawings.front_window.zip(drawings.front) else {
+            return;
+        };
+        let presenter = &drawings.presenter;
+        let waiting = presenter.marks_shown().is_none() && presenter.screen_unchanged();
+        let moved = waiting && read() != Some(front);
+        if moved || !waiting {
+            drawings.front = None;
+        }
+        if moved {
+            self.marks_changed();
+        }
     }
 
     /// The next hold was recognized: marks that are up go, and expected ones will be skipped.
@@ -120,6 +157,8 @@ impl Driver<'_> {
         } else if first {
             watched.run = Some(run);
             self.drawings.presenter.screen_run(run, Instant::now());
+            // A step of this run that came before its name is judged as soon as it is named.
+            self.front_read_again();
         }
     }
 

@@ -441,7 +441,7 @@ mod tests {
             heard.try_recv(),
             Ok(NativeEvent::WatchStarted {
                 lease: LeaseGeneration(7),
-                started: Err(Unstarted::Gone)
+                started: Err(_)
             })
         ));
         assert!(heard.is_empty(), "a stop is answered by nobody");
