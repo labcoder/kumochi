@@ -175,6 +175,17 @@ struct Area {
     reach: f32,
 }
 
+/// Whether nothing should cover `object`: it is one of the kinds an [`Area`] stands for.
+pub(super) fn solid(object: &Placed) -> bool {
+    match &*object.source {
+        Op::Node(_) | Op::Table(_) | Op::Chart(_) | Op::Text(_) | Op::Shape(_) | Op::Path(_) => {
+            true
+        }
+        Op::Row(_) | Op::Series(_) => object.item.parent.is_none(),
+        _ => object.title.is_some(),
+    }
+}
+
 /// The step's explicit motion, by target and property.
 pub(super) type StepMotions = BTreeMap<(WireId, &'static str), Motion>;
 
@@ -200,17 +211,7 @@ fn areas(state: &LayoutState, motions: &StepMotions) -> Result<Vec<Area>, Prepar
     let fresh = |handle: Handle| handle.revision() > state.revision;
     let mut areas = Vec::new();
     for object in state.objects.values() {
-        let covers = match &*object.source {
-            Op::Node(_)
-            | Op::Table(_)
-            | Op::Chart(_)
-            | Op::Text(_)
-            | Op::Shape(_)
-            | Op::Path(_) => true,
-            Op::Row(_) | Op::Series(_) => object.item.parent.is_none(),
-            _ => object.title.is_some(),
-        };
-        if !covers {
+        if !solid(object) {
             continue;
         }
         let (mut root, mut member) = (object, object);

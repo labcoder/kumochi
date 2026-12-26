@@ -95,6 +95,8 @@ fn prepare_once(
     build.check_cancel()?;
     let mut after = before.clone();
     after.canvas = viewport;
+    // Labels and callouts read this too; the next step starts from what the drawing had.
+    after.unplaced = unplaced;
     after.halo = Some(theme.ink_halo());
     after.builtin_overlay = after.surface == crate::record::Surface::Overlay
         && matches!(surface, SurfaceGeometry::Overlay { .. })
@@ -384,8 +386,8 @@ fn prepare_once(
         update_group_bounds(&mut after);
     }
     let mut pending = pending(&prebuilt);
-    // On the screen, labels go last, so each one sees every mark of its step.
-    if build.screen.is_some() {
+    // Callouts go last, so each one sees everything else in its step.
+    if build.screen.is_some() || after.unplaced == Unplaced::Move {
         pending.sort_by_key(|id| matches!(&*sources[id].1, Op::Callout(_)));
     }
     build_pending(pending, &sources, &rests, &mut after, &mut build, surface)?;
@@ -406,8 +408,8 @@ fn prepare_once(
         let mut routes = edges::route(&mut after, &build)?;
         update_group_bounds(&mut after);
         let ink = edge_labels::separate(&mut after, before, &mut routes.labels, &build)?;
-        let undetoured = edges::clearance::route(&mut after, &build, &routes)?;
-        edge_labels::follow_detours(&mut after, &routes.labels, &ink, &undetoured, &build)?;
+        let mut undetoured = edges::clearance::route(&mut after, &build, &routes)?;
+        edge_labels::follow_detours(&mut after, &routes.labels, &ink, &mut undetoured, &build)?;
         undetoured
     };
     for ((id, property), motion) in motions {
@@ -625,6 +627,7 @@ fn prepare_once(
         return Err(PrepareError::OverResidency);
     }
     after.revision = ticket.revision;
+    after.unplaced = before.unplaced;
     after.version = Arc::new(());
     build.check_cancel()?;
     Ok(PreparedStep {

@@ -1,5 +1,5 @@
 use super::{
-    Glide, PrepareError, SurfaceGeometry, compound, diagram, edges,
+    Glide, PrepareError, SurfaceGeometry, Unplaced, compound, diagram, edges,
     primitives::{Build, ellipse, label_plate, layout_error, plate_bounds, rect, text_origin},
     state::{LayoutState, Placed, Rest},
 };
@@ -142,6 +142,8 @@ pub(super) fn place(
     // that hold them; edges inside one member never count toward that group's edge cap.
     let mut ranked = BTreeMap::<Option<Handle>, Vec<(Handle, Handle)>>::new();
     let mut labels = BTreeMap::<Option<Handle>, Vec2>::new();
+    // Labels on arrows that leave or reach one member together, by that member and the far one.
+    let mut fans = BTreeMap::<(Handle, bool), BTreeMap<Handle, Vec2>>::new();
     let mut edges = BTreeMap::new();
     for object in state.objects.values() {
         if let Op::Edge(edge) = &*object.source {
@@ -184,8 +186,19 @@ pub(super) fn place(
                         *widest = Vec2::new(widest.x.max(size.x), widest.y.max(size.y));
                     })
                     .or_insert(size);
+                if state.unplaced == Unplaced::Move {
+                    for (key, far) in [((from, true), to), ((to, false), from)] {
+                        let label = fans.entry(key).or_default().entry(far).or_default();
+                        *label = Vec2::new(label.x.max(size.x), label.y.max(size.y));
+                    }
+                }
             }
         }
+    }
+    let mut across = BTreeMap::<Handle, Vec2>::new();
+    for (member, label) in fans.into_values().filter(|fan| fan.len() > 1).flatten() {
+        let widest = across.entry(member).or_default();
+        *widest = Vec2::new(widest.x.max(label.x), widest.y.max(label.y));
     }
     let mut owned_by = BTreeMap::<Handle, Vec<&crate::WireId>>::new();
     for id in order {
@@ -327,7 +340,29 @@ pub(super) fn place(
             .filter_map(|&(from, to)| Some((slot(from)?, slot(to)?)))
             .collect();
         let initial = fresh.iter().all(|fresh| *fresh);
-        let placement = diagram::layout(&sizes, nodes, &edges, direction, gap)?;
+        // Members of one fan stand as far apart as if each were as wide as its arrow's label.
+        let roomy: Vec<_> = all
+            .iter()
+            .map(
+                |(handle, _, size)| match (across.get(handle), direction.0) {
+                    (Some(label), Direction::Down) => Vec2::new(size.x.max(label.x), size.y),
+                    (Some(label), Direction::Right) => Vec2::new(size.x, size.y.max(label.y)),
+                    (None, _) => *size,
+                },
+            )
+            .collect();
+        let mut placement = diagram::layout(&roomy, nodes, &edges, direction, gap)?;
+        if roomy != sizes {
+            for (rect, size) in placement.rects.iter_mut().zip(&sizes) {
+                *rect = Rect::centered(rect.center(), *size);
+            }
+            placement.bounds = placement
+                .rects
+                .iter()
+                .copied()
+                .reduce(Rect::union)
+                .unwrap_or_default();
+        }
         let mut ranks = placement.ranks.clone();
         for (slot, (_, id, _)) in all.iter().enumerate() {
             if let Some(rank) = state.objects.get(id).and_then(|object| object.rank) {
@@ -478,6 +513,10 @@ pub(super) fn place(
                     })
                 })
                 .collect();
+            // Callouts go last here too, so each one sees the rest of its step in this cluster.
+            if state.unplaced == Unplaced::Move {
+                waiting.sort_by_key(|(id, _)| matches!(&*sources[*id].1, Op::Callout(_)));
+            }
             while let Some(index) = waiting.iter().position(|(_, references)| {
                 references
                     .iter()

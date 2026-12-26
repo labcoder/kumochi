@@ -283,7 +283,7 @@ fn a_wrapped_midpoint_chip_must_clear_both_wings() {
     assert_eq!(
         label,
         Rect {
-            origin: Vec2::new(226.0, 57.0),
+            origin: Vec2::new(226.0, 26.0),
             size: Vec2::new(188.0, 54.0),
         }
     );
@@ -436,7 +436,7 @@ fn a_nudged_chip_keeps_its_gap_from_an_earlier_wrapped_label() {
                 {"diagram":{"id":"other","dir":"down","box":[left,0,200,300]}},
                 {"node":{"id":"g","in":"other","label":"G"}},
                 {"node":{"id":"h","in":"other","label":"H"}},
-                {"edge":{"id":"gh","in":"other","from":"g","to":"h","label":"tag ".repeat(24)}}
+                {"edge":{"id":"gh","in":"other","from":"g","to":"h","label":"tag ".repeat(12)}}
             ]}),
             SurfaceGeometry::default(),
             &mut Wrapped,
@@ -446,7 +446,7 @@ fn a_nudged_chip_keeps_its_gap_from_an_earlier_wrapped_label() {
         let ba = item(&pair.after, &painted, back);
         let large = painted_chip(item(&pair.after, &painted, "gh"));
         let small = painted_chip(ab);
-        assert_eq!(large.origin, Vec2::new(left + 6.0, 66.0));
+        assert_eq!(large.origin, Vec2::new(left + 6.0, 75.0));
         assert_eq!(small.origin, Vec2::new(x, 60.25));
         assert_eq!(
             (large.origin.x - small.max().x).max(small.origin.x - large.max().x),

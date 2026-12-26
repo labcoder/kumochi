@@ -1,7 +1,7 @@
 //! Things the model gave no position are kept off everything else, and nothing drawn moves.
 use kumochi_scene::{
     Admission, GlobalBudget, Preparation, Record, SceneState, StopCut,
-    display::{MeasureError, TextMeasure, TextStyle},
+    display::{Item, MeasureError, Prim, TextMeasure, TextStyle, WideMeasure},
     geom::{Rect, Vec2},
     layout::{
         LayoutState, PrepareError, PrepareInput, SurfaceGeometry, prepare, recover, recover_all,
@@ -15,7 +15,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 #[path = "support/scene.rs"]
 mod scene_support;
-use scene_support::{Measure, id, new_scene, prepared, prepared_on};
+use scene_support::{Measure, id, new_scene, prepared, prepared_on, prepared_with};
 
 const OVERLAY: SurfaceGeometry = SurfaceGeometry::Overlay {
     default_canvas: [960.0, 600.0],
@@ -65,14 +65,24 @@ fn reopen(scene: &SceneState, surface: SurfaceGeometry) -> LayoutState {
     .1
 }
 
-/// Draws the steps in turn, and checks the drawing reopened after each one is the same.
 fn draw(surface: SurfaceGeometry, steps: &[Vec<Value>]) -> Vec<LayoutState> {
+    let steps = steps.iter().enumerate();
+    draw_steps(
+        surface,
+        steps.map(|(index, put)| json!({"id":format!("s{index}"),"put":put})),
+    )
+}
+
+/// Draws the steps in turn, and checks the drawing reopened after each one is the same.
+fn draw_steps(
+    surface: SurfaceGeometry,
+    steps: impl IntoIterator<Item = Value>,
+) -> Vec<LayoutState> {
     let mut scene = scene(surface);
     let mut budget = GlobalBudget::default();
     let mut before = LayoutState::new(&scene);
     let mut drawn = Vec::new();
-    for (index, put) in steps.iter().enumerate() {
-        let value = json!({"id":format!("s{index}"),"put":put});
+    for (index, value) in steps.into_iter().enumerate() {
         before = prepared_on(&mut scene, &mut budget, &before, value, surface).after;
         let reopened = reopen(&scene, surface);
         assert_eq!(reopened.items(), before.items(), "reopened after {index}");
@@ -549,4 +559,237 @@ fn a_moved_diagram_grows_where_it_is_after_a_stop_and_when_reopened() {
         .expect("reopened");
         assert_eq!(reopened.items(), grown.items(), "stop {stop}");
     }
+}
+
+const LONG: &str = "after the invoice is paid";
+
+fn arrow(from: &str, to: &str, label: &str) -> Value {
+    json!({"edge":{"id":format!("{from}{to}"),"from":from,"to":to,"label":label}})
+}
+
+fn callout(name: &str, target: &str, side: Option<&str>) -> Value {
+    json!({"callout":{"id":name,"target":{"ref":target},"text":"Look here","side":side}})
+}
+
+fn item(layout: &LayoutState, name: &str) -> Item {
+    let handle = layout.handle(&id(name)).expect("drawn");
+    let mut items = layout.items().into_iter();
+    items.find(|item| item.handle == handle).expect("item")
+}
+
+/// The rectangle behind an arrow's label or a callout's words, in a diagram at rest.
+fn words(layout: &LayoutState, name: &str) -> Rect {
+    let item = item(layout, name);
+    let mut rects = item.primitives.iter().rev().filter_map(|prim| match prim {
+        Prim::Rect { rect, .. } => Some(*rect),
+        _ => None,
+    });
+    rects.next().expect("words")
+}
+
+/// Fails if any of `labels` lies on one of `boxes` or on another label.
+fn assert_apart(layout: &LayoutState, labels: &[&str], boxes: &[&str], case: &str) {
+    for (index, label) in labels.iter().enumerate() {
+        let rect = words(layout, label);
+        for name in boxes {
+            assert!(
+                !rect.intersects(bounds(layout, name)),
+                "{case}: {label} on {name}"
+            );
+        }
+        for other in &labels[..index] {
+            assert!(
+                !rect.intersects(words(layout, other)),
+                "{case}: {label} on {other}"
+            );
+        }
+    }
+}
+
+#[test]
+fn long_labels_on_arrows_from_one_box_keep_apart() {
+    for surface in [OVERLAY, INLINE] {
+        for title in [None, Some("Billing")] {
+            let put = json!([
+                {"diagram":{"id":"d","box":[0,0,900,500],"title":title}},
+                node("a", Some("d")),
+                node("b", Some("d")),
+                node("c", Some("d")),
+                arrow("a", "b", LONG),
+                arrow("a", "c", LONG),
+            ]);
+            let mut scene = scene(surface);
+            let before = LayoutState::new(&scene);
+            let after = prepared_with(
+                &mut scene,
+                &mut GlobalBudget::default(),
+                &before,
+                json!({"id":"fan","put":put}),
+                surface,
+                &mut WideMeasure,
+            )
+            .after;
+            let case = format!("{surface:?} {title:?}");
+            assert_apart(&after, &["ab", "ac"], &["a", "b", "c"], &case);
+        }
+    }
+}
+
+#[test]
+fn a_label_that_would_hide_its_short_arrow_goes_beside_it() {
+    let put = vec![
+        node("a", None),
+        node("b", None),
+        arrow("a", "b", "precipitation"),
+    ];
+    let after = &draw(OVERLAY, &[put])[0];
+    let label = words(after, "ab");
+    let Prim::Line { points, .. } = &item(after, "ab").primitives[0] else {
+        panic!("line");
+    };
+    let middle = points[8];
+    assert!(!label.intersects(Rect::centered(middle, Vec2::new(2.0, 2.0))));
+    assert!(
+        (label.center() - middle).y.abs() < 24.0,
+        "{label:?} is far from {middle:?}"
+    );
+}
+
+#[test]
+fn a_label_added_later_finds_a_free_place_and_moves_nothing_drawn() {
+    for surface in [OVERLAY, INLINE] {
+        let boxes = ["a", "b", "c"];
+        let mut first: Vec<_> = boxes.iter().map(|name| node(name, None)).collect();
+        first.push(arrow("a", "b", "when paid"));
+        let steps = [
+            first,
+            vec![arrow("a", "c", LONG)],
+            vec![arrow("c", "b", LONG)],
+        ];
+        let drawn = draw(surface, &steps);
+        let case = format!("{surface:?}");
+        assert_apart(&drawn[2], &["ab", "ac", "cb"], &boxes, &case);
+        for pair in drawn.windows(2) {
+            assert_eq!(words(&pair[0], "ab"), words(&pair[1], "ab"), "{case}");
+            for name in boxes {
+                assert_eq!(
+                    bounds(&pair[0], name),
+                    bounds(&pair[1], name),
+                    "{case}: {name}"
+                );
+            }
+        }
+        assert_eq!(words(&drawn[1], "ac"), words(&drawn[2], "ac"), "{case}");
+    }
+}
+
+#[test]
+fn callouts_take_a_free_side_and_stay_when_another_comes() {
+    for side in [None, Some("right"), Some("bottom")] {
+        let boxes = ["a", "b"];
+        let mut first: Vec<_> = boxes.iter().map(|name| node(name, None)).collect();
+        first.extend([callout("one", "a", side), arrow("a", "b", "when paid")]);
+        let steps = [
+            first,
+            vec![callout("two", "a", side), callout("three", "b", side)],
+        ];
+        let drawn = draw(OVERLAY, &steps);
+        let case = format!("{side:?}");
+        assert_apart(&drawn[1], &["ab", "one", "two", "three"], &boxes, &case);
+        assert_eq!(words(&drawn[0], "one"), words(&drawn[1], "one"), "{case}");
+    }
+}
+
+#[test]
+fn a_callout_that_only_fits_on_its_named_side_is_still_drawn() {
+    let put = vec![
+        json!({"callout":{"id":"c","target":[40,60],"side":"left","text":"X"}}),
+        json!({"anim":{"target":"c","track":"x","ease":"linear","keys":[[0,0],[100,19920],[200,0]]}}),
+    ];
+    let left = words(&draw(OVERLAY, &[put])[0], "c");
+    assert_eq!(left.origin.x, 0.0, "pushed inside the canvas");
+}
+
+#[test]
+fn an_arrow_added_later_never_moves_the_label_of_one_that_goes_around_a_box() {
+    let places = [
+        ("a", "A", [-152, 144]),
+        ("b", "B", [152, 74]),
+        ("m", "123456789012345", [0, 4]),
+        ("c", "C", [-280, -117]),
+        ("d", "D", [280, -187]),
+    ];
+    let mut boxes = Vec::new();
+    for (name, label, _) in places {
+        boxes.push(json!({"node":{"id":name,"label":label}}));
+    }
+    for (name, _, by) in places {
+        boxes.push(json!({"anim":{"target":name,"track":"pos","keys":[[0,by]]}}));
+    }
+    let steps = [
+        boxes,
+        vec![arrow("a", "b", "x")],
+        vec![arrow("c", "d", "y")],
+    ];
+    let drawn = draw(OVERLAY, &steps);
+    assert_eq!(words(&drawn[1], "ab"), words(&drawn[2], "ab"));
+    assert_apart(
+        &drawn[2],
+        &["ab", "cd"],
+        &["a", "b", "m", "c", "d"],
+        "later",
+    );
+}
+
+#[test]
+fn a_callout_in_a_group_keeps_off_a_shape_of_its_step_in_either_order() {
+    let group = json!({"diagram":{"id":"g","title":"Group"}});
+    let note = json!({"callout":{"id":"c","in":"g","target":[100,100],"text":"X"}});
+    let shape = json!({"shape":{"id":"s","in":"g","kind":"rect","box":[130,50,65,50]}});
+    for put in [
+        vec![group.clone(), note.clone(), shape.clone()],
+        vec![group, shape, note],
+    ] {
+        let after = &draw(OVERLAY, &[put])[0];
+        assert!(!words(after, "c").intersects(item(after, "s").bounds));
+    }
+}
+
+#[test]
+fn a_step_that_only_fits_with_its_callout_beside_the_old_target_is_still_drawn() {
+    let steps = [
+        json!({"id":"one","put":[{"text":{"id":"t","at":[20,80],"align":"left","text":"X"}}]}),
+        json!({
+            "id":"two",
+            "put":[
+                {"callout":{"id":"c","target":{"ref":"t"},"side":"right","text":"X"}},
+                {"anim":{"target":"c","track":"x","ease":"linear","keys":[[0,0],[100,19800],[200,0]]}},
+            ],
+            "set":[{"target":"t","text":"abcdefghijklmnopqrstuvwxy"}],
+        }),
+    ];
+    let drawn = draw_steps(OVERLAY, steps);
+    assert_eq!(words(&drawn[1], "c").max().x, 100.0);
+}
+
+#[test]
+fn a_step_whose_arrow_only_fits_once_it_goes_around_a_box_is_still_drawn() {
+    let at =
+        |name: &str, by: [i32; 2]| json!({"anim":{"target":name,"track":"pos","keys":[[0,by]]}});
+    let steps = [
+        vec![
+            node("a", None),
+            node("b", None),
+            at("a", [-400, 364]),
+            at("b", [-192, 294]),
+            json!({"diagram":{"id":"g","box":[84,19942,200,58]}}),
+            node("m", Some("g")),
+        ],
+        vec![
+            arrow("a", "b", "x"),
+            json!({"edge":{"id":"zz","from":"a","to":"b"}}),
+            json!({"anim":{"target":"zz","track":"y","keys":[[0,19580]]}}),
+        ],
+    ];
+    draw(OVERLAY, &steps);
 }

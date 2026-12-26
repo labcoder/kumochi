@@ -1,19 +1,36 @@
 use super::{
-    LayoutState, PrepareError,
-    edges::{Label, original_arcs},
+    LayoutState, PrepareError, Unplaced, compound,
+    edges::{Label, clearance::resting_world, original_arcs},
     primitives::{Build, point_bounds},
+    screen::{grow, meets, share_inside},
+    state::Placed,
 };
 use crate::{
-    Op, WireId,
+    Handle, Op, WireId,
     display::{Item, Prim},
     geom::{Affine, Rect, Vec2},
 };
-use std::{cmp::Ordering, sync::Arc};
+use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
 
 /// Quarter-segment candidates can occupy narrow gaps without changing the drawn curve.
 const SUBDIVISIONS: usize = 4;
 const FRACTIONS: [f32; SUBDIVISIONS] = [0.0, 0.25, 0.5, 0.75];
-const CLEARANCE: f32 = 4.0;
+pub(super) const CLEARANCE: f32 = 4.0;
+/// How far a label may sit from the middle of its line: past the widest box that can lie beside it.
+const REACH: f32 = 120.0;
+/// The sides of its line a label tries, in order.
+const SIDES: [Vec2; 4] = [
+    Vec2::new(0.0, -1.0),
+    Vec2::new(1.0, 0.0),
+    Vec2::new(0.0, 1.0),
+    Vec2::new(-1.0, 0.0),
+];
+/// How finely a label beside its line steps away from what it would cover.
+const STEP: f32 = 6.0;
+/// How much farther a label may go to keep it and its line together.
+const CROSSING: f32 = 48.0;
+/// Two boxes stacked at the usual gap leave a one-line label this much on each side.
+const BESIDE_CLEARANCE: f32 = 3.0;
 const _: () = assert!(
     crate::path::PROCEDURAL_CURVE_PIECES > 0
         && crate::path::PROCEDURAL_CURVE_PIECES.is_multiple_of(2),
@@ -29,10 +46,11 @@ pub(super) fn separate(
     if labels.is_empty() {
         return Ok(Vec::new());
     }
-    // A larger chip has fewer legal samples, so it claims its place before smaller ones can
-    // crowd it out.
+    // An earlier step's label keeps its place. In one step a larger chip has fewer legal samples,
+    // so it claims its place before smaller ones can crowd it out.
     labels.sort_by(|a, b| priority(state, &a.id, &b.id));
     let ink = obstacles(state)?;
+    let mut around = around(state)?;
     let mut chips = Vec::<Rect>::new();
     // shortcut: revisiting every label makes placement quadratic in label count; add a spatial index if any legal scene's measured preparation exceeds 50 ms or preparation is on the M2 or B9 critical path.
     let mut labels = labels.iter().peekable();
@@ -70,6 +88,18 @@ pub(super) fn separate(
         } else {
             placement.chip
         };
+        let chip = if let Some((strokes, art)) = &mut around {
+            // Choosing ports may have redrawn both lines of a pair, which share a space.
+            for handle in opposite.iter().chain([&state.objects[id].item.handle]) {
+                strokes.insert(
+                    *handle,
+                    stroke(&state.objects[&state.handles[handle]], world)?,
+                );
+            }
+            space.beside(&state.objects[id].item, chip, strokes, art)?
+        } else {
+            chip
+        };
         chips.push(world.bounds(chip));
         place_chip(state, id, old, chip)?;
     }
@@ -80,32 +110,41 @@ pub(super) fn follow_detours(
     state: &mut LayoutState,
     labels: &[Label],
     ink: &[Rect],
-    original: &[(WireId, Item)],
+    original: &mut Vec<(WireId, Item)>,
     build: &Build<'_>,
 ) -> Result<(), PrepareError> {
     if labels.is_empty() || !original.iter().any(|(_, item)| label_rect(item).is_some()) {
         return Ok(());
     }
+    let around = around(state)?;
+    let mut labels: Vec<_> = labels
+        .iter()
+        .map(|label| {
+            let detoured = original.binary_search_by(|(id, _)| id.cmp(&label.id));
+            (label, detoured.is_ok())
+        })
+        .collect();
+    // Within a step, the labels whose lines didn't change keep their places.
+    labels.sort_by_key(|(label, detoured)| (step(state, &label.id), *detoured));
     let mut chips = Vec::new();
-    let mut moved = Vec::new();
-    for label in labels {
-        let object = &state.objects[&label.id];
-        let Some(chip) = label_rect(&object.item) else {
-            continue;
-        };
-        let world = state.resting_transform(object.item.handle)?;
-        if original
-            .binary_search_by(|(id, _)| id.cmp(&label.id))
-            .is_ok()
-        {
-            moved.push((label, world, chip));
-        } else {
-            chips.push(world.bounds(chip));
-        }
-    }
-    for (Label { id, opposite }, world, old) in moved {
+    let mut moved = Vec::<Rect>::new();
+    for (Label { id, opposite }, detoured) in labels {
         build.check_cancel()?;
         let item = &state.objects[id].item;
+        let Some(old) = label_rect(item) else {
+            continue;
+        };
+        let world = state.resting_transform(item.handle)?;
+        let bounds = world.bounds(old);
+        if !detoured {
+            let near = grow(bounds, CLEARANCE);
+            if !moved.iter().any(|other| near.intersects(*other)) {
+                chips.push(bounds);
+                continue;
+            }
+            // An earlier label took this place when its line went around a box.
+            original.push((id.clone(), item.clone()));
+        }
         let space = Space {
             world,
             ink,
@@ -115,8 +154,12 @@ pub(super) fn follow_detours(
             None => &[item],
             Some(other) => &[item, &state.objects[&state.handles[other]].item],
         };
-        let chip = space.choose(item, old.size, protected)?.chip;
+        let mut chip = space.choose(item, old.size, protected)?.chip;
+        if let Some((strokes, art)) = &around {
+            chip = space.beside(item, chip, strokes, art)?;
+        }
         chips.push(world.bounds(chip));
+        moved.push(world.bounds(chip));
         place_chip(state, id, old, chip)?;
     }
     Ok(())
@@ -191,7 +234,7 @@ impl Space<'_> {
             if self
                 .ink
                 .iter()
-                .any(|other| bounds.intersects(grown(*other)))
+                .any(|other| bounds.intersects(grow(*other, CLEARANCE)))
             {
                 continue;
             }
@@ -217,6 +260,98 @@ impl Space<'_> {
             .or(clear_of_ink.map(|(_, _, candidate)| candidate))
             .unwrap_or_else(|| Rect::centered(points[curve_middle], size));
         Ok(Placement { chip, clear: false })
+    }
+
+    /// `chip` where it is when it covers no box or label, leaves half of its own line in view,
+    /// or three quarters once it has slid far from the middle.
+    /// Otherwise the nearest free place beside the line, if there is one.
+    fn beside(
+        &self,
+        edge: &Item,
+        chip: Rect,
+        strokes: &Strokes,
+        art: &[Rect],
+    ) -> Result<Rect, PrepareError> {
+        let own = &strokes[&edge.handle];
+        let bounds = self.world.bounds(chip);
+        let free = !self
+            .ink
+            .iter()
+            .chain(&*self.chips)
+            .any(|other| bounds.intersects(*other));
+        let points = line(edge);
+        let middle = points[points.len() / 2];
+        let slid = chip.center() - middle;
+        let slid = slid.x.hypot(slid.y);
+        let reach = if free { REACH * 0.5 } else { REACH };
+        let hidden = own.hidden(bounds);
+        if free && (hidden <= 0.25 || hidden <= 0.5 && slid <= reach) {
+            return Ok(chip);
+        }
+        let path = point_bounds(points)?;
+        let far = chip.size + Vec2::new(REACH, REACH);
+        let near = self.world.bounds(Rect {
+            origin: path.origin - far,
+            size: path.size + far * 2.0,
+        });
+        let blocks: Vec<_> = self
+            .ink
+            .iter()
+            .chain(&*self.chips)
+            .chain(art.iter().filter(|rect| !rect.intersects(own.bounds)))
+            .map(|rect| grow(*rect, BESIDE_CLEARANCE))
+            .filter(|rect| rect.intersects(near))
+            .collect();
+        // A line drawn later never moves an earlier label.
+        let others: Vec<_> = strokes
+            .iter()
+            .filter(|(handle, stroke)| {
+                **handle != edge.handle
+                    && handle.revision() <= edge.handle.revision()
+                    && stroke.bounds.intersects(near)
+            })
+            .map(|(_, stroke)| stroke)
+            .collect();
+        let half = chip.size * 0.5;
+        let mut best = (reach + CROSSING, chip);
+        let from = points.len() / 2;
+        for index in std::iter::once(from).chain((1..from).flat_map(|n| [from - n, from + n])) {
+            let at = points[index];
+            for side in SIDES {
+                let gap = side.x.abs() * half.x + side.y.abs() * half.y + CLEARANCE;
+                let mut away = (at - middle).x.hypot((at - middle).y);
+                let mut center = at + side * gap;
+                while away < best.0.min(reach) {
+                    let candidate = Rect::centered(center, chip.size);
+                    let bounds = self.world.bounds(candidate);
+                    if candidate.within_canvas()
+                        && bounds.within_canvas()
+                        && !blocks.iter().any(|other| bounds.intersects(*other))
+                        && !own.meets(bounds)
+                    {
+                        // Nothing may come between a label and its line either.
+                        let link = self.world.bounds(Rect::centered(
+                            (at + center) * 0.5,
+                            Vec2::new((center.x - at.x).abs(), (center.y - at.y).abs())
+                                + Vec2::new(1.0, 1.0),
+                        ));
+                        let crosses = others.iter().any(|o| o.meets(bounds) || o.meets(link));
+                        let apart = blocks.iter().any(|other| link.intersects(*other));
+                        let cost = if crosses || apart {
+                            away + CROSSING
+                        } else {
+                            away
+                        };
+                        if cost < best.0 && !(free && crosses) {
+                            best = (cost, candidate);
+                        }
+                    }
+                    away += STEP;
+                    center = center + side * STEP;
+                }
+            }
+        }
+        Ok(best.1)
     }
 
     fn leaves_room(
@@ -295,6 +430,82 @@ impl Space<'_> {
     }
 }
 
+type Strokes = BTreeMap<Handle, Stroke>;
+
+/// An edge's line at rest in the scene.
+struct Stroke {
+    points: Vec<Vec2>,
+    bounds: Rect,
+}
+
+impl Stroke {
+    fn meets(&self, rect: Rect) -> bool {
+        self.bounds.intersects(grow(rect, 1.0))
+            && self
+                .points
+                .windows(2)
+                .any(|pair| meets(pair[0], pair[1], rect))
+    }
+
+    /// The share of the line that `rect` covers.
+    fn hidden(&self, rect: Rect) -> f32 {
+        let (mut whole, mut hidden) = (0.0, 0.0);
+        for pair in self.points.windows(2) {
+            let delta = pair[1] - pair[0];
+            let length = delta.x.hypot(delta.y);
+            whole += length;
+            hidden += length * share_inside(pair[0], pair[1], rect);
+        }
+        hidden / f32::max(whole, f32::EPSILON)
+    }
+}
+
+fn stroke(object: &Placed, world: Affine) -> Result<Stroke, PrepareError> {
+    let points: Vec<_> = line(&object.item)
+        .iter()
+        .map(|point| world.point(*point))
+        .collect();
+    let bounds = point_bounds(&points)?;
+    Ok(Stroke { points, bounds })
+}
+
+/// What [`Space::beside`] looks at: every arrow's line, and the art. A drawing left as it was has
+/// none: only a new place needs them, and a line that isn't settled yet may still be off limits.
+fn around(state: &LayoutState) -> Result<Option<(Strokes, Vec<Rect>)>, PrepareError> {
+    match state.unplaced {
+        Unplaced::Move => Ok(Some((strokes(state)?, art(state)?))),
+        Unplaced::Leave => Ok(None),
+    }
+}
+
+fn strokes(state: &LayoutState) -> Result<Strokes, PrepareError> {
+    let mut bases = BTreeMap::new();
+    state
+        .objects
+        .values()
+        .filter(|object| matches!(&*object.source, Op::Edge(_)))
+        .map(|object| {
+            let world = resting_world(state, object, &mut bases)?;
+            Ok((object.item.handle, stroke(object, world)?))
+        })
+        .collect()
+}
+
+/// What a label beside its line keeps off, besides nodes and titles.
+fn art(state: &LayoutState) -> Result<Vec<Rect>, PrepareError> {
+    let mut bases = BTreeMap::new();
+    state
+        .objects
+        .values()
+        .filter(|object| {
+            object.title.is_none()
+                && !matches!(&*object.source, Op::Node(_))
+                && compound::solid(object)
+        })
+        .map(|object| Ok(resting_world(state, object, &mut bases)?.bounds(object.item.bounds)))
+        .collect()
+}
+
 fn midpoint(item: &Item, size: Vec2) -> Rect {
     let points = line(item);
     Rect::centered(points[points.len() / 2], size)
@@ -318,9 +529,11 @@ fn covers_head(chip: Rect, edges: &[&Item]) -> Result<bool, PrepareError> {
     Ok(false)
 }
 
-fn label_rect(item: &Item) -> Option<Rect> {
+/// The rectangle behind an arrow's label or a callout's words.
+pub(super) fn label_rect(item: &Item) -> Option<Rect> {
     item.primitives
         .iter()
+        .rev()
         .find_map(|primitive| match primitive {
             Prim::Rect { rect, .. } => Some(*rect),
             _ => None,
@@ -329,14 +542,17 @@ fn label_rect(item: &Item) -> Option<Rect> {
 
 fn priority(state: &LayoutState, a: &WireId, b: &WireId) -> Ordering {
     let area = |id| label_rect(&state.objects[id].item).map_or(0.0, |r| r.size.x * r.size.y);
-    area(b).total_cmp(&area(a)).then_with(|| a.cmp(b))
+    step(state, a)
+        .cmp(&step(state, b))
+        .then_with(|| area(b).total_cmp(&area(a)))
+        .then_with(|| a.cmp(b))
 }
 
-fn grown(rect: Rect) -> Rect {
-    let grow = Vec2::new(CLEARANCE, CLEARANCE);
-    Rect {
-        origin: rect.origin - grow,
-        size: rect.size + grow * 2.0,
+/// The step whose labels go first. A drawing left as it was orders them all as one step.
+fn step(state: &LayoutState, id: &WireId) -> u32 {
+    match state.unplaced {
+        Unplaced::Move => state.objects[id].item.handle.revision(),
+        Unplaced::Leave => 0,
     }
 }
 
@@ -345,7 +561,7 @@ fn chip_overlap(bounds: Rect, chips: &[Rect]) -> (f32, f32) {
     chips.iter().fold((0.0, 0.0), |(real, halo), other| {
         (
             real + intersection(bounds, *other),
-            halo + intersection(bounds, grown(*other)),
+            halo + intersection(bounds, grow(*other, CLEARANCE)),
         )
     })
 }
@@ -362,6 +578,8 @@ fn obstacles(state: &LayoutState) -> Result<Vec<Rect>, PrepareError> {
         let world = state.resting_transform(object.item.handle)?;
         let ink = if matches!(&*object.source, Op::Node(_)) {
             Some(object.item.bounds)
+        } else if matches!(&*object.source, Op::Callout(_)) && state.unplaced == Unplaced::Move {
+            label_rect(&object.item)
         } else {
             object.title.and_then(|size| {
                 object.item.primitives.iter().find_map(|primitive| {

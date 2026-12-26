@@ -233,7 +233,7 @@ fn colliding_labels_nudge_along_the_curve_and_recenter_after_removal() {
 }
 
 #[test]
-fn labels_with_no_free_interior_sample_stay_present_at_the_midpoint() {
+fn a_label_with_no_free_sample_on_its_line_goes_beside_it() {
     let mut scene = new_scene("full_edge");
     let before = LayoutState::new(&scene);
     let mut value = labelled_pair(["abcdefghijklmnopqrstuvwx", "abcdefghijklmnopqrstuvwx"]);
@@ -250,13 +250,14 @@ fn labels_with_no_free_interior_sample_stay_present_at_the_midpoint() {
         json!({"node":{"id":"c","in":"overlap","label":"A"}}),
     ]);
     let picture = prepared(&mut scene, &mut GlobalBudget::default(), &before, value);
-    for name in ["e1", "e2"] {
-        assert_eq!(
-            chip(&picture.after, scene.handle(&id(name)).expect("edge")),
-            Rect {
-                origin: Vec2::new(232.0, 76.0),
-                size: Vec2::new(188.0, 14.0)
-            }
+    let [first, second] =
+        ["e1", "e2"].map(|name| chip(&picture.after, scene.handle(&id(name)).expect("edge")));
+    assert!(!second.intersects(first), "{second:?} covers {first:?}");
+    for name in ["a", "b", "c"] {
+        let node = bounds(&picture.after, name);
+        assert!(
+            !first.intersects(node) && !second.intersects(node),
+            "{name}"
         );
     }
 }
