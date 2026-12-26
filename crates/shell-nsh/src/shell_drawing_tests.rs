@@ -4633,6 +4633,59 @@ fn a_pending_hold_takes_esc_before_the_peeks_control() {
     );
 }
 
+/// The Esc that ends a hold does nothing else, with its keys still down or already let go, and the
+/// next one stops the drawing. Let go, its keys tell the press as plain Esc before the hold's end.
+/// Mutation: give a press to the drawing while a hold is pending.
+#[test]
+fn the_esc_that_ends_a_hold_leaves_the_drawing_for_the_next_one() {
+    use super::hold::tests::{recognize, sent, warm};
+    let gesture = kumochi_protocol::message::GestureId(1);
+    for let_go in [false, true] {
+        let jobs = Jobs::default();
+        let (mut shell, heard) = refused_with_voice(&jobs);
+        let now = Instant::now();
+        if let_go {
+            sent(&mut shell);
+        } else {
+            warm(&mut shell, gesture, now);
+            recognize(&mut shell, gesture, None, now);
+        }
+        assert_eq!(shell.hold.state.escape_owner(), Some(gesture));
+        drop(controls(&heard));
+        if let_go {
+            key_escape(&mut shell, OUTSIDE);
+        }
+        let stamp = kumochi_shell_core::voice::Stamp {
+            target: (None, 0),
+            session: 1,
+            choice: shell.link.choice_revision(),
+        };
+        let key = HoldKey::End {
+            gesture,
+            cancelled: true,
+            released_at: now,
+            qpc: 4,
+            pointer: None,
+            display: None,
+            held: kumochi_shell_core::input::TalkHeld::default(),
+            continuous: false,
+        };
+        shell.native(NativeEvent::Hold { stamp, key }, now);
+        assert_eq!(shell.hold.state.escape_owner(), None, "let go {let_go}");
+        let mut hold_s = vec![ControlToBrain::GestureCancel { gesture }];
+        if !let_go {
+            hold_s.push(ControlToBrain::VoiceHoldStopped { gesture });
+        }
+        assert_eq!(
+            controls(&heard),
+            hold_s,
+            "let go {let_go}: the hold's own end and nothing else"
+        );
+        key_escape(&mut shell, OUTSIDE);
+        assert_eq!(controls(&heard), [stopped(A, 1)], "let go {let_go}");
+    }
+}
+
 /// A Stop pressed on the peek after a hold was recognized, but before the peek could show it, ends
 /// that hold and then stops the drawing it was pressed for: a hold that listens, and one that waits
 /// for the speech it cut, whose fully written answer goes on drawing. Mutation: leave the hold in the

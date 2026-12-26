@@ -2,8 +2,8 @@
 //! and `AppKit` adapter: `NativeShell`'s displays are reactive points on the UI thread, with no
 //! pointer read or Reduce Transparency, and the hold needs the screen worker's physical pixels from
 //! any thread. The app in front is reported through the workspace's own notice, and full screen on the
-//! primary display through a marker window's Space. Nothing else on the screen is watched yet, so
-//! the pump fails the screen watch.
+//! primary display through a marker window's Space. The screen watch's sources are the UI thread's
+//! (`platform/screen_watch.rs`).
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -14,13 +14,13 @@ use kumochi_shell_core::platform::foreground;
 use kumochi_shell_core::platform::macos::desktop::{self, TransparencyWatch};
 use kumochi_shell_core::platform::macos::full_screen::FullScreenWatch;
 use kumochi_shell_core::platform::macos::keys::input_stamp;
-use kumochi_shell_core::platform::screen_watch::Unstarted;
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::runtime::AnyClass;
 
 use super::Mac;
 use crate::platform::Watch;
 use crate::platform::dormant::Unwatched;
+use crate::platform::screen_watch;
 use crate::platform::shell::{NativeEvent, WatchAsk};
 use crate::ui::theme::Backdrop;
 
@@ -35,18 +35,20 @@ impl Watch for Mac {
     type Summary = ();
     type Unwatched = Unwatched;
 
-    fn screen_prepare(_route: &Sender<NativeEvent>) {}
-
-    fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>) {
-        if let WatchAsk::Start { lease, .. } = ask {
-            drop(route.try_send(NativeEvent::WatchStarted {
-                lease,
-                started: Err(Unstarted::Gone),
-            }));
-        }
+    fn screen_prepare(route: &Sender<NativeEvent>) {
+        screen_watch::prepare(route);
     }
 
-    fn screen_shutdown() {}
+    fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>) {
+        screen_watch::run(ask, route);
+    }
+
+    fn screen_shutdown() {
+        screen_watch::shutdown();
+    }
+
+    const FRONT_WINDOW: Option<fn() -> Option<u32>> =
+        Some(kumochi_shell_core::platform::macos::front_window);
 
     /// Reports the app in front, and whether the primary display shows one full screen.
     fn fullscreen_start(route: &Sender<NativeEvent>) {

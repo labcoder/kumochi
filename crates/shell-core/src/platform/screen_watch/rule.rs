@@ -24,6 +24,10 @@ pub(in crate::platform) enum Read {
     Notice,
     /// The shell's activation message, which comes beside most notices and alone when a window
     /// that opened behind first comes forward. It can only clear.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "only Windows has an activation message")
+    )]
     Activated,
 }
 
@@ -154,7 +158,8 @@ pub fn arm(changed: Changed, wake: Wake, held: TalkHeld) {
     expect(unreachable_pub, reason = "exported only for the shells' tests")
 )]
 pub fn disarm() {
-    UI.with_borrow_mut(|ui| ui.armed = None);
+    // Sources dropped as the thread's locals are torn down may find this one gone already.
+    UI.try_with(|ui| ui.borrow_mut().armed = None).ok();
 }
 
 #[cfg(test)]

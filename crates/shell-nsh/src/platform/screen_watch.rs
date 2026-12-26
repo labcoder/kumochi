@@ -1,9 +1,46 @@
-//! The UI thread's answer to the pump's screen-watch ask, whatever the system's sources are.
+//! The UI thread's screen sources and its answer to the pump's screen-watch ask, whatever the
+//! system's sources are. Only a sticky change bit crosses to the pump.
+
+use std::cell::RefCell;
+use std::sync::Arc;
 
 use async_channel::Sender;
-use kumochi_shell_core::platform::screen_watch::{Sources, Unstarted};
+use kumochi_shell_core::platform::screen_watch::{
+    MouseTriggers, ScreenSources, Sources, Unstarted,
+};
 
 use crate::platform::shell::{NativeEvent, WatchAsk};
+
+thread_local! {
+    /// The UI thread's sources, from `prepare` to `shutdown`.
+    static SOURCES: RefCell<Option<ScreenSources>> = const { RefCell::new(None) };
+}
+
+/// Makes the system's sources, once: each wakes the pump through `route`, and a mouse press
+/// keeps shown marks up.
+pub(super) fn prepare(route: &Sender<NativeEvent>) {
+    SOURCES.with_borrow_mut(|sources| {
+        sources.get_or_insert_with(|| {
+            let route = route.clone();
+            ScreenSources::with_triggers(
+                Arc::new(move || {
+                    route.try_send(NativeEvent::ScreenWoke).ok();
+                }),
+                MouseTriggers::KeepShownMarksOnClick,
+            )
+        });
+    });
+}
+
+/// Carries out the pump's `ask` on the sources, if they are made.
+pub(super) fn run(ask: WatchAsk, route: &Sender<NativeEvent>) {
+    SOURCES.with_borrow_mut(|sources| answer(ask, sources.as_mut(), route));
+}
+
+/// Drops the sources, which stops them.
+pub(super) fn shutdown() {
+    SOURCES.with_borrow_mut(Option::take);
+}
 
 /// Starts or stops `sources` as `ask` says and acknowledges a start on `route`. A watch whose
 /// bit is already set, or with no sources yet, isn't started; one whose acknowledgement can't
@@ -121,5 +158,33 @@ mod tests {
         };
         answer(start, Some(&mut source), &route);
         assert!(!source.listening);
+    }
+
+    /// The Mac's real sources, on a thread whose tap hears nothing, as a test's: the lease asked
+    /// for is refused for now, and nothing listens, wakes or answers a stop. Mutation: start
+    /// without asking the tap.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_s_sources_refuse_a_lease_while_no_tap_hears() {
+        let (route, events) = async_channel::unbounded();
+        prepare(&route);
+        let changed = Changed::default();
+        let start = WatchAsk::Start {
+            lease: LeaseGeneration(7),
+            changed: changed.clone(),
+            held: TalkHeld::default(),
+        };
+        run(start, &route);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(NativeEvent::WatchStarted {
+                lease: LeaseGeneration(7),
+                started: Err(Unstarted::NotNow),
+            })
+        ));
+        run(WatchAsk::Stop, &route);
+        shutdown();
+        assert!(events.try_recv().is_err(), "no wake and no second answer");
+        assert!(!changed.is_set());
     }
 }
