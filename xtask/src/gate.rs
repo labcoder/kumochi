@@ -4,7 +4,6 @@
 mod capture;
 mod cold;
 mod draw_timing;
-mod observation;
 mod present;
 
 use std::fs;

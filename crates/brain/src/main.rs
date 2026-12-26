@@ -13,8 +13,11 @@ use kumochi_protocol::constants::{
     ProductIdentity,
 };
 
+#[path = "picture/entry.rs"]
+mod picture;
 #[path = "main/platform.rs"]
 mod platform;
+use picture::Picture;
 
 const UNAVAILABLE: u8 = 69;
 const BAD_ARGUMENTS: u8 = 64;
@@ -41,8 +44,7 @@ enum Route {
     #[cfg(speech_leaf_fixture)]
     SpeechLeafCheck(std::path::PathBuf, SpeechCheck),
     Voice,
-    Seal,
-    Svg,
+    Picture(Picture),
     ForgetContainers,
     Diagnostic(DevCheck),
 }
@@ -106,20 +108,6 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
             }
         }
         Some(arg) if arg == VOICE_WORKER => Route::Voice,
-        Some(arg) if arg == constants::SEAL_WORKER_ARG => {
-            if args.next().is_none() {
-                Route::Seal
-            } else {
-                Route::BadArguments
-            }
-        }
-        Some(arg) if arg == constants::SVG_WORKER_ARG => {
-            if args.next().is_none() {
-                Route::Svg
-            } else {
-                Route::BadArguments
-            }
-        }
         Some(arg) if arg == constants::FORGET_CONTAINERS_ARG => {
             if args.next().is_none() {
                 Route::ForgetContainers
@@ -151,7 +139,12 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == constants::VOICE_FETCH_CHECK_ARG => {
             Route::Diagnostic(DevCheck::VoiceFetch)
         }
-        _ => Route::Detached,
+        Some(arg) => match Picture::named(arg) {
+            Some(role) if args.next().is_none() => Route::Picture(role),
+            Some(_) => Route::BadArguments,
+            None => Route::Detached,
+        },
+        None => Route::Detached,
     }
 }
 
@@ -199,27 +192,15 @@ fn gate_shell(mut args: impl Iterator<Item = OsString>) -> Option<std::num::NonZ
 #[derive(Debug, PartialEq, Eq)]
 enum Gated {
     Shell(std::num::NonZeroU32),
-    Seal,
-    Svg,
+    Picture(Picture),
     ForgetContainers,
 }
 
 fn gated(args: &[OsString]) -> Option<Gated> {
     match args {
-        [arg] if arg == constants::SEAL_WORKER_ARG => Some(Gated::Seal),
-        [arg] if arg == constants::SVG_WORKER_ARG => Some(Gated::Svg),
         [arg] if arg == constants::FORGET_CONTAINERS_ARG => Some(Gated::ForgetContainers),
+        [arg] => Picture::named(arg).map(Gated::Picture),
         _ => gate_shell(args.iter().cloned()).map(Gated::Shell),
-    }
-}
-
-/// Runs a contained worker, whose exit is all it says of an error, once it has asked Windows not to
-/// report its crash.
-fn serve_contained(serve: fn() -> io::Result<()>) -> ExitCode {
-    kumochi_brain::platform::quiet_failures();
-    match serve() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
     }
 }
 
@@ -240,8 +221,7 @@ fn main() -> ExitCode {
                 }
                 run_detached()
             }
-            Some(Gated::Seal) => serve_contained(kumochi_brain::seal_worker::serve),
-            Some(Gated::Svg) => serve_contained(kumochi_brain::svg_worker::serve),
+            Some(Gated::Picture(role)) => role.run(),
             Some(Gated::ForgetContainers) => forget_containers(),
             None => ExitCode::from(BAD_ARGUMENTS),
         };
@@ -289,8 +269,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Route::Seal => serve_contained(kumochi_brain::seal_worker::serve),
-        Route::Svg => serve_contained(kumochi_brain::svg_worker::serve),
+        Route::Picture(role) => role.run(),
         Route::ForgetContainers => forget_containers(),
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }

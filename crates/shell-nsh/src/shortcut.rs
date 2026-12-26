@@ -332,6 +332,9 @@ pub(crate) fn section(
         .child(allow(model, &strings, visit, ask))
 }
 
+/// The one permission row this section draws, which its showing reads.
+pub(crate) const ROW: &[Grant] = &[Grant::Keys];
+
 /// Input Monitoring's row for keys lost for want of it, shown only then and drawn afresh from each
 /// row: Allow while unread or while a prompt may still be possible. A failed read offers
 /// Open Settings and Check again, even when the last good read said access was on.
@@ -400,7 +403,7 @@ fn allow(
             }))
             .children((open.is_none() && row.failed).then(|| {
                 action_button(check, Kind::Secondary, || false)
-                    .on_press(move || retry(GrantPress::Check))
+                    .on_press(move || retry(GrantPress::Check(ROW)))
             }))
             .children(in_settings.then(|| {
                 action_button(show, Kind::Primary, || false).on_press(pressed(How::Settings))
@@ -1081,7 +1084,7 @@ pub(super) mod tests {
         };
         let row = |grants: &Grants| grants.row(Grant::Keys).expect("the row");
         let mut grants = Grants::new(&[Grant::Keys]);
-        let effects = grants.refresh();
+        let effects = grants.refresh(ROW);
         read(&mut grants, effects, Access::Off);
         let idle = row(&grants);
         grants.press(Grant::Keys, idle.revision, How::Main);
@@ -1097,7 +1100,7 @@ pub(super) mod tests {
         grants.asked(attempt, Ok(GrantRoute::Settings(Guide::List)));
         let opened = row(&grants);
         let mut on = Grants::new(&[Grant::Keys]);
-        let effects = on.refresh();
+        let effects = on.refresh(ROW);
         read(&mut on, effects, Access::On);
         Rows {
             idle,
@@ -1229,7 +1232,7 @@ pub(super) mod tests {
             buttons(&mount(lost(unread)).1),
             [("Allow Input Monitoring…", false)]
         );
-        let [Effect::Read(Grant::Keys, first)] = grants.refresh()[..] else {
+        let [Effect::Read(Grant::Keys, first)] = grants.refresh(ROW)[..] else {
             panic!("the first read");
         };
         grants.read(
@@ -1241,7 +1244,7 @@ pub(super) mod tests {
             }),
             Page::Current,
         );
-        let [Effect::Read(Grant::Keys, second)] = grants.refresh()[..] else {
+        let [Effect::Read(Grant::Keys, second)] = grants.refresh(ROW)[..] else {
             panic!("the next read");
         };
         grants.read(Grant::Keys, second, None, Page::Current);
@@ -1259,7 +1262,7 @@ pub(super) mod tests {
         assert_eq!(ASKS.take(), []);
         let button = control(&items, "Check again");
         assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
-        assert_eq!(ASKS.take(), [GrantPress::Check]);
+        assert_eq!(ASKS.take(), [GrantPress::Check(ROW)]);
     }
 
     /// Each state draws its own buttons: none once the read is on, a disabled Allow with Not now

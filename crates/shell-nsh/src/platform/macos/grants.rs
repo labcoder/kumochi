@@ -1,6 +1,7 @@
-//! The Mac's permissions: Input Monitoring, read and asked for on one worker thread, so a hung
-//! system call holds that thread and never multiplies them. The fixed link is opened here; Chat's
-//! link allowlist isn't widened. How it fits: docs/development/permissions.md.
+//! The Mac's permissions: Input Monitoring and the one to use other apps, read and asked for on
+//! one worker thread, so a hung system call holds that thread and never multiplies them. The fixed
+//! links are opened here; Chat's link allowlist isn't widened. How it fits:
+//! docs/development/permissions.md.
 
 use std::cell::RefCell;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -9,10 +10,11 @@ use std::time::Instant;
 
 use kumochi_shell_core::grants::follow::{Follow, Look, Told, Window};
 use kumochi_shell_core::grants::{
-    Access, AttemptId, Grant, Guide, How, Offer, ReadId, Refused, Route, Seen,
+    Access, AttemptId, ControlPane, Grant, Guide, How, Offer, ReadId, Refused, Route, Seen,
 };
+use kumochi_shell_core::platform::macos::control::{self, ControlAccess};
 use kumochi_shell_core::platform::macos::keys::{self, ListenAccess};
-use kumochi_shell_core::platform::macos::privacy;
+use kumochi_shell_core::platform::macos::privacy::{self, Pane};
 use kumochi_shell_core::platform::macos::settings_window::{self, Notice};
 use nsh_core::element::run_on_main_thread;
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -82,7 +84,11 @@ enum Wake {
 }
 
 impl Grants for Mac {
-    const GATED: &'static [Grant] = &[Grant::Keys];
+    const GATED: &'static [Grant] = &[Grant::Keys, Grant::Control];
+
+    fn control_pane() -> ControlPane {
+        control::pane()
+    }
 
     fn read(tell: impl Fn(GrantReport) + Clone + Send + 'static, grant: Grant, id: ReadId) {
         queue_read(tell, grant, id, move || {
@@ -99,18 +105,29 @@ impl Grants for Mac {
         ATTEMPTS.serve(id, grant);
         let report = tell.clone();
         let job: Job = Box::new(move || {
-            let guide = if grant_tile::prepare() {
-                Guide::Tile
-            } else {
-                Guide::Switch
+            let open = move || pane(grant).is_some_and(privacy::open_pane);
+            let asked = match grant {
+                Grant::Keys => carry_out(
+                    &ATTEMPTS,
+                    id,
+                    || {
+                        // Input Monitoring's alert has listed the app, so without a tile its switch is there.
+                        let tile = grant_tile::prepare();
+                        let guide = if tile { Guide::Tile } else { Guide::Switch };
+                        (guide, keys::listen_access())
+                    },
+                    |(guide, listen), _| keys_route(how, listen, guide, keys::request_listen, open),
+                ),
+                Grant::Control => carry_out(
+                    &ATTEMPTS,
+                    id,
+                    || control_guide(control::pane(), grant_tile::prepare),
+                    |guide, live| control_route(how, guide, control::request, live, open),
+                ),
+                Grant::Microphone | Grant::Screen => {
+                    carry_out(&ATTEMPTS, id, || (), |(), _| Err(Refused::Unopened))
+                }
             };
-            let asked = carry_out(
-                &ATTEMPTS,
-                (id, grant, how, guide),
-                keys::listen_access,
-                keys::request_listen,
-                privacy::open_input_monitoring,
-            );
             if let Some(asked) = asked {
                 report(GrantReport::Asked(id, asked));
             }
@@ -144,14 +161,14 @@ impl Grants for Mac {
     }
 
     fn show(id: AttemptId) {
-        if ATTEMPTS.want_reopen(id) != Some(Grant::Keys) {
+        let Some(pane) = ATTEMPTS.want_reopen(id).and_then(pane) else {
             return;
-        }
+        };
         if let Some(worker) = WORKER.get().and_then(Option::as_ref) {
             worker
                 .sender
                 .send(Box::new(move || {
-                    shown_again(&ATTEMPTS, id, privacy::open_input_monitoring);
+                    shown_again(&ATTEMPTS, id, || privacy::open_pane(pane));
                 }))
                 .ok();
         }
@@ -491,6 +508,7 @@ struct Reads {
     microphone: ReadSlot,
     keys: ReadSlot,
     screen: ReadSlot,
+    control: ReadSlot,
 }
 
 type ReadSlot = Mutex<Option<PendingRead>>;
@@ -532,6 +550,7 @@ impl Reads {
             microphone: Mutex::new(None),
             keys: Mutex::new(None),
             screen: Mutex::new(None),
+            control: Mutex::new(None),
         }
     }
 
@@ -540,6 +559,7 @@ impl Reads {
             Grant::Microphone => &self.microphone,
             Grant::Keys => &self.keys,
             Grant::Screen => &self.screen,
+            Grant::Control => &self.control,
         };
         let mut pending = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if pending.replace(read).is_some() {
@@ -613,9 +633,43 @@ fn worker_in(
         .map(|worker| &worker.sender)
 }
 
-/// `grant` as the system reads it now; none for a grant this backend doesn't gate.
+/// `grant` as the system reads it now; none for a grant this backend doesn't gate, or when the
+/// system's answer doesn't say.
 fn read_now(grant: Grant) -> Option<Seen> {
-    (grant == Grant::Keys).then(|| seen(keys::listen_access()))
+    match grant {
+        Grant::Keys => Some(seen(keys::listen_access())),
+        Grant::Control => control_seen(control::access()),
+        Grant::Microphone | Grant::Screen => None,
+    }
+}
+
+/// The list System Settings keeps `grant` in, which a press opens and Show System Settings opens
+/// again; none for a grant without one.
+fn pane(grant: Grant) -> Option<Pane> {
+    match grant {
+        Grant::Keys => Some(Pane::InputMonitoring),
+        Grant::Control => Some(Pane::Control),
+        Grant::Microphone | Grant::Screen => None,
+    }
+}
+
+/// What the row reads for the permission to use other apps. Trusted without an answer about
+/// every app is allowed only where macOS has no such question; from 27.3 it could be one chosen
+/// app, so there it is no answer at all. macOS shows its own alert only before 27.3.
+fn control_seen(read: ControlAccess) -> Option<Seen> {
+    let scoped = read.pane == ControlPane::Override;
+    let access = match (read.trusted, read.all) {
+        (false, _) => Access::Off,
+        (true, Some(false)) => Access::Limited,
+        (true, None) if scoped => return None,
+        (true, Some(true) | None) => Access::On,
+    };
+    let offer = if scoped {
+        Offer::Settings
+    } else {
+        Offer::Prompt
+    };
+    Some(Seen { access, offer })
 }
 
 fn seen(listen: ListenAccess) -> Seen {
@@ -633,25 +687,23 @@ fn seen(listen: ListenAccess) -> Seen {
     }
 }
 
-/// Carries out one press for the attempt: reads the grant afresh, then claims the attempt just
-/// before the system call. None when the attempt was retired first: nothing is asked or told.
-fn carry_out(
+/// Carries out one press for the attempt: `ready` prepares the tile and reads the grant afresh,
+/// then the attempt is claimed just before the system call. None when the attempt was retired
+/// first: nothing is asked or told. A route that makes a second call claims again through its
+/// `live`, and no claim holds the lock over a call.
+fn carry_out<Ready>(
     attempts: &Attempts,
-    (id, grant, how, guide): (AttemptId, Grant, How, Guide),
-    read: impl FnOnce() -> ListenAccess,
-    request: impl FnOnce(),
-    open: impl FnOnce() -> bool,
+    id: AttemptId,
+    ready: impl FnOnce() -> Ready,
+    route: impl FnOnce(Ready, &dyn Fn() -> bool) -> Result<Route, Refused>,
 ) -> Option<Result<Route, Refused>> {
     if !attempts.claim(id) {
         return None;
     }
-    if grant != Grant::Keys {
-        return Some(Err(Refused::Unopened));
-    }
-    let listen = read();
+    let ready = ready();
     attempts
         .claim(id)
-        .then(|| keys_route(how, listen, guide, request, open))
+        .then(|| route(ready, &|| attempts.claim(id)))
 }
 
 /// Opens the attempt's link again, once for every Show pressed since the last reopen; whether it
@@ -662,7 +714,7 @@ fn reopen(attempts: &Attempts, id: AttemptId, open: impl FnOnce() -> bool) -> bo
     }
     let opened = open();
     if !opened {
-        tracing::warn!("Input Monitoring's settings didn't open again");
+        tracing::warn!("a permission's settings didn't open again");
     }
     opened
 }
@@ -689,6 +741,48 @@ fn keys_route(
                 Err(Refused::Unopened)
             }
         }
+    }
+}
+
+/// What the helper says beside the other apps' pane. From macOS 27.3 the person adds the app with
+/// the pane's own button, so no tile is prepared; before, the pane may not list the app yet.
+fn control_guide(pane: ControlPane, tile: impl FnOnce() -> bool) -> Guide {
+    if pane == ControlPane::Override {
+        Guide::Choose
+    } else if tile() {
+        Guide::Tile
+    } else {
+        Guide::List
+    }
+}
+
+/// A press on the other apps' row. Before macOS 27.3 it works as Input Monitoring's does: the list
+/// first with a tile, else macOS's alert, which the machine offers once a launch. From 27.3
+/// (`Guide::Choose`) macOS shows no alert and has the person pick the app from those that asked,
+/// so every press sends the request, and opens the pane while the attempt is still `live`. A
+/// request that went out was asked, whether or not the pane then opened.
+fn control_route(
+    how: How,
+    guide: Guide,
+    request: impl FnOnce(),
+    live: impl FnOnce() -> bool,
+    open: impl FnOnce() -> bool,
+) -> Result<Route, Refused> {
+    let scoped = guide == Guide::Choose;
+    if !scoped && (how == How::Request || (how == How::Main && guide != Guide::Tile)) {
+        request();
+        return Ok(Route::Handed);
+    }
+    if how == How::Request {
+        return Err(Refused::Spent);
+    }
+    if scoped {
+        request();
+    }
+    match ((!scoped || live()) && open(), scoped) {
+        (true, _) => Ok(Route::Settings(guide)),
+        (false, true) => Ok(Route::Handed),
+        (false, false) => Err(Refused::Unopened),
     }
 }
 
@@ -797,6 +891,154 @@ mod tests {
             assert_eq!(seen(read), Seen { access, offer }, "{read:?}");
         }
     }
+    /// Which of the system's calls a press on the other apps' row made, in order.
+    fn control(
+        how: How,
+        guide: Guide,
+        opens: fn() -> bool,
+    ) -> (Result<Route, Refused>, Vec<&'static str>) {
+        let calls = RefCell::new(Vec::new());
+        let route = control_route(
+            how,
+            guide,
+            || calls.borrow_mut().push("request"),
+            || true,
+            || {
+                calls.borrow_mut().push("open");
+                opens()
+            },
+        );
+        (route, calls.into_inner())
+    }
+
+    /// Before macOS 27.3 the press works as Input Monitoring's does. From 27.3 macOS shows no
+    /// alert and lists only an app that asked, so the request goes first and the pane opens with
+    /// the steps for choosing, without a tile. Mutations: show the alert on 27.3; open its pane
+    /// without the request; prepare a tile there; skip the tile's list for the alert; take a link
+    /// that didn't open for the pane.
+    #[test]
+    fn a_press_for_other_apps_asks_as_its_macos_gives_the_permission() {
+        let (tile, list, choose) = (Guide::Tile, Guide::List, Guide::Choose);
+        for (pane, has_tile, guide) in [
+            (ControlPane::Accessibility, true, tile),
+            (ControlPane::Accessibility, false, list),
+            (ControlPane::DeviceControl, true, tile),
+            (ControlPane::DeviceControl, false, list),
+        ] {
+            assert_eq!(control_guide(pane, || has_tile), guide, "{pane:?}");
+        }
+        let unprepared = || panic!("macOS 27.3 has nothing to drag");
+        assert_eq!(control_guide(ControlPane::Override, unprepared), choose);
+
+        let opens: fn() -> bool = || true;
+        let fails: fn() -> bool = || false;
+        let alert = (Ok(Route::Handed), vec!["request"]);
+        let listed = |guide| (Ok(Route::Settings(guide)), vec!["open"]);
+        let chooser = (Ok(Route::Settings(choose)), vec!["request", "open"]);
+        for (how, guide, opens, led) in [
+            (How::Main, list, opens, alert.clone()),
+            (How::Main, tile, opens, listed(tile)),
+            (How::Request, tile, opens, alert),
+            (How::Settings, list, opens, listed(list)),
+            (How::Settings, tile, opens, listed(tile)),
+            (
+                How::Settings,
+                list,
+                fails,
+                (Err(Refused::Unopened), vec!["open"]),
+            ),
+            (How::Main, choose, opens, chooser.clone()),
+            (How::Settings, choose, opens, chooser),
+            (How::Request, choose, opens, (Err(Refused::Spent), vec![])),
+        ] {
+            assert_eq!(control(how, guide, opens), led, "{how:?} {guide:?}");
+        }
+    }
+
+    /// On macOS 27.3 the request is out before the pane's link is tried, so a link that fails
+    /// leaves the row asked for, where a link that fails before any request leaves it as it was.
+    /// Mutation: report the request that went out as never sent.
+    #[test]
+    fn a_request_sent_before_a_link_that_failed_still_counts_as_asked() {
+        use kumochi_shell_core::grants::{Effect, Grants, Page, Witness};
+        let fails: fn() -> bool = || false;
+        let witness = |guide| {
+            let (led, calls) = control(How::Settings, guide, fails);
+            let off = Seen {
+                access: Access::Off,
+                offer: Offer::Settings,
+            };
+            let mut machine = Grants::new(&[Grant::Control]);
+            let row = |machine: &Grants| machine.row(Grant::Control).expect("the row");
+            let read = |machine: &mut Grants, effects: Vec<Effect>| {
+                let [Effect::Read(Grant::Control, read)] = effects[..] else {
+                    panic!("one read, got {effects:?}");
+                };
+                machine.read(Grant::Control, read, Some(off), Page::Current)
+            };
+            let effects = machine.refresh(&[Grant::Control]);
+            read(&mut machine, effects);
+            let effects = machine.press(Grant::Control, row(&machine).revision, How::Settings);
+            let [Effect::Ask(id, ..)] = read(&mut machine, effects)[..] else {
+                panic!("the ask");
+            };
+            machine.asked(id, led);
+            (calls, led, row(&machine).witness)
+        };
+        assert_eq!(
+            witness(Guide::Choose),
+            (vec!["request", "open"], Ok(Route::Handed), Witness::Asked)
+        );
+        assert_eq!(
+            witness(Guide::List),
+            (vec!["open"], Err(Refused::Unopened), Witness::None)
+        );
+    }
+
+    /// One chosen app already makes macOS 27.3 say the process is trusted, so only its answer
+    /// about every app is allowed, and without that answer the row can't say. Mutations: take
+    /// trusted for allowed on 27.3; call an older macOS's trust unknown; offer macOS's alert where
+    /// it shows none.
+    #[test]
+    fn a_read_for_other_apps_tells_all_some_none_or_nothing() {
+        let (older, scoped) = (ControlPane::Accessibility, ControlPane::Override);
+        let seen = |access, offer| Some(Seen { access, offer });
+        for (trusted, all, pane, read) in [
+            (false, None, older, seen(Access::Off, Offer::Prompt)),
+            (true, None, older, seen(Access::On, Offer::Prompt)),
+            (
+                true,
+                None,
+                ControlPane::DeviceControl,
+                seen(Access::On, Offer::Prompt),
+            ),
+            (false, None, scoped, seen(Access::Off, Offer::Settings)),
+            (true, Some(true), scoped, seen(Access::On, Offer::Settings)),
+            (
+                true,
+                Some(false),
+                scoped,
+                seen(Access::Limited, Offer::Settings),
+            ),
+            (true, None, scoped, None),
+        ] {
+            assert_eq!(
+                control_seen(ControlAccess { trusted, all, pane }),
+                read,
+                "trusted {trusted} all {all:?} {pane:?}"
+            );
+        }
+    }
+
+    /// Mutation: open Input Monitoring's list again whichever row's handoff is open.
+    #[test]
+    fn show_system_settings_opens_the_pressed_row_s_own_list() {
+        assert_eq!(pane(Grant::Keys), Some(Pane::InputMonitoring));
+        assert_eq!(pane(Grant::Control), Some(Pane::Control));
+        assert_eq!(pane(Grant::Microphone), None);
+        assert_eq!(pane(Grant::Screen), None);
+    }
+
     /// Two attempt ids from the machine, the second newer.
     fn two_attempts() -> (AttemptId, AttemptId) {
         use kumochi_shell_core::grants::{End, Grants};
@@ -1043,32 +1285,48 @@ mod tests {
         assert_eq!(ticks(&mut follower, start, 250, 2000, &RUNNING), []);
     }
 
-    /// Which of the system's calls a press made: the read, the alert, the link.
-    #[derive(Debug, Default, PartialEq, Eq)]
+    /// What a press did: prepared the tile and read, made the request, opened the link.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     struct Calls {
         read: bool,
         request: bool,
         open: bool,
     }
 
+    /// A press on the other apps' row carried out as the worker does, with what else happens
+    /// while the tile is prepared and the grant read, and while the request is made.
     fn carried(
         attempts: &Attempts,
         id: AttemptId,
-        during_read: impl FnOnce(),
+        pane: ControlPane,
+        during_ready: impl FnOnce(),
+        during_request: impl FnOnce(),
     ) -> (Option<Result<Route, Refused>>, Calls) {
         let calls = RefCell::new(Calls::default());
         let asked = carry_out(
             attempts,
-            (id, Grant::Keys, How::Main, Guide::Switch),
+            id,
             || {
-                calls.borrow_mut().read = true;
-                during_read();
-                UNANSWERED
+                control_guide(pane, || {
+                    calls.borrow_mut().read = true;
+                    during_ready();
+                    false
+                })
             },
-            || calls.borrow_mut().request = true,
-            || {
-                calls.borrow_mut().open = true;
-                true
+            |guide, live| {
+                control_route(
+                    How::Main,
+                    guide,
+                    || {
+                        calls.borrow_mut().request = true;
+                        during_request();
+                    },
+                    live,
+                    || {
+                        calls.borrow_mut().open = true;
+                        true
+                    },
+                )
             },
         );
         (asked, calls.into_inner())
@@ -1114,11 +1372,11 @@ mod tests {
         let (send, worker) = mpsc::channel();
         let (report, heard) = mpsc::channel();
         let mut machine = Machine::new(&[Grant::Keys]);
-        let [Effect::Read(Grant::Keys, old)] = machine.refresh()[..] else {
+        let [Effect::Read(Grant::Keys, old)] = machine.refresh(&[Grant::Keys])[..] else {
             panic!("the first read");
         };
         machine.unread(Grant::Keys, old);
-        let [Effect::Read(Grant::Keys, latest)] = machine.refresh()[..] else {
+        let [Effect::Read(Grant::Keys, latest)] = machine.refresh(&[Grant::Keys])[..] else {
             panic!("the replacement read");
         };
         for id in [old, latest] {
@@ -1148,7 +1406,7 @@ mod tests {
             None,
             kumochi_shell_core::grants::Page::Current,
         );
-        let [Effect::Read(Grant::Keys, retry)] = machine.refresh()[..] else {
+        let [Effect::Read(Grant::Keys, retry)] = machine.refresh(&[Grant::Keys])[..] else {
             panic!("the retry");
         };
         queue_read_on(
@@ -1198,33 +1456,59 @@ mod tests {
         );
     }
 
-    /// An attempt retired before its job runs, or while its job reads, reaches nothing and tells
-    /// nothing. Mutations: drop either claim.
+    /// An attempt retired before its job runs, or while its job prepares the tile and reads,
+    /// reaches nothing and tells nothing. One retired while macOS 27.3's request is made opens
+    /// no pane after it. Mutations: drop any claim; prepare the tile before the first claim or
+    /// after the last.
     #[test]
     fn a_retired_attempt_never_reaches_the_system() {
         let (id, _) = two_attempts();
+        let (older, scoped) = (ControlPane::Accessibility, ControlPane::Override);
         let attempts = Attempts::new();
-        attempts.serve(id, Grant::Keys);
+        let retire = || attempts.retire(id);
+        attempts.serve(id, Grant::Control);
         attempts.retire(id);
-        assert_eq!(carried(&attempts, id, || {}), (None, Calls::default()));
-        attempts.serve(id, Grant::Keys);
+        assert_eq!(
+            carried(&attempts, id, older, || {}, || {}),
+            (None, Calls::default())
+        );
+        attempts.serve(id, Grant::Control);
         let read_only = Calls {
             read: true,
             ..Calls::default()
         };
         assert_eq!(
-            carried(&attempts, id, || attempts.retire(id)),
+            carried(&attempts, id, older, retire, || {}),
             (None, read_only)
         );
-        attempts.serve(id, Grant::Keys);
+        attempts.serve(id, Grant::Control);
         let asked = Calls {
             read: true,
             request: true,
             open: false,
         };
         assert_eq!(
-            carried(&attempts, id, || {}),
+            carried(&attempts, id, older, || {}, || {}),
             (Some(Ok(Route::Handed)), asked)
+        );
+        let requested = Calls {
+            read: false,
+            request: true,
+            open: false,
+        };
+        assert_eq!(
+            carried(&attempts, id, scoped, || {}, retire),
+            (Some(Ok(Route::Handed)), requested),
+            "ended between the request and the link"
+        );
+        attempts.serve(id, Grant::Control);
+        let opened = Calls {
+            open: true,
+            ..requested
+        };
+        assert_eq!(
+            carried(&attempts, id, scoped, || {}, || {}),
+            (Some(Ok(Route::Settings(Guide::Choose))), opened)
         );
     }
 

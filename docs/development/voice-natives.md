@@ -93,6 +93,8 @@ worker opens the record and two dylibs without following links. Each must be a r
 single-link file on the app's
 own local volume. It refuses placeholders before opening them. Security checks the
 nested helper seal strictly and offline.
+`kumochi-process` reads signing fields for speech and pictures. Each caller checks its
+own requirements and grants; only speech requires this same-image pair.
 The helper must have the Dev brain identifier, Apple development signing, hardened
 runtime and exactly the three expected grants. Dynamic validity binds **both** running
 processes to the verified helper's CodeDirectory hash. The worker then checks both

@@ -1019,6 +1019,7 @@ async fn a_cancel_answered_during_an_opening_costs_no_second_miss_unless_the_gpu
         assert!(matches!(request, VoiceRequest::Cancel { seq: 0 }));
 
         let run = RunId(2);
+        tokio::time::pause();
         pump.speak(
             run,
             SegmentId(0),
@@ -1029,15 +1030,14 @@ async fn a_cancel_answered_during_an_opening_costs_no_second_miss_unless_the_gpu
         );
         pump.credit(run, 1);
         let (second, _) = rig.next().await;
-        tokio::time::pause();
         tokio::time::advance(WAIT.checked_sub(OPENING).unwrap()).await;
-        tokio::time::resume();
         rig.reply(first, &done(0, End::Cancelled)).await;
         rig.reply(cancel, &VoiceReply::Cancelled { found: true })
             .await;
         if partial {
             rig.reply(second, &sound(1)).await;
         }
+        tokio::time::resume();
         assert_eq!(
             timeout(WAIT, pump.next()).await.expect("CPU fallback"),
             (run, audio(0, 0))

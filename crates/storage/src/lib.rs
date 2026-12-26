@@ -25,6 +25,8 @@ compile_error!(
 #[cfg(any(test, feature = "test-support"))]
 pub use pause::{pause_after_check, paused};
 pub use platform::Untrusted;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub use platform::macos::apart_from_support;
 #[cfg(target_os = "macos")]
 pub use platform::macos::{
     AcquisitionError, Added, AdmittedLock, AdmittedLog, ApplicationSupportError, HeldFolder,

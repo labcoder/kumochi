@@ -1,7 +1,17 @@
-//! The executable's platform step: owning the inherited pair's descriptors. Only macOS starts a
-//! brain on an inherited pair.
+//! Platform steps for a parent-bound brain and the Windows picture workers.
 
 use kumochi_brain::platform::InheritedFds;
+
+#[path = "platform/fonts.rs"]
+mod fonts;
+pub(crate) use fonts::picture_fonts;
+
+pub(crate) fn admit_picture() -> Result<(), std::process::ExitCode> {
+    kumochi_brain::platform::quiet_failures();
+    kumochi_brain::platform::Container::holds_this_process()
+        .then_some(())
+        .ok_or(std::process::ExitCode::FAILURE)
+}
 
 /// Descriptors 3 and 4 weren't both open.
 pub(crate) struct Unclaimed;
