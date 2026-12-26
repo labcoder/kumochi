@@ -563,6 +563,11 @@ pub(crate) type Played<K> = mpsc::Receiver<(<K as Kind>::Request, Answer<K>)>;
 /// kind's own tests can play the worker.
 #[cfg(test)]
 pub(crate) fn detached<K: Kind>() -> (Handle<K>, Played<K>) {
+    detached_at(Generation(0))
+}
+
+#[cfg(test)]
+pub(crate) fn detached_at<K: Kind>(generation: Generation) -> (Handle<K>, Played<K>) {
     let (commands, mut receive) = mpsc::channel::<Command<K>>(QUEUE);
     let (forward, requests) = mpsc::channel(QUEUE);
     let (handle, intents) = Handle::new(commands);
@@ -577,7 +582,7 @@ pub(crate) fn detached<K: Kind>() -> (Handle<K>, Played<K>) {
                     }
                     continue;
                 }
-                Destination::Resource(ref mut answer) => answer.dispatched(Generation(0)),
+                Destination::Resource(ref mut answer) => answer.dispatched(generation),
                 Destination::Stream(_) | Destination::Discard => continue,
             }
             let (answer, reply) = oneshot::channel();
