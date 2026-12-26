@@ -49,18 +49,22 @@ jobs:
         env:
           CARGO_NET_OFFLINE: 'true'
         run: cargo clippy -p kumochi-brain --all-targets --features first-light --locked -- -D warnings
+      - name: Clippy (picture helper and hosted test)
+        run: |
+          cargo clippy --locked --offline -p kumochi-brain --features picture-helper,test-support \
+            --bin kumochi-picture --test picture_worker -- -D warnings
+          cargo clippy --release --locked --offline -p kumochi-brain --features picture-helper \
+            --bin kumochi-picture -- -D warnings
       - name: Build the workspace
         run: cargo build --locked --offline --workspace --exclude kumochi-shell-nsh
+      - name: Picture helper unit tests
+        run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --features picture-helper --bin kumochi-picture
       - name: Picture helper App Sandbox (disposable hosted Mac only)
         if: runner.environment == 'github-hosted'
         env:
           PICTURE_TEST_HOST: ${{ runner.environment }}
         run: |
           set -euo pipefail
-          cargo clippy --locked --offline -p kumochi-brain --features picture-helper,test-support \
-            --bin kumochi-picture --test picture_worker -- -D warnings
-          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features picture-helper \
-            --bin kumochi-picture
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --features picture-helper,test-support \
             --test picture_worker -- --ignored --exact --nocapture only_the_restricted_picture_helper_can_read_a_request 2>&1 \
             | tee "$RUNNER_TEMP/picture-worker.log"

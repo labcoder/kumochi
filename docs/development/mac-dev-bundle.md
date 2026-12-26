@@ -286,12 +286,9 @@ this task. Its only entitlement is App Sandbox, never the brain's Keychain grant
 inheritance. Its edition's `AppleIds::picture` names a separate, writable
 `~/Library/Containers/<identifier>` even if the worker writes no files itself.
 
-Removal (OSC-2037) must account for that container independently of whether the person keeps
-chats. Stop new starts, wait for exclusive use, then remove only the verified container for
-this edition without following links into the person's folders. If macOS needs consent,
-denies access or the worker is still alive, leave removal incomplete and tell the person
-what remains. Moving the app to the Trash does not prove the container is gone. The hosted
-test inventories it and leaves disposal to the runner, not an unsandboxed recursive delete.
+Removal (OSC-2037) must wait for exclusive use and remove only this edition's verified
+container, without following links, even if the person keeps chats. If macOS refuses
+access or a worker is still alive, report removal as incomplete.
 
 ## Notarization
 
