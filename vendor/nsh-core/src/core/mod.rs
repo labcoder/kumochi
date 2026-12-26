@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file; a list row kept in place without ending a scroll; a culled view's settings before its command (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file; a list row or passage kept in place without ending a scroll; a culled view's settings before its command (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -5114,7 +5114,9 @@ impl<M: TextEngine> Core<M> {
                     };
                     command = Command::ScrollTo { x, y, animated };
                 }
-                Command::ScrollToIndex { .. } | Command::KeepIndex { .. } => continue,
+                Command::ScrollToIndex { .. }
+                | Command::KeepIndex { .. }
+                | Command::KeepBelow(_) => continue,
                 _ => {}
             }
             // Platforms count the scrolls they applied; lists count theirs.
@@ -14564,6 +14566,44 @@ impl<M: TextEngine> Core<M> {
         self.mount.push(MountItem::ViewProps { id, props });
     }
 
+    /// Cells still have their old frames here. Whole rows above the
+    /// viewport have already contributed their change in `measured`.
+    fn change_above(&self, key: Key, view: NodeId, anchored: f32) -> Option<f32> {
+        let list = self.nodes[key as usize].list.as_ref()?;
+        if list.horizontal
+            || list.parent
+            || list.inverted
+            || list.columns != 1
+            || list.follow_end.is_some()
+        {
+            return None;
+        }
+        let offset = list.offset - anchored;
+        let view = self.key(view).ok()?;
+        let node = &self.nodes[view as usize];
+        let old = node.frame.size;
+        let new = self.rounded_layout(node.layout?).size;
+        if old.width.0 != new.width || old.height.0 == new.height {
+            return None;
+        }
+        let mut cell = view;
+        let mut top = -offset;
+        while self.nodes[cell as usize].parent != key {
+            let part = &self.nodes[cell as usize];
+            if part.parent == NO_KEY || part.scroll.is_some() {
+                return None;
+            }
+            top += part.frame.origin.y.0;
+            cell = part.parent;
+        }
+        let row = self.nodes[cell as usize].frame;
+        top += row.origin.y.0;
+        (row.origin.y.0 + row.size.height.0 > offset
+            && top + old.height.0.min(new.height) <= 0.0
+            && top + old.height.0 < list.viewport)
+            .then_some(new.height - old.height.0)
+    }
+
     /// [`Core::update_lists`] for list `key`; `outer`: where a list in its
     /// parent's viewport is in the view it is virtualized against.
     fn update_list(
@@ -14740,11 +14780,22 @@ impl<M: TextEngine> Core<M> {
         // first, a mount item before the commands. Counted the other way,
         // a report between the two would replay the `ScrollBy` over the
         // `ScrollTo` and leave the list believed away from where it is.
+        let keep_passage = anchor == kept && retarget.is_none() && asked_instant.is_none();
         let mut scrolls_to = Vec::new();
-        for (target, command) in &mut self.commands {
-            if *target != id {
+        for i in 0..self.commands.len() {
+            if self.commands[i].0 != id {
                 continue;
             }
+            if let Command::KeepBelow(view) = self.commands[i].1 {
+                if keep_passage && let Some(by) = self.change_above(key, view, anchor) {
+                    let list = self.nodes[key as usize].list.as_mut().expect("list");
+                    let to = list.clamped(list.offset + by);
+                    anchor += to - list.offset;
+                    list.jump(to);
+                }
+                continue;
+            }
+            let command = &mut self.commands[i].1;
             let list = self.nodes[key as usize].list.as_mut().expect("list");
             let (pin, animated) = match *command {
                 Command::KeepIndex { index, from_top } => {

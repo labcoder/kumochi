@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; retained scroll content; a video's open file; a list row kept in place without ending a scroll (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; retained scroll content; a video's open file; a list row or passage kept in place without ending a scroll (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use crate::{
@@ -3093,6 +3093,9 @@ pub enum Command {
         /// Where the item starts in the viewport.
         from_top: Points,
     },
+    /// Keep the passage below a resizing view in the first visible row.
+    /// Resolved into the list's `ScrollBy`, never mounted.
+    KeepBelow(NodeId),
     /// Zoom a zoomable scroll view to `scale`, with the content point
     /// (`x`, `y`) (points, unzoomed) in the middle of the viewport, or
     /// around the viewport's middle.
