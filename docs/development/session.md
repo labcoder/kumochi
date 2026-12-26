@@ -183,7 +183,7 @@ logical frames, exactly one counted shell receipt per frame, and the 512 KiB cre
 initial send and refill. They also cover Stop and Ping while data is blocked and the 2 s STALL
 deadline across fragment progress, checking both interruptions' durable reasons.
 
-## The instance item (dormant)
+## The instance item
 
 The brain stores each start's capability as one data protection Keychain item, and the shell reads
 it. Parent-bound startup admits it, behind the support check and this build's prerequisites. The

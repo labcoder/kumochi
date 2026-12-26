@@ -102,7 +102,7 @@ jobs:
             platform::tests::a_parent_bound_start_missing_its_data_leg_is_refused 2>&1 \
             | tee "$RUNNER_TEMP/parent-bound.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/parent-bound.log"
-          grep -qE 'runtime_admission::tests::only_the_dev_edition_of_a_supporting_build_admits_parent_bound \.\.\. ok' \
+          grep -qE 'runtime_admission::tests::a_supporting_build_admits_dev_and_release_parent_bound_and_never_gate \.\.\. ok' \
             "$RUNNER_TEMP/parent-bound.log"
           grep -qE 'platform::tests::a_parent_bound_start_missing_its_data_leg_is_refused \.\.\. ok' \
             "$RUNNER_TEMP/parent-bound.log"

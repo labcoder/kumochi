@@ -14,14 +14,17 @@ fn gate_refuses_before_any_folder_lookup_and_dev_and_release_get_to_it() {
     });
     assert_eq!(refused.map(drop), Err(CustodyError::NotAdmitted));
     for identity in [ProductIdentity::DEV, ProductIdentity::RELEASE] {
-        let looked = custody_in(identity, StartMode::Normal, || {
+        let mut looked = false;
+        let refused = custody_in(identity, StartMode::Normal, || {
+            looked = true;
             Err(ApplicationSupportError::Unavailable)
         });
         assert_eq!(
-            looked.map(drop),
+            refused.map(drop),
             Err(CustodyError::Unavailable),
             "{identity:?}"
         );
+        assert!(looked, "{identity:?} never asked for the folder");
     }
 }
 

@@ -75,11 +75,13 @@ pub(crate) const USAGE: &str =
                     with that Apple Development identity (--beta: Developer ID, with
                     Developer ID profiles), check the signed apps carry no get-task-allow,
                     the hardened runtime and their embedded profiles' App ID prefix and
-                    groups, and launch the brain once: it must exit 69, not be killed.
+                    groups, and launch the brain once without arguments: it must
+                    exit 69, not be killed.
                     A Release pair opens the real Kumochi data of the macOS login that
                     launches it.
                     --beta then notarizes and staples it with notarytool's kumochi-notary
-                    keychain profile, or says it's dormant when this Mac has none;
+                    keychain profile, or says the bundle isn't notarized when
+                    this Mac has none;
                     prints no team, identity, profile or path";
 
 /// Which identity and profiles sign the bundle.
