@@ -21,6 +21,9 @@ pub(super) mod fs;
     )
 )]
 pub(super) mod library;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../../../../../tests/support/mac_group.rs"]
+mod mac_group;
 #[cfg_attr(
     all(not(target_os = "macos"), not(test)),
     expect(dead_code, reason = "only the Mac starts a brain on an inherited pair")

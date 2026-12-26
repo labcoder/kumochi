@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use kumochi_protocol::constants::{BRAIN_HELPER, ProductIdentity};
+use kumochi_protocol::constants::BRAIN_HELPER;
 use kumochi_protocol::voice::mac_arm64::{ORT, RECORD_BYTES, SHERPA, SignedFile, SignedLibraries};
 use rustix::fs::{Mode, OFlags, Stat, fstat, fstatfs, lstat, open};
 use rustix::io::Errno;
@@ -41,13 +41,13 @@ impl Package {
         image: &Path,
         validate: impl FnOnce(&Path) -> Option<()>,
     ) -> Result<Self, NativeError> {
+        let image = image.canonicalize().map_err(|_| NativeError::Unsafe)?;
         let relative = Path::new("Contents").join(BRAIN_HELPER);
         let app = image
             .ancestors()
             .nth(relative.components().count())
             .ok_or(NativeError::Unsafe)?;
-        let shell = format!("{}.app", ProductIdentity::ACTIVE.display_name);
-        if !image.is_absolute() || !app.ends_with(shell) || !image.ends_with(&relative) {
+        if app.extension() != Some("app".as_ref()) || !image.ends_with(&relative) {
             return Err(NativeError::Unsafe);
         }
         let volume = local_volume(app)?;
@@ -90,7 +90,7 @@ impl Package {
                 return Err(NativeError::Conflict);
             }
         }
-        sherpa::check_resident(self.ort.load()?, || self.sherpa.load())
+        sherpa::Sherpa::resident(self.ort.load()?, || self.sherpa.load()).map(drop)
     }
 }
 

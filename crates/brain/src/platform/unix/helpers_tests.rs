@@ -9,16 +9,13 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use super::super::mac_group::Group;
 use super::tests::exited_within;
 use super::{HelpersLock, Job, KillRefused, LeafLaunch, admit_helpers, faults};
 use crate::runtime::Stage;
 use crate::startup::parent_bound::gate::admitting;
 use crate::startup::parent_bound::{HelpersGate, joined};
 use crate::test_support::Scratch;
-
-#[path = "../../../../../tests/support/mac_group.rs"]
-mod mac_group;
-use mac_group::Group;
 
 const BOUND: Duration = Duration::from_secs(10);
 const SPEECH: &str = crate::SPEECH_WORKER;

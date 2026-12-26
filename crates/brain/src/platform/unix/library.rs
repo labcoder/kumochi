@@ -11,8 +11,7 @@ use std::ptr::NonNull;
 /// An export's address as the loader returns it; the caller casts it to the declared signature.
 pub(crate) type RawExport = unsafe extern "C" fn() -> isize;
 
-/// A loaded library, closed on drop. Neither `Send` nor `Sync`: it stays on the thread that
-/// loaded it.
+/// A loaded library. Only speech handles stay resident until exit. Neither `Send` nor `Sync`.
 pub(crate) struct Library {
     handle: NonNull<c_void>,
     #[cfg(speech_leaf_fixture)]
@@ -102,6 +101,10 @@ impl Library {
 
 impl Drop for Library {
     fn drop(&mut self) {
+        #[cfg(speech_leaf_fixture)]
+        if self.origin.is_some() {
+            return;
+        }
         // SAFETY: `handle` came from dlopen and is closed exactly once, here.
         if unsafe { libc::dlclose(self.handle.as_ptr()) } != 0 {
             tracing::warn!("couldn't close a native library");
@@ -115,8 +118,12 @@ impl std::fmt::Debug for Library {
     }
 }
 
-#[cfg(all(test, speech_leaf_fixture))]
-mod tests {
+#[cfg(test)]
+#[cfg(speech_leaf_fixture)]
+pub(in crate::platform) mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::super::mac_group::Group;
     use super::*;
 
     #[test]
@@ -128,14 +135,54 @@ mod tests {
         assert!(Library::preloaded(Path::new("relative.dylib")).is_err());
     }
 
+    pub(in crate::platform) fn cold_image(scratch: &Path, name: &str) -> std::path::PathBuf {
+        let path = scratch.join(format!("{name}.dylib"));
+        let mut cc = std::process::Command::new("/usr/bin/cc");
+        cc.args(["-dynamiclib", "-x", "c", "/dev/null", "-install_name"])
+            .arg(format!("@rpath/{name}.dylib"))
+            .arg("-o")
+            .arg(&path);
+        let spawning = crate::platform::spawn_lock();
+        let (mut group, _, _) = Group::spawn(&mut cc).expect("start the linker");
+        drop(spawning);
+        group
+            .finish(Instant::now() + Duration::from_secs(10), || Ok(()))
+            .expect("link an empty, unloadable image");
+        assert!(
+            !Library::preloaded(&path).unwrap(),
+            "a probe must not load the image"
+        );
+        path
+    }
+
+    #[test]
+    fn only_a_speech_open_keeps_a_cold_image_loaded() {
+        let scratch = crate::scratch::dir("speech-resident");
+        let path = cold_image(&scratch, "resident");
+        drop(Library::load(&path).unwrap());
+        assert!(
+            !Library::preloaded(&path).unwrap(),
+            "ordinary handles unload"
+        );
+        drop(Library::speech(&path).unwrap());
+        assert!(
+            Library::preloaded(&path).unwrap(),
+            "speech handles stay loaded"
+        );
+        assert!(
+            Library::preloaded(&scratch.join("elsewhere/resident.dylib")).unwrap(),
+            "conflict by install name"
+        );
+    }
+
     #[test]
     fn speech_exports_must_come_from_the_named_image() {
         let kernel = Path::new("/usr/lib/system/libsystem_kernel.dylib");
-        let library = mem::ManuallyDrop::new(Library::speech(kernel).unwrap());
+        let library = Library::speech(kernel).unwrap();
         assert!(library.export(c"getpid").is_some());
         assert!(library.export(c"OrtGetApiBase").is_none());
         let system = crate::platform::library::tests::system_library();
-        let umbrella = mem::ManuallyDrop::new(Library::speech(&system).unwrap());
+        let umbrella = Library::speech(&system).unwrap();
         assert!(Library::load(&system).unwrap().export(c"getpid").is_some());
         assert!(umbrella.export(c"getpid").is_none());
     }
