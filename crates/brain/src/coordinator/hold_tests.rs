@@ -1372,7 +1372,10 @@ fn local_vision_loss_omits_a_typed_screenshot_but_never_drops_a_chosen_file() {
             .unwrap();
         if attached {
             assert!(image_unavailable(&effects));
-            assert!(started(&effects).is_empty());
+            assert_eq!(
+                started(&effects),
+                Vec::<Vec<crate::context::InputItem>>::new()
+            );
         } else {
             let send = core.handle(local_build(&core)).unwrap();
             assert_eq!(started(&send), [not_included_lines()]);

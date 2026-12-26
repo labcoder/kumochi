@@ -906,6 +906,17 @@ fn let_go(core: &mut Coordinator) -> LeaseId {
         .unwrap_or_else(|| panic!("no grant: {granted:?}"))
 }
 
+fn allow_pictures(core: &mut Coordinator, kind: ConnectionKind) {
+    let Availability::Ready(mut ready) = core.availability_of(kind).clone() else {
+        unreachable!()
+    };
+    let slug = ready.models[0].slug.clone();
+    ready.images = Some(vec![slug.clone()]);
+    core.handle(Input::Engines(kind, Availability::Ready(ready)))
+        .expect("never stale");
+    assert!(core.takes_pictures(kind, &slug));
+}
+
 /// A screenshot stays behind when its spoken message moves, and history says only what's known of
 /// it: one never let go, or let go for a send that wrote nothing, is recorded as unsent once, in
 /// whichever order that send and its failure arrive, and one a refused request carried is recorded
@@ -921,26 +932,10 @@ fn a_spoken_message_leaves_its_screenshot_behind() {
         Picture::Refused,
     ] {
         let mut core = core();
+        allow_pictures(&mut core, KEY);
         if sent == Picture::Refused {
-            let Availability::Ready(mut local) = core.availability_of(LOCAL).clone() else {
-                unreachable!()
-            };
-            let slug = local.models[0].slug.clone();
-            local.images = Some(vec![slug.clone()]);
-            core.handle(Input::Engines(LOCAL, Availability::Ready(local)))
-                .unwrap();
-            assert!(core.takes_pictures(LOCAL, &slug));
+            allow_pictures(&mut core, LOCAL);
         }
-        core.handle(Input::Engines(
-            KEY,
-            Availability::Ready(Ready {
-                connection: ConnectionTag(5),
-                models: vec![info("sonnet", "Sonnet")],
-                trusted_draw: false,
-                images: Some(vec![ModelSlug::new("sonnet").expect("slug")]),
-            }),
-        ))
-        .expect("never stale");
         spoken(&mut core, Some(picture()));
         core.handle(spoken_build(&core)).expect("current");
         let mut effects = Vec::new();

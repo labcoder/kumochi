@@ -484,7 +484,7 @@ async fn a_local_model_that_turns_remote_after_consent_gets_neither_words_nor_sc
     *server.entries[1].lock().unwrap() = r#"{"model":"m","remote_model":"remote"}"#.into();
     assert!(screen_turn(&mut brain).await);
     ends(&mut brain, &scratch, "failed", 1).await;
-    assert!(turns(&server).is_empty());
+    assert_eq!(turns(&server), Vec::<String>::new());
     assert_eq!(
         count(
             &scratch,
