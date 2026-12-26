@@ -115,19 +115,16 @@ fn only_the_restricted_picture_helper_can_read_a_request() {
         .visit(&container, &container)
         .expect("inspect the new container without following links");
     println!("picture container: {inventory:?}");
-    assert!(
-        control.values().all(|&code| code == 0),
-        "a control was unavailable"
-    );
-    assert_eq!(restricted.len(), control.len());
-    for name in control.keys() {
-        let code = restricted[*name];
-        let denied = if name.starts_with("com.apple.") {
-            code == 1100
-        } else {
+    let reported = restricted.keys().map(String::as_str);
+    assert!(control.keys().copied().eq(reported), "missing operation");
+    for name in ["read", "write", "create", "connect", "fork", "spawn"] {
+        assert_eq!(control[name], 0, "{name}: outside control failed");
+        let code = restricted[name];
+        assert!(
             matches!(code, libc::EPERM | libc::EACCES)
-        };
-        assert!(denied, "{name}: expected denial, got {code}");
+                || (matches!(name, "fork" | "spawn") && code == libc::EAGAIN),
+            "{name}: expected denial, got {code}"
+        );
     }
     assert!(!outside.join("new").try_exists().unwrap());
     assert_eq!(

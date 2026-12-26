@@ -512,17 +512,30 @@ as code and attaching is off. There is no unrestricted path.
 Before reading stdin the helper checks its live code against the edition's signing identifier
 (exit 75 on refusal), requires the App Sandbox entitlement on the running task and exactly
 `com.apple.security.app-sandbox = true` in the signature (76), and checks that Foundation
-reports the corresponding container home (77). No refusal sends ready. For `--svg-worker`
-it loads system Helvetica and Menlo. Either that role or `--seal-worker` writes one zero byte
-to signal readiness, then serves exactly one existing pipe exchange. This changes no shell–brain
-frame. A signature and container home alone don't establish what the OS denies.
+reports the corresponding container home (77). App Sandbox alone allows children. The helper
+refuses a real or effective root user, sets its own soft and hard `RLIMIT_NPROC` to zero and
+reads both back (78 on any failure). macOS checks the user's process count against the
+caller's limit when it forks or spawns. This doesn't lower the limit for other apps.
+
+No refusal sends ready. For `--svg-worker` the helper loads system Helvetica and Menlo.
+Either that role or `--seal-worker` writes one zero byte to signal readiness, then serves
+exactly one existing pipe exchange. This changes no shell–brain frame.
 
 The `picture_worker` test in `macos.yml` needs a fresh GitHub-hosted Mac: launching the ad-hoc
 signed helper can create a protected container. It checks the same executable with and without
-the entitlement, compares outside-file, loopback, child and name-only Mach operations to
-unsandboxed controls, and checks both codecs. Only the debug `test-support` build includes
-those test operations. It reports first and second spawn-to-ready times and counts container
-entries and allocated bytes without following links. A missing control isn't a denial.
+the entitlement, checks both codecs, and requires denial of read, write and creation outside
+the container in a private test folder, a loopback connection, `fork` and `posix_spawn`.
+Each must succeed in the unsandboxed parent. Only the debug `test-support` build includes
+these operations. It reports first and second spawn-to-ready times and counts container
+entries and allocated bytes without following links.
+
+**The Mac boundary is weaker than the Windows job.** Windows also blocks clipboard and
+desktop access. Mac App Sandbox lets the helper find the clipboard, Services, window server
+and settings services. Apple offers no supported switch to remove them. The test prints
+all six Mach lookups inside and outside the sandbox, not as pass conditions. Finding a
+service doesn't establish what it will let the caller do. Rust's memory safety, one picture
+per start, size limits, no network grants and the memory watch below reduce the risk; they
+don't block those services. Some decoder dependencies use unsafe Rust.
 
 Before enabling either feature the shell must own starts, deadlines and retirement, enforce
 the format limits and watch physical footprint about every millisecond, killing above 256 MiB

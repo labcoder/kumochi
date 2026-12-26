@@ -9,6 +9,7 @@ use core_foundation::string::{CFString, CFStringRef};
 use kumochi_protocol::constants::{AppleIds, ProductIdentity, SEAL_WORKER_ARG, SVG_WORKER_ARG};
 use kumochi_svg_draw::Fonts;
 use objc2_security::SecTask;
+use rustix::process::{Resource, Rlimit, geteuid, getuid, setrlimit};
 use security_framework::os::macos::code_signing::{Flags, SecCode};
 
 #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -18,6 +19,7 @@ mod hosted;
 const WRONG_SIGNATURE: u8 = 75;
 const WRONG_GRANTS: u8 = 76;
 const WRONG_CONTAINER: u8 = 77;
+const WRONG_PROCESS_LIMIT: u8 = 78;
 const SANDBOX: &str = "com.apple.security.app-sandbox";
 
 // SAFETY: SecCode.h declares a constant key and a retained dictionary output.
@@ -90,6 +92,26 @@ fn sandbox_only(grants: &CFDictionary) -> bool {
     expected.as_CFType() == grants.as_CFType()
 }
 
+fn prevent_children() -> bool {
+    if getuid().is_root() || geteuid().is_root() {
+        return false;
+    }
+    let zero = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    if setrlimit(Resource::Nproc, zero).is_err() {
+        return false;
+    }
+    let mut actual = libc::rlimit {
+        rlim_cur: libc::RLIM_INFINITY,
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    // SAFETY: actual is writable; unlike rustix's infallible getter, check for a failed read.
+    let result = unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &raw mut actual) };
+    result == 0 && actual.rlim_cur == 0 && actual.rlim_max == 0
+}
+
 pub(crate) fn run() -> ExitCode {
     let id = match ProductIdentity::ACTIVE {
         ProductIdentity::DEV => AppleIds::DEV.picture,
@@ -104,6 +126,9 @@ pub(crate) fn run() -> ExitCode {
     }
     if !container_home(id) {
         return ExitCode::from(WRONG_CONTAINER);
+    }
+    if !prevent_children() {
+        return ExitCode::from(WRONG_PROCESS_LIMIT);
     }
     match serve() {
         Ok(()) => ExitCode::SUCCESS,

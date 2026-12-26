@@ -1,7 +1,7 @@
 //! The same operations in the hosted test and its debug test-support helper.
 #![expect(
     unsafe_code,
-    reason = "name-only Mach lookups and an immediately exiting fork"
+    reason = "name-only Mach lookups and two immediately exiting child controls"
 )]
 
 use std::collections::BTreeMap;
@@ -29,7 +29,8 @@ pub(super) fn access(folder: &Path, port: u16) -> io::Result<BTreeMap<&'static s
                 Duration::from_secs(1),
             ))?,
         ),
-        ("fork", descendant()?),
+        ("fork", fork()?),
+        ("spawn", spawn()?),
     ]);
     for name in [
         "com.apple.windowserver.active",
@@ -51,18 +52,47 @@ fn code<T>(result: io::Result<T>) -> io::Result<i32> {
     }
 }
 
-fn descendant() -> io::Result<i32> {
+fn fork() -> io::Result<i32> {
     // SAFETY: the child only calls the async-signal-safe _exit, never Rust teardown.
-    let pid = match unsafe { libc::fork() } {
-        -1 => return code::<()>(Err(io::Error::last_os_error())),
+    match unsafe { libc::fork() } {
+        -1 => code::<()>(Err(io::Error::last_os_error())),
         // SAFETY: this is the child of this one fork, with no further work.
         0 => unsafe { libc::_exit(0) },
-        pid => Pid::from_raw(pid).expect("positive fork result"),
+        pid => reap(pid),
+    }
+}
+
+fn spawn() -> io::Result<i32> {
+    let path = c"/usr/bin/true";
+    let argv = [path.as_ptr().cast_mut(), std::ptr::null_mut()];
+    let env = [std::ptr::null_mut()];
+    let mut pid = 0;
+    // SAFETY: the path and terminated vectors outlive the call; pid is writable.
+    let result = unsafe {
+        libc::posix_spawn(
+            &raw mut pid,
+            path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            argv.as_ptr(),
+            env.as_ptr(),
+        )
     };
+    if result != 0 {
+        return Ok(result);
+    }
+    reap(pid)
+}
+
+fn reap(pid: libc::pid_t) -> io::Result<i32> {
+    let pid = Pid::from_raw(pid).expect("positive child pid");
     let start = Instant::now();
     let mut stopped = false;
     loop {
-        if waitpid(Some(pid), WaitOptions::NOHANG)?.is_some() {
+        if let Some((_, status)) = waitpid(Some(pid), WaitOptions::NOHANG)? {
+            if status.exit_status() != Some(0) {
+                return Err(io::Error::other("child control did not exit successfully"));
+            }
             return Ok(0);
         }
         if start.elapsed() >= Duration::from_secs(4) {
