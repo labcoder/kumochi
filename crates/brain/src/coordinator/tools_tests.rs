@@ -25,7 +25,7 @@ fn item(bytes: &str) -> Opaque {
     Opaque::new(bytes.as_bytes().to_vec()).expect("small")
 }
 
-fn called(n: u32) -> [TurnEvent; 3] {
+pub(super) fn called(n: u32) -> [TurnEvent; 3] {
     [
         TurnEvent::ToolCallStarted {
             call: id(n),
@@ -42,7 +42,7 @@ fn called(n: u32) -> [TurnEvent; 3] {
     ]
 }
 
-fn completed(core: &Coordinator) -> Input {
+pub(super) fn completed(core: &Coordinator) -> Input {
     engine(
         super::engine_key(core, R),
         TurnEvent::Finished(Finish::Completed),
@@ -113,7 +113,7 @@ fn attempt(round: u32, attempt: u64) -> BuildKey {
 }
 
 /// Run 10 in task 4, its first build rendered from `sources` and admitted.
-fn probing(sources: &[ThreadId]) -> Coordinator {
+pub(super) fn probing(sources: &[ThreadId]) -> Coordinator {
     let mut core = fresh();
     core.handle(Input::Turn {
         turn: 1,

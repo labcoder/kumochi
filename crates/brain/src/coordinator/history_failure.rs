@@ -18,7 +18,7 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
     let Finish::Failed(failure) = finish else {
         return Failure::Engine;
     };
-    let proof = delivery(key, run, failure);
+    let proof = delivery(key, run, failure).or_else(|| compacting(run));
     // A later round's server had the turn in the first, so reaching it isn't all there is to do.
     let first_round = |cause: &_| {
         key.round == 1
@@ -30,21 +30,33 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
             )
     };
     let cause = cause(failure).filter(first_round);
-    let Some(cause) = cause.or_else(|| no_bearer(failure, proof)) else {
+    let Some(cause) = cause.or_else(|| uncaused(failure, proof)) else {
         return Failure::Engine;
     };
     let first = proof.or_else(|| turned_down(key, run, failure));
     from_evidence(run, cause, first)
 }
 
-/// The cause saved for a turn never sent because its bearer never came, when [`cause`] has none.
-fn no_bearer(failure: &EngineFailure, proof: Option<DeliveryProof>) -> Option<HistoryFailureCause> {
-    let EngineFailure::Access(notice) = failure else {
-        return None;
-    };
-    (proof == Some(DeliveryProof::NotSent)).then(|| {
-        (notice.as_ref()).map_or(HistoryFailureCause::Refused, |notice| refused(notice.key()))
-    })
+/// What a failed summary rewrite proves of a turn no grant could carry yet: the rewrite sent the
+/// thread's old summary, never the turn.
+fn compacting(run: &Run) -> Option<DeliveryProof> {
+    let rewrite = (run.build.as_ref()).is_some_and(|build| build.inline.is_some());
+    (rewrite && run.progress.first_grant.is_none()).then_some(DeliveryProof::NotSent)
+}
+
+/// The cause saved for a turn that was never sent, or that a whole 4xx turned down, when [`cause`]
+/// has none. A server's own error stays generic, though a whole one lets the turn fall back.
+fn uncaused(failure: &EngineFailure, proof: Option<DeliveryProof>) -> Option<HistoryFailureCause> {
+    match (proof?, failure) {
+        (DeliveryProof::NotSent, EngineFailure::Access(Some(notice))) => {
+            Some(refused(notice.key()))
+        }
+        (DeliveryProof::NotSent, _) => Some(HistoryFailureCause::Refused),
+        (DeliveryProof::NotAccepted, _) => refusal(failure)
+            .filter(|(status, _)| (400..500).contains(status))
+            .map(|_| HistoryFailureCause::Refused),
+        _ => None,
+    }
 }
 
 /// What history keeps for a 4xx that answered the whole upload but isn't a proven refusal: its

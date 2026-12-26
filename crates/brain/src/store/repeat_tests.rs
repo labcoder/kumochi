@@ -143,6 +143,70 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
     }
 }
 
+/// A provider's whole refusal with no cause to fix is tried again.
+#[test]
+fn a_turn_refused_whole_with_no_cause_is_tried_again() {
+    let end = || {
+        RunEnd::Failed(Failure::Connection(HistoryFailure {
+            cause: HistoryFailureCause::Refused,
+            delivery: DeliveryProof::NotAccepted,
+        }))
+    };
+    let scratch = Scratch::new("repeat-refused");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    for (how, begun) in [
+        (RepeatHow::AskAgain, Begun::Unrepeatable),
+        (RepeatHow::TryAgain, Begun::Stored),
+    ] {
+        let (thread, event) = ended(&mut store, None, None, end());
+        assert_eq!(repeat(&mut store, thread, event, how), begun, "{how:?}");
+    }
+}
+
+/// The reasons builds before this one wrote read and repeat as they did. Mutations: offer Try again
+/// for every refusal; read the generic reason as a refusal.
+#[test]
+fn a_failure_saved_before_refusals_were_kept_reads_and_repeats_as_it_did() {
+    let named = PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::AnthropicCredit,
+            delivery: DeliveryProof::NotAccepted,
+        },
+        screen: None,
+    };
+    let scratch = Scratch::new("repeat-old-reasons");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    for (reason, kind, asked) in [
+        ("engine", PageEventKind::FailedUser, Begun::Stored),
+        (
+            "connection/anthropic_credit/not_accepted",
+            named,
+            Begun::Unrepeatable,
+        ),
+    ] {
+        let (thread, event) = ended(&mut store, None, None, RunEnd::Failed(Failure::Engine));
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET reason = ?1 WHERE thread = ?2",
+                rusqlite::params![reason, i64::try_from(thread.0).expect("small id")],
+            )
+            .expect("an old reason");
+        let (rows, _) = store.pages().events_page(thread, None, 1).expect("page");
+        assert_eq!(rows[0].kind, kind, "{reason}");
+        for (how, begun) in [
+            (RepeatHow::TryAgain, Begun::Unrepeatable),
+            (RepeatHow::AskAgain, asked),
+        ] {
+            assert_eq!(
+                repeat(&mut store, thread, event, how),
+                begun,
+                "{reason} {how:?}"
+            );
+        }
+    }
+}
+
 /// A repeat under a tag that names another server's endpoint is refused, and nothing is written.
 #[test]
 fn a_repeat_under_a_tag_of_another_server_is_moved() {

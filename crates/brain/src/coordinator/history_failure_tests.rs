@@ -286,6 +286,63 @@ fn a_4xx_keeps_its_cause_without_a_whole_body_and_a_5xx_needs_one() {
     }
 }
 
+/// A refusal with no cause of its own is saved as not accepted only when the provider provably turned
+/// the whole request down. A server error, a gateway's page or a cut body, an answer before the upload
+/// ended, an error inside the stream and a stalled, dropped or unreadable connection stay generic.
+/// Mutations: save every proven refusal; save every 4xx; save every failure.
+#[test]
+fn a_refusal_with_no_cause_is_not_accepted_only_when_a_4xx_is_whole() {
+    use crate::connections::anthropic::error::Failure as Anthropic;
+    use RejectionOrigin::{AfterUpload, Unproven, Whole};
+
+    let refused = saved(HistoryFailureCause::Refused, DeliveryProof::NotAccepted);
+    let generic = RunEnd::Failed(Failure::Engine);
+    let mut cases = vec![
+        (responses(200, Unproven), generic),
+        (anthropic(200, Unproven), generic),
+    ];
+    for status in [400, 403, 429] {
+        for (origin, end) in [
+            (Whole, refused),
+            (AfterUpload, generic),
+            (Unproven, generic),
+        ] {
+            cases.push((responses(status, origin), end));
+            cases.push((anthropic(status, origin), end));
+        }
+    }
+    for status in [500, 502, 503, 504, 529] {
+        for origin in [Whole, AfterUpload, Unproven] {
+            cases.push((responses(status, origin), generic));
+            cases.push((anthropic(status, origin), generic));
+        }
+    }
+    for failure in [
+        Responses::Transport,
+        Responses::Truncated,
+        Responses::Protocol,
+        Responses::Incomplete,
+    ] {
+        cases.push((EngineFailure::Stream(failure), generic));
+    }
+    for failure in [
+        Anthropic::Transport,
+        Anthropic::Truncated,
+        Anthropic::Protocol,
+    ] {
+        cases.push((EngineFailure::Anthropic(failure), generic));
+    }
+    for (failure, end) in cases {
+        let mut core = started();
+        grant(&mut core);
+        let effects = finish(&mut core, failure.clone());
+        assert!(
+            effects.contains(&end_run(None, None, end)),
+            "{failure:?}: {effects:?}"
+        );
+    }
+}
+
 /// A model server on this computer that can't be reached is saved as that, with nothing sent, but only
 /// for the first round: a later round's server had the turn, and may have answered part of it.
 /// Mutations: save it as the generic failure; save it for every round.

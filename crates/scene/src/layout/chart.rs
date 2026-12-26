@@ -1,4 +1,5 @@
 mod axis;
+mod pie;
 
 use super::{
     PrepareError,
@@ -9,10 +10,10 @@ use crate::{
     Handle, Op, Text, WireId,
     display::{Item, Paint, Prim, TextStyle},
     geom::{Affine, Rect, Vec2},
-    path::PIE_ARC_SEGMENTS,
-    record::{Align, ChartKind, Point, Series},
+    record::{Align, Chart, ChartKind, Point, Series},
 };
 use axis::{Domain, header};
+use pie::pie_total;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
@@ -68,6 +69,10 @@ pub(super) struct Basis {
     group: [f32; 2],
     baselines: Box<[[f64; 2]]>,
     pie: Option<[f64; 2]>,
+    /// The radius a pie's labels left it, which a detached series keeps.
+    radius: Option<f32>,
+    /// The chart's opacity, which its series fade by.
+    opacity: f32,
 }
 impl Basis {
     pub(super) fn is_pie(&self) -> bool {
@@ -175,48 +180,6 @@ fn color(series: &Series, palette: usize, build: &Build<'_>) -> Paint {
         .into()
 }
 
-fn pie_label(category: Option<&Text>, share: f64) -> Result<Text, PrepareError> {
-    let percent = format!("{:.0}%", share * 100.0);
-    let Some(category) = category else {
-        return Ok(percent.try_into()?);
-    };
-    let label = format!("{} {percent}", category.as_str());
-    if label.chars().count() > crate::limits::MAX_TEXT_CHARS {
-        return Ok(category.clone());
-    }
-    Ok(label.try_into()?)
-}
-/// The arc pieces of a slice, its share of a full circle's.
-fn pie_pieces(angle: f64) -> usize {
-    let piece = std::f64::consts::TAU / f64::from(count(PIE_ARC_SEGMENTS));
-    (1..PIE_ARC_SEGMENTS)
-        .find(|pieces| piece * f64::from(count(*pieces)) >= angle)
-        .unwrap_or(PIE_ARC_SEGMENTS)
-}
-
-fn pie_total(series: &Series, scale: f64) -> f64 {
-    if scale <= 0.0 {
-        return 0.0;
-    }
-    series
-        .data
-        .iter()
-        .enumerate()
-        .map(|(i, p)| point(p, i).1 / scale)
-        .sum()
-}
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::as_conversions,
-    reason = "trigonometric unit vectors are bounded canvas floats"
-)]
-fn direction(angle: f64) -> Vec2 {
-    Vec2::new(angle.cos() as f32, angle.sin() as f32)
-}
-#[expect(
-    clippy::too_many_lines,
-    reason = "attached and frozen series share exactly one drawing path per kind"
-)]
 fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing, PrepareError> {
     build.check_cancel()?;
     let plot = &basis.plot;
@@ -285,65 +248,9 @@ fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing
             }
         }
         ChartKind::Pie => {
-            let scale = series
-                .data
-                .iter()
-                .enumerate()
-                .map(|(i, p)| point(p, i).1)
-                .fold(0.0, f64::max);
-            let total = pie_total(series, scale);
-            if total <= 0.0 {
-                return Ok(out);
-            }
-            let center = plot.frame.center();
-            let radius = plot.frame.size.x.min(plot.frame.size.y) * 0.46;
-            // shortcut: a newly positive detached pie fills the circle, until allocation changes.
-            let [mut angle, span] = basis
-                .pie
-                .unwrap_or([-std::f64::consts::FRAC_PI_2, std::f64::consts::TAU]);
-            for (i, p) in series.data.iter().enumerate() {
-                build.check_cancel()?;
-                let share = (point(p, i).1 / scale) / total;
-                let end = angle + span * share;
-                if end > angle {
-                    let pieces = pie_pieces(end - angle);
-                    let mut points = Vec::with_capacity(pieces + 2);
-                    points.push(center);
-                    for s in 0..=pieces {
-                        let a =
-                            angle + (end - angle) * f64::from(count(s)) / f64::from(count(pieces));
-                        points.push(center + direction(a) * radius);
-                    }
-                    out.output.push(Prim::Fill {
-                        points: points.into(),
-                        color: if i == 0 {
-                            paint
-                        } else {
-                            build.theme.series(basis.palette + i).into()
-                        },
-                    });
-                    let global_share = share * (span / std::f64::consts::TAU);
-                    if global_share >= 0.045 {
-                        let middle = angle.midpoint(end);
-                        let style = TextStyle {
-                            size: build.theme.font_size * 0.8,
-                            bold: false,
-                        };
-                        let width = (radius * 0.9).max(1.0);
-                        let origin = center + direction(middle) * (radius * 0.64)
-                            - Vec2::new(width * 0.5, style.size * 0.65);
-                        out.label(
-                            pie_label(plot.categories.get(i), global_share)?,
-                            origin,
-                            width,
-                            Align::Center,
-                            style,
-                            build.theme.fg.into(),
-                            build,
-                        )?;
-                    }
-                }
-                angle = end;
+            if let Some(mut pie) = pie::draw(&[(series, basis)], build)? {
+                out.output = pie.series.swap_remove(0);
+                out.output.append(&mut pie.beside);
             }
         }
     }
@@ -493,30 +400,8 @@ fn series_members(
         members,
     })
 }
-fn reflow(
-    sources: &BTreeMap<WireId, (Handle, Arc<Op>)>,
-    state: &mut LayoutState,
-    removed: &[Handle],
-    handle: Handle,
-    build: &mut Build<'_>,
-) -> Result<usize, PrepareError> {
-    build.check_cancel()?;
-    let prefix = series_members(sources, state, removed, handle)?;
-    let Op::Chart(chart) = &*prefix.source else {
-        return Err(invariant());
-    };
-    let series: Vec<_> = prefix
-        .members
-        .values()
-        .filter_map(|(_, s)| {
-            if let Op::Series(s) = &**s {
-                Some(s)
-            } else {
-                None
-            }
-        })
-        .collect();
-    let (plot, drawing) = header(chart, &series, build)?;
+/// What each series of `chart` draws from: its slot, baselines and share of the pie.
+fn allot(chart: &Chart, series: &[&Series], plot: &Arc<Plot>) -> Vec<Basis> {
     let n = series
         .iter()
         .map(|s| s.data.len())
@@ -543,24 +428,9 @@ fn reflow(
     let total: f64 = series.iter().map(|s| pie_total(s, scale)).sum();
     let mut angle = -std::f64::consts::FRAC_PI_2;
     let mut stack_totals = vec![[0.0_f64; 2]; n];
-    install(
-        state,
-        prefix.id,
-        Arc::clone(&prefix.source),
-        handle,
-        prefix.parent,
-        drawing,
-        None,
-    );
-    if prefix.members.is_empty() {
-        return Ok(0);
-    }
-    let mut bytes = plot.payload_bytes();
     let mut palette = 0;
-    for (h, (id, source)) in prefix.members {
-        let Op::Series(series) = &*source else {
-            return Err(invariant());
-        };
+    let mut allotted = Vec::with_capacity(series.len());
+    for series in series {
         let mut baselines = Vec::new();
         if chart.kind == ChartKind::Bar && chart.stacked {
             baselines.clone_from(&stack_totals);
@@ -574,8 +444,8 @@ fn reflow(
         } else {
             0.0
         };
-        let basis = Arc::new(Basis {
-            plot: Arc::clone(&plot),
+        allotted.push(Basis {
+            plot: Arc::clone(plot),
             palette,
             group: [
                 -group * 0.5
@@ -589,6 +459,8 @@ fn reflow(
             baselines: baselines.into_boxed_slice(),
             pie: (chart.kind == ChartKind::Pie && series.data.iter().any(|p| point(p, 0).1 > 0.0))
                 .then_some([angle, span]),
+            radius: None,
+            opacity: chart.opacity.map_or(1.0, crate::Finite::get),
         });
         palette += if chart.kind == ChartKind::Pie {
             series.data.len()
@@ -596,9 +468,85 @@ fn reflow(
             1
         };
         angle += span;
+    }
+    allotted
+}
+fn reflow(
+    sources: &BTreeMap<WireId, (Handle, Arc<Op>)>,
+    state: &mut LayoutState,
+    removed: &[Handle],
+    handle: Handle,
+    build: &mut Build<'_>,
+) -> Result<usize, PrepareError> {
+    build.check_cancel()?;
+    let prefix = series_members(sources, state, removed, handle)?;
+    let Op::Chart(chart) = &*prefix.source else {
+        return Err(invariant());
+    };
+    let series: Vec<_> = prefix
+        .members
+        .values()
+        .filter_map(|(_, s)| {
+            if let Op::Series(s) = &**s {
+                Some(s)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let (plot, mut drawing) = header(chart, &series, build)?;
+    let mut allotted = allot(chart, &series, &plot);
+    let pie = if chart.kind == ChartKind::Pie {
+        let parts: Vec<_> = series.iter().copied().zip(&allotted).collect();
+        pie::draw(&parts, build)?
+    } else {
+        None
+    };
+    let drawings = if let Some(pie) = pie {
+        for basis in &mut allotted {
+            basis.radius = Some(pie.radius);
+        }
+        // Beside the pie the frame is the fill, so its item keeps those labels readable on it.
+        drawing.output.extend(pie.beside);
+        pie.series
+            .into_iter()
+            .map(|output| Drawing {
+                bounds: plot.frame,
+                output,
+            })
+            .collect()
+    } else {
+        series
+            .iter()
+            .zip(&allotted)
+            .map(|(series, basis)| draw(series, basis, build))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    install(
+        state,
+        prefix.id,
+        Arc::clone(&prefix.source),
+        handle,
+        prefix.parent,
+        drawing,
+        None,
+    );
+    if prefix.members.is_empty() {
+        return Ok(0);
+    }
+    let mut bytes = plot.payload_bytes();
+    let laid_out = allotted.into_iter().zip(drawings);
+    for ((h, (id, source)), (basis, drawing)) in prefix.members.into_iter().zip(laid_out) {
         bytes += basis.bytes();
-        let drawing = draw(series, &basis, build)?;
-        install(state, id, source, h, Some(handle), drawing, Some(basis));
+        install(
+            state,
+            id,
+            source,
+            h,
+            Some(handle),
+            drawing,
+            Some(Arc::new(basis)),
+        );
     }
     Ok(bytes)
 }
@@ -606,6 +554,7 @@ fn reflow(
 #[cfg(test)]
 mod tests {
     use super::axis::compact;
+    use super::pie::pie_label;
     use super::*;
     use crate::layout::{
         Glide, PrepareInput, PreparedStep, SurfaceGeometry, heap, prepare, state::Motions,
@@ -614,7 +563,6 @@ mod tests {
         Admission, GlobalBudget, Record, SceneState, StopCut,
         display::{MeasureError, TextMeasure},
         parse_record,
-        record::Chart,
         state::work::Motion,
         text::Bounded,
         theme::Theme,
@@ -683,6 +631,8 @@ mod tests {
             group: [-10.0, 20.0],
             baselines: Box::new([]),
             pie: Some([-std::f64::consts::FRAC_PI_2, std::f64::consts::PI]),
+            radius: None,
+            opacity: 1.0,
         }
     }
     #[test]

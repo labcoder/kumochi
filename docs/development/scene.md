@@ -1238,16 +1238,17 @@ a measurement reaching that cap (rounded up to a pixel) can mean the shaper cent
 text within a narrower wrap at the left edge. The backing check then requires coverage
 across the full shape width without changing the label's position or wrap.
 
-A rectangle can back the label inside the outline and clear of
-rounded corners. A solid inset border that consumes the entire interior is itself the
-backing. For circles and ellipses the box plus stroke clearance must fit in the diamond
-joining the four axis extremes, inside the flattened fill. These checks are conservative:
-arbitrary polygons (whose centers can be empty), mixed or uncertain backings, overflow,
-unfilled shapes, literal RGB fills and shapes authored below full opacity keep `theme.fg`.
+The fill backs a label whose box, grown by the stroke width on each side, lies inside the
+shape's outline, whatever the kind of shape. A solid inset border that consumes a
+rectangle's entire interior is itself the backing. A label over a polygon's cutout, one that
+overflows or meets the stroke, and those of unfilled shapes and shapes authored below full
+opacity keep `theme.fg`.
 
-On a known backing `Theme::shape_label` pairs the palette's inks with `theme.surface`,
-the `surface` token (raised surface) with `theme.fg`, and fixed `white` and `black` with
-each other. These pairs meet 4.5:1 in both built-in palettes for solid, unmodified paint.
+`Theme::ink_on` is the one rule for words on a fill, named or literal: the ink asked for
+where it reads at 4.5:1, otherwise the better of `theme.fg` and `theme.surface` by contrast.
+Shape labels and pie labels ask for `theme.fg`. A table row asks for its own colour, on the
+surface or its emphasis band, so a colour that reads there stays. The named fills reach 4.5:1
+in both built-in palettes; the worst literal fill leaves 3.9:1 in Dusk and 4.0:1 in Day.
 This is a local layout decision, not a check of glyph overhang, transformed or overlapping
 art, the desktop or sampled motion. Opacity tracks still apply to the whole item. A colour track
 recolours the whole item too, except words on its own fill: the NativeShell renderer picks their
@@ -2423,13 +2424,14 @@ be that much wider than the supplied box.
 
 Chart series use the same frozen-detachment rule: an immutable shared basis retains
 the plot rectangle, linear/log domains, categories, palette slot, bar group position,
-signed stack baselines and the series' allocated pie span. A cut carries the existing
+signed stack baselines and the series' allocated pie span and radius. A cut carries the existing
 Arc; attached preparation replaces it and charges each new plot once and each new
 series basis once. Detached updates reuse it without charging its payload again.
 One drawing path serves attached and detached series. Values outside a retained
 domain map to its boundary, so a detached update cannot refit the discarded chart.
 Pie updates redistribute their retained span; a formerly zero-total series that
-becomes positive gets a full-circle fallback because it had no allocated span.
+becomes positive gets a full-circle fallback because it had no allocated span. Its labels
+are placed without its former siblings'.
 These are placement facts only, never wire/persisted fields; ordered recovery
 rebuilds them from the original kept chart preparations and cuts.
 Series updates preserve their inherited opacity. Explicit opacity changes
@@ -2449,7 +2451,18 @@ window containing no whole decade has no tick labels.
 Stacks accumulate positive and negative bar values separately. Pie normalization
 includes every attached series, not only the first. A slice's arc takes its share of a full
 circle's 120 pieces, at least one, so a pie with 40 slices stays within the paint limit; admission
-still reserves 120 for each slice. Empty/zero-range/zero-total
+still reserves 120 for each slice.
+A pie's series are laid out together (`layout::chart::pie`). A slice of at least 4.5% gets a
+label: inside the slice when the whole measured box fits there, so no other slice can cover it,
+otherwise beside the pie with a line to its slice. Its ink is picked for the slice as its series'
+and chart's own opacity fade it over the surface. Labels beside the pie fill each quarter of
+the frame from the top or bottom toward the middle, so none meets another. The pie
+takes the size, down to three fifths, that gives the most labels room, the largest on a tie. A
+label with no room is cut to its percentage inside the slice, or left out when that doesn't fit
+either. Labels beside the pie belong to the chart's item, whose frame
+is the fill behind them, so a colour track on the chart keeps them readable. Their lines belong to
+the series, which that track doesn't paint.
+Empty/zero-range/zero-total
 data is valid; admission rejects nonpositive log values and negative pie values.
 Series and pie slices take theme colors in order and repeat after eight; an explicit
 pie series color affects its first slice. Grouped bars with numeric x coordinates

@@ -289,8 +289,8 @@ pub enum HistoryFailureCause {
     ClaudeCodeSignedOut,
     /// The session's model request budget ran out.
     LiveBudgetSpent,
-    /// Kumochi refused the turn before any request could carry it: nothing connected, the
-    /// model or the screen unavailable. A refusal with a cause of its own below keeps that one.
+    /// The turn was refused with no cause of its own to name: by Kumochi before any request could
+    /// carry it, or whole by the provider. The delivery says which.
     Refused,
     /// Anthropic runs the chosen model only where data is kept for 30 days. Appended.
     AnthropicRetention,
@@ -465,7 +465,8 @@ pub enum FallbackReason {
 /// How a failed user turn may be sent again, from the delivery its run recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RepeatHow {
-    /// It never left the machine: the same words go again.
+    /// It never left the machine, or the provider refused it whole with no cause to fix: the same
+    /// words go again.
     TryAgain,
     /// It may have been read: the same words go as a new question.
     AskAgain,

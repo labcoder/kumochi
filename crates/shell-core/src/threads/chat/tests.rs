@@ -886,6 +886,17 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
     let cases = [
         (failed(DeliveryProof::NotAccepted, None), None, false),
         (
+            PageEventKind::ConnectionFailed {
+                failure: HistoryFailure {
+                    cause: HistoryFailureCause::Refused,
+                    delivery: DeliveryProof::NotAccepted,
+                },
+                screen: None,
+            },
+            Some(RepeatHow::TryAgain),
+            false,
+        ),
+        (
             failed(DeliveryProof::PartialAnswer, changed),
             Some(RepeatHow::AskAgain),
             false,
