@@ -110,7 +110,6 @@ struct Published {
     input: CaptureFor,
     lapse: Option<LeaseGeneration>,
     until: Option<Instant>,
-    cancelled: bool,
 }
 
 impl fmt::Debug for Capture {
@@ -157,14 +156,23 @@ impl Capture {
         self.exclusion.matches(session, input)
             && self.exclusion.live(generation)
             && self.exclusion.deadline().is_some_and(|until| now < until)
-            && !self
-                .published
-                .as_ref()
-                .is_some_and(|capture| capture.cancelled)
     }
 
-    /// The next ask, routed by its slot.
-    pub(crate) fn next(&mut self) -> Option<Route> {
+    /// Whether a published capture may still be taking its frame under a lease that has ended,
+    /// whatever ended it. Until that capture's matching finish or the lease's deadline, nothing
+    /// is put back and what opens is still covered: the one place a published lease waits.
+    fn holds_back(&self, now: Instant) -> bool {
+        matches!(self.stand(), Stand::Restoring | Stand::Debt)
+            && self.exclusion.deadline().is_some_and(|until| now < until)
+            && (self.published.as_ref())
+                .is_some_and(|capture| self.exclusion.matches(capture.session, capture.input))
+    }
+
+    /// The next ask, routed by its slot; none while a published capture holds its restores back.
+    pub(crate) fn next(&mut self, now: Instant) -> Option<Route> {
+        if self.holds_back(now) {
+            return None;
+        }
         let ask = self.exclusion.next_ask()?;
         let receipt = self.exclusion.receipt(ask.slot).copied();
         if ask.slot == Slot::Drawing
@@ -183,9 +191,15 @@ impl Capture {
         Some(Route::Window(ask, held))
     }
 
-    /// The lease the drawing host is opened and counted under.
-    pub(crate) fn lease(&self) -> Option<Lease> {
-        Lease::of(self.stand(), self.key?.generation())
+    /// The lease the drawing host is opened and counted under. One a published capture holds
+    /// back is still in force, so a host that opens meanwhile is covered.
+    pub(crate) fn lease(&self, now: Instant) -> Option<Lease> {
+        let stand = if self.holds_back(now) {
+            Stand::Acquiring
+        } else {
+            self.stand()
+        };
+        Lease::of(stand, self.key?.generation())
     }
 
     /// The drawing host `host` was opened under `lease`, which covered it: while that lease
@@ -302,14 +316,10 @@ impl Capture {
         }
     }
 
-    /// Cancels a published capture without uncovering its windows. An unpublished lease
-    /// can restore immediately; a published one waits for completion or expiry.
+    /// Ends the lease. An unpublished one restores at once; a published one's windows stay
+    /// covered until its capture's finish or the lease's deadline ([`Self::holds_back`]).
     pub(crate) fn revoke(&mut self) {
-        if let Some(capture) = &mut self.published {
-            capture.cancelled = true;
-        } else {
-            self.exclusion.revoke();
-        }
+        self.exclusion.revoke();
     }
 
     /// The published lease that stopped protecting capture before its capture ended, once.
@@ -317,7 +327,7 @@ impl Capture {
         let capture = self.published.as_mut()?;
         let lapse = capture
             .lapse
-            .take_if(|lease| capture.cancelled || !self.exclusion.live(*lease))
+            .take_if(|lease| !self.exclusion.live(*lease))
             .map(|lease| (capture.session, lease));
         if capture.until.is_some_and(|until| now >= until) {
             self.published = None;
@@ -342,7 +352,6 @@ impl Capture {
                 .exclusion
                 .deadline()
                 .filter(|_| self.exclusion.matches(session, input) && self.exclusion.live(lease)),
-            cancelled: false,
         });
     }
 

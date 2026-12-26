@@ -3846,9 +3846,11 @@ and goes on, so that one picture doesn't go; the words still do.
 - Kumo's own window is covered while he sits in it. [His puffs' sheet](kumo.md#the-puff-trail)
   has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
-  frame. Invalidating its display, watch or link cancels the capture without restoring affinity
-  early. A matching capture end or the original lease deadline releases that protection; a queued
-  `ExclusionLapsed` or a reconnect is not proof of retirement.
+  frame. Whatever ends a published lease (its display, watch or link invalidated, or a cover
+  that fails inside the lease, such as a drawing host that ended before its own exclude landed)
+  ends it without restoring affinity early: `Capture::next` asks no restore, and the drawing host
+  still opens covered under that lease, until the matching capture end or the original lease
+  deadline. A queued `ExclusionLapsed` or a reconnect is not proof of retirement.
 - The pop-out's pinned marker identifies the same HWND even while minimized. The exclusion
   adapter can read back affinity on that HWND; this does not prove uninterrupted exclusion
   through a real minimize and restore. Until that proof, image capture refuses while the pop-out
