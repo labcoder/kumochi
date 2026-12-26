@@ -219,7 +219,7 @@ impl Connections {
             return;
         };
         if !c.current(now) {
-            self.retire_key();
+            self.expire_entry(now);
         } else if let Err(outcome) = c.begin(result, now) {
             self.entry.outcome = Some((c.request, outcome));
             self.entry.check = None;
@@ -246,11 +246,15 @@ impl Connections {
 
     pub(super) fn entry_disconnected(&mut self) {
         self.entry.admitted = None;
-        if self.entry.check.take().is_some_and(|c| c.saving()) {
-            self.key.unknown_save();
+        self.entry.outcome = None;
+        if let Some(c) = self.entry.check.take() {
+            if c.saving() {
+                self.key.unknown_save();
+            } else if c.origin.strong_count() != 0 {
+                self.entry.outcome = Some((c.request, Outcome::Unverified));
+            }
         }
         self.entry.reconnect = self.entry_retry();
-        self.entry.outcome = None;
     }
 
     pub(super) fn entry_retry(&self) -> bool {
@@ -287,9 +291,10 @@ impl Connections {
         if c.saving() {
             self.unclear();
         } else {
-            let request = c.request;
+            let refusal =
+                (c.origin.strong_count() != 0).then_some((c.request, Outcome::Unverified));
             self.retire_key();
-            self.entry.outcome = Some((request, Outcome::Unverified));
+            self.entry.outcome = refusal;
         }
         true
     }

@@ -202,6 +202,28 @@ fn take_loss_and_local_refusals_retire_without_a_begin() {
 }
 
 #[test]
+fn a_take_returning_at_expiry_and_a_lost_pair_before_commit_report_once() {
+    let mut row = Row::new();
+    let (ticket, draft) = row.take();
+    row.model.key_returned(&ticket, draft, row.now + TIMEOUT);
+    assert_eq!(
+        row.model.key_entry().outcome,
+        Some((1, Outcome::Unverified))
+    );
+    assert!(!ticket.live() && row.controls.is_empty());
+    assert!(!row.model.expire_key(row.now + TIMEOUT));
+
+    let mut row = Row::new();
+    let ticket = row.checking();
+    row.model.set_session(None);
+    assert!(!ticket.live() && row.controls.is_empty());
+    assert_eq!(
+        row.model.key_entry().outcome,
+        Some((1, Outcome::Unverified))
+    );
+}
+
+#[test]
 fn leaving_while_the_native_take_is_out_revokes_the_loan() {
     for leave in ["escape", "close", "session", "visit", "target"] {
         let mut row = Row::new();

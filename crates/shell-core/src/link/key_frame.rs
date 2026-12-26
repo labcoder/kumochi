@@ -54,7 +54,7 @@ impl LinkHandle {
             .io
             .link
             .ptr_eq(&std::sync::Arc::downgrade(&self.shared));
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let same = same || self.control_recording.is_some();
         same && session.open()
             && !self.is_quitting()
@@ -69,7 +69,7 @@ impl LinkHandle {
         frame: Lent,
     ) -> bool {
         let pending = Pending { request, by, frame };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(out) = &self.control_recording {
             return self.key_open(session) && pending.queue(&mut QueuedInput::default(), out);
         }
