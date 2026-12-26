@@ -1133,6 +1133,35 @@ fn finish_selection(m: &mut Mounted<nsh_platform_windows::DWriteTextEngine>) {
 
 #[cfg(windows)]
 #[test]
+fn shift_moves_the_dragged_end_of_an_answer_selection() {
+    use nsh_core::keymap::Key;
+
+    let mut m = streaming("First\n\nSecond\n\nThird");
+    finish_selection(&mut m);
+    let native = m.selection.as_ref().unwrap();
+    let x = m.left("Second").0;
+    let y = m.top("Second") + 9.0;
+    native.down(x + 150.0, y);
+    native.drag(x, y);
+    native.up();
+    assert_eq!(native.selected(), "Second");
+    for (key, ctrl, expected) in [
+        (Key::Right, false, "econd"),
+        (Key::Left, false, "Second"),
+        (Key::Down, false, ""),
+        (Key::Up, false, "Second"),
+        (Key::End, false, ""),
+        (Key::Home, false, "Second"),
+        (Key::End, true, "Third"),
+        (Key::Home, true, "First\n\nSecond"),
+    ] {
+        native.shift(key, ctrl);
+        assert_eq!(native.selected(), expected, "{key:?}, ctrl={ctrl}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn a_finished_answer_keeps_a_drag_touching_a_paragraph_edge_or_the_caret() {
     for (from, start, to, end, expected, ending) in [
         ("First", 200.0, "Second", 200.0, "Second", ""),

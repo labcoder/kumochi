@@ -214,10 +214,12 @@ pub(crate) fn brain_path(exe: &std::path::Path) -> std::io::Result<std::path::Pa
 }
 
 /// Whether a link may own its brain as a child as `identity`: only the macOS pair runs first touch
-/// at READY, and only the Dev edition's names keep it away from another edition's data.
+/// at READY, for an edition [`AppleIds::admitted`] allows.
+///
+/// [`AppleIds::admitted`]: kumochi_protocol::constants::AppleIds::admitted
 #[must_use]
 pub fn admits_owned(identity: kumochi_protocol::constants::ProductIdentity) -> bool {
-    cfg!(target_os = "macos") && identity == kumochi_protocol::constants::ProductIdentity::DEV
+    cfg!(target_os = "macos") && kumochi_protocol::constants::AppleIds::admitted(identity).is_some()
 }
 
 #[cfg(not(target_os = "macos"))]

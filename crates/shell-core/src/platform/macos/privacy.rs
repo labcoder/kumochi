@@ -1,15 +1,27 @@
 //! System Settings' Privacy & Security panes, each opened by its fixed link. Opening one changes
 //! no permission: only the person can, there. Apple publishes no list of anchors, and a wrong one
-//! still opens System Settings, so each link here was seen landing on its pane on macOS 26.5.1.
+//! still opens System Settings. Input Monitoring's and the microphone's were seen landing on their
+//! panes on macOS 26.5.1; the other apps' pane wasn't, on any macOS.
 
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
 use super::permission::{Permission, read};
 
+/// A pane with a list of apps, where only the person can add or turn on Kumochi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    InputMonitoring,
+    /// Reading and using other apps, whatever this macOS calls its pane.
+    Control,
+}
+
 /// Input Monitoring's list.
 const INPUT_MONITORING: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
+/// The list of apps that may read and use other apps.
+const CONTROL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 /// The Microphone pane's switches.
 const MICROPHONE: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
@@ -21,10 +33,12 @@ pub(crate) fn open(link: &str) -> bool {
         .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
 }
 
-/// Opens Input Monitoring's list, where only the person can add or turn on Kumochi. False when
-/// nothing opened.
-pub fn open_input_monitoring() -> bool {
-    open(INPUT_MONITORING)
+/// Opens `pane`'s list. False when nothing opened.
+pub fn open_pane(pane: Pane) -> bool {
+    open(match pane {
+        Pane::InputMonitoring => INPUT_MONITORING,
+        Pane::Control => CONTROL,
+    })
 }
 
 /// Opens the Microphone pane only while access reads denied afresh, where the person's switch is

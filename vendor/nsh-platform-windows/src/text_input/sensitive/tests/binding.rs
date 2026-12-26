@@ -260,7 +260,7 @@ fn a_retired_mount_cannot_follow_a_new_editor_in_the_same_window() {
     let empty = editor.sensitive.get().unwrap();
     assert!(!empty.shown && !empty.filled && empty.epoch > shown.epoch);
     assert!(matches!(
-        WindowsEditors.take_if(ticket(161, shown), &|| true),
+        WindowsEditors.read_fixture(ticket(161, shown), Some(&|| true)),
         Err(Refused::Stale)
     ));
     assert!(!crate::access::activate(&s, &eye));
@@ -280,7 +280,7 @@ fn a_retired_mount_cannot_follow_a_new_editor_in_the_same_window() {
     assert_eq!(accepted, ticket(161, filled));
     assert!(
         WindowsEditors
-            .take_if(accepted, &|| true)
+            .read_fixture(accepted, Some(&|| true))
             .unwrap()
             .0
             .as_str()
@@ -390,7 +390,7 @@ fn submit_down_during_a_queued_paste_is_spent_even_if_it_drains_before_up() {
     assert_eq!(epoch, old.epoch);
     assert_eq!(lease.strong_count(), 1);
     assert!(matches!(
-        WindowsEditors.take_if(ticket(161, old), &|| true),
+        WindowsEditors.read_fixture(ticket(161, old), Some(&|| true)),
         Err(Refused::Stale)
     ));
     let filled = WindowsEditors
@@ -403,7 +403,7 @@ fn submit_down_during_a_queued_paste_is_spent_even_if_it_drains_before_up() {
     assert!(s.take_events().is_empty());
     assert_eq!(owner.submission.get(), None);
     assert!(matches!(
-        WindowsEditors.take_if(ticket(161, old), &|| true),
+        WindowsEditors.read_fixture(ticket(161, old), Some(&|| true)),
         Err(Refused::Stale)
     ));
     point_at(&s, 220., PointerKind::Down);
@@ -415,7 +415,9 @@ fn submit_down_during_a_queued_paste_is_spent_even_if_it_drains_before_up() {
     ));
     let submitted = owner.submission.take().unwrap();
     assert_eq!(submitted, ticket(161, filled));
-    let (taken, empty) = WindowsEditors.take_if(submitted, &|| true).unwrap();
+    let (taken, empty) = WindowsEditors
+        .read_fixture(submitted, Some(&|| true))
+        .unwrap();
     assert!(taken.as_str() == "b");
     assert!(!empty.filled);
     blur_all(&s);
@@ -472,7 +474,9 @@ fn an_accepted_submit_blocks_a_queued_show_and_a_new_paste() {
     assert!(owner.receipt.borrow().is_none());
     assert!(s.take_events().is_empty());
     let submitted = owner.submission.take().unwrap();
-    let (taken, _) = WindowsEditors.take_if(submitted, &|| true).unwrap();
+    let (taken, _) = WindowsEditors
+        .read_fixture(submitted, Some(&|| true))
+        .unwrap();
     assert!(taken.as_str() == MARKER);
     blur_all(&s);
 }
@@ -549,7 +553,7 @@ fn submitting_a_shown_draft_masks_before_the_wake_and_spends_the_new_ticket() {
         let log = s.take_events();
         let hidden = crate::access::activate(&s, &eye);
         let (taken, empty) = WindowsEditors
-            .take_if(accepted, &|| owner.submission.get() == Some(accepted))
+            .read_fixture(accepted, Some(&|| owner.submission.get() == Some(accepted)))
             .unwrap();
         assert!(taken.as_str() == MARKER);
         assert!(!hidden && !empty.shown && !empty.filled);
@@ -570,7 +574,7 @@ fn submitting_a_shown_draft_masks_before_the_wake_and_spends_the_new_ticket() {
             }
         );
         assert!(matches!(
-            WindowsEditors.take_if(accepted, &|| true),
+            WindowsEditors.read_fixture(accepted, Some(&|| true)),
             Err(Refused::Stale)
         ));
         blur_all(&s);
@@ -594,13 +598,20 @@ fn a_masked_submit_cannot_take_an_edit_made_after_acceptance() {
     let current = heard(&s, &mut Log::new(), 161);
     assert!(current.filled && !current.shown && current.epoch > original.epoch);
     assert!(matches!(
-        WindowsEditors.take_if(original, &|| true),
+        WindowsEditors.read_fixture(original, Some(&|| true)),
         Err(Refused::Stale)
     ));
     assert!(crate::access::activate(&s, &s.view(166).unwrap()));
     let fresh = owner.submission.take().unwrap();
     assert_eq!(fresh, ticket(161, current));
-    assert!(WindowsEditors.take_if(fresh, &|| true).unwrap().0.as_str() == "zq7Kxb");
+    assert!(
+        WindowsEditors
+            .read_fixture(fresh, Some(&|| true))
+            .unwrap()
+            .0
+            .as_str()
+            == "zq7Kxb"
+    );
     blur_all(&s);
 }
 
@@ -922,13 +933,13 @@ fn guarded_access_needs_the_original_host_and_a_live_permit_at_mutation() {
     assert_eq!(WindowsEditors.fill(t, &extra), Err(Refused::Stale));
     owner.host.set(false);
     assert!(matches!(
-        WindowsEditors.take_if(t, &|| true),
+        WindowsEditors.read_fixture(t, Some(&|| true)),
         Err(Refused::Stale)
     ));
     owner.host.set(true);
     let once = Cell::new(true);
     assert!(matches!(
-        WindowsEditors.take_if(t, &|| once.replace(false)),
+        WindowsEditors.read_fixture(t, Some(&|| once.replace(false))),
         Err(Refused::Stale)
     ));
     paste(&s, &field, &input_of(&field).unwrap());
@@ -958,11 +969,13 @@ fn guarded_access_needs_the_original_host_and_a_live_permit_at_mutation() {
         WindowsEditors.fill_if(blurred, &extra, &|| true),
         Err(Refused::Stale)
     );
-    let (taken, empty) = WindowsEditors.take_if(blurred, &|| true).unwrap();
+    let (taken, empty) = WindowsEditors
+        .read_fixture(blurred, Some(&|| true))
+        .unwrap();
     assert!(taken.as_str() == MARKER);
     assert!(!empty.filled && !empty.shown);
     assert!(matches!(
-        WindowsEditors.take_if(blurred, &|| true),
+        WindowsEditors.read_fixture(blurred, Some(&|| true)),
         Err(Refused::Stale)
     ));
     assert!(
@@ -1155,7 +1168,7 @@ fn eye_requires_matching_presentation_and_revoked_draft_cannot_return() {
     assert!(!input.sensitive.get().unwrap().shown);
     assert!(input.drawn.borrow().is_none());
     assert!(matches!(
-        WindowsEditors.take_if(ticket(161, revealed), &|| true),
+        WindowsEditors.read_fixture(ticket(161, revealed), Some(&|| true)),
         Err(Refused::Stale)
     ));
     sync(&s);

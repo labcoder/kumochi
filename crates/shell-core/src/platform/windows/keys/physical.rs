@@ -214,6 +214,17 @@ impl Physical {
         TalkHeld([down(CONTROL), down(ALT), None, None])
     }
 
+    /// Which of `held` are still down.
+    pub(super) fn still_down(&self, held: TalkHeld) -> TalkHeld {
+        let down = |&id: &PhysicalKey| {
+            let mut banks = self.devices.iter().enumerate();
+            banks.any(|(bank, device)| {
+                (0..512).any(|slot| device.held(slot) && identity(bank, slot) == id)
+            })
+        };
+        TalkHeld(held.0.map(|key| key.filter(down)))
+    }
+
     pub(super) fn shortcut_key(&self, handle: HANDLE, slot: u16) -> Option<PhysicalKey> {
         let bank = self.devices.iter().position(|d| d.handle == Some(handle))?;
         (slot < 512).then(|| identity(bank, slot))

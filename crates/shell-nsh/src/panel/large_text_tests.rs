@@ -16,7 +16,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
-use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen, Witness};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{
@@ -146,6 +146,25 @@ fn rate_read() -> FrameRateDisplay {
     }
 }
 
+/// Input Monitoring's row, read off with only System Settings left.
+fn keys_off() -> GrantRow {
+    GrantRow {
+        grant: Grant::Keys,
+        state: RowState {
+            seen: Seen {
+                access: Access::Off,
+                offer: Offer::Settings,
+            },
+            failed: false,
+            witness: Witness::None,
+            revision: 1,
+            prompt: false,
+            open: None,
+        },
+        reopen: false,
+    }
+}
+
 fn settings() -> Settings {
     const BYTES: [u64; 2] = [670_478_772, 65_051_089];
     let (_, other) = SHOWN.get();
@@ -160,12 +179,10 @@ fn settings() -> Settings {
     let settings = Settings::new(crate::platform::shortcut_section);
     settings.appearance.drawable.set(Backdrop::Blurred);
     settings.connections.set(Projection {
-        rows: rows(if KEYED.take() {
-            KeyView::Ready
-        } else {
-            KeyView::Missing
-        }),
+        rows: rows(),
         inline: other.then_some(Inline {
+            removal: kumochi_shell_core::key_paste::Removal::None,
+            failure: None,
             view: KeyView::Missing,
             revision: None,
             attempt: None,
@@ -219,20 +236,7 @@ fn settings() -> Settings {
             failed: false,
         },
         grants: Arc::new(GrantsDisplay {
-            rows: vec![GrantRow {
-                grant: Grant::Keys,
-                state: RowState {
-                    seen: Seen {
-                        access: Access::Off,
-                        offer: Offer::Settings,
-                    },
-                    failed: false,
-                    revision: 1,
-                    prompt: false,
-                    open: None,
-                },
-                reopen: false,
-            }],
+            rows: vec![keys_off()],
             ..GrantsDisplay::default()
         }),
         ..Screen::default()
@@ -316,7 +320,7 @@ fn open_picker() -> PickerShown {
 }
 
 /// Every provider's row before anyone signs in, each with its button, and the key's in `key`.
-fn rows(key: KeyView) -> [kumochi_shell_core::connections::Row; 4] {
+fn rows() -> [kumochi_shell_core::connections::Row; 4] {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(1));
@@ -332,7 +336,11 @@ fn rows(key: KeyView) -> [kumochi_shell_core::connections::Row; 4] {
         LinkEvent::Connections {
             generation: 1,
             view: ConnectionsView {
-                anthropic: key,
+                anthropic: if KEYED.take() {
+                    KeyView::Ready
+                } else {
+                    KeyView::Missing
+                },
                 anthropic_revision: Some(1),
                 claude_code: ClaudeCodeView::NotFound,
             },

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_channel::Sender;
-use kumochi_protocol::constants::{self, ParentBoundStart, ProductIdentity, StartMode};
+use kumochi_protocol::constants::{self, AppleIds, ParentBoundStart, ProductIdentity, StartMode};
 use kumochi_protocol::message::{
     ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug, Narration,
 };
@@ -401,13 +401,13 @@ impl Drop for Hold {
     }
 }
 
-/// Reads the flags only in the Dev build. Release has packaging IDs but is not admitted. Anything
+/// Reads the flags only in an edition [`AppleIds::admitted`] allows on the Mac. Anything
 /// else is the brain's 69 for unsupported; with no log before first touch, a bad flag ends 1 unlogged.
 fn admit(
     identity: ProductIdentity,
     launch: Result<Launch, LaunchError>,
 ) -> Result<Launch, ExitCode> {
-    if identity != ProductIdentity::DEV {
+    if AppleIds::admitted(identity).is_none() {
         return Err(ExitCode::from(super::UNSUPPORTED));
     }
     launch.map_err(|_| ExitCode::FAILURE)

@@ -20,6 +20,11 @@ pub(super) mod clip;
 pub(super) mod clipboard;
 #[expect(
     unsafe_code,
+    reason = "reads and asks for the permission to use other apps through the accessibility API"
+)]
+pub mod control;
+#[expect(
+    unsafe_code,
     reason = "reads Quartz's display list and watches AppKit's display changes"
 )]
 pub mod desktop;

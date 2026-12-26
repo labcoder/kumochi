@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::key_submission::{FRAME_LEN, draft_region};
 use kumochi_protocol::message::{KeyCheckFailure, KeyCheckOutcome, KeyRejection, KeyView};
 use kumochi_shell_core::connections::{Action, ActionKind, Provider, Row, Status};
-use kumochi_shell_core::key_paste::rejection_reason;
+use kumochi_shell_core::key_paste::{PasteFailure, Removal, rejection_reason};
 use kumochi_shell_core::platform::clipboard::{
     KeyClipboardRead, MAX_KEY_CLIPBOARD_BYTES, key_paste_admitted,
 };
@@ -75,7 +75,37 @@ struct Editor {
     reading: Signal<bool>,
     busy: Memo<bool>,
     checking: Stored<Option<u64>>,
+    feedback: Feedback,
+}
+
+#[derive(Clone, Copy)]
+struct Feedback {
+    owner: Owner,
+    retry: Signal<u64>,
     error: Signal<Option<(u64, Text)>>,
+}
+
+impl Feedback {
+    fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            retry: signal(0),
+            error: signal(None),
+        }
+    }
+
+    fn flash(self, reason: Text) {
+        let error = Some((sensitive::next_epoch(), reason));
+        self.error.set(error);
+        self.owner.run(|| {
+            drop(spawn(async move {
+                timer(Duration::from_secs(10)).await;
+                if self.error.get_untracked() == error {
+                    self.error.set(None);
+                }
+            }));
+        });
+    }
 }
 
 struct Paste<T> {
@@ -257,7 +287,7 @@ impl Request {
 }
 
 impl Editor {
-    fn new(busy: Memo<bool>) -> Self {
+    fn new(busy: Memo<bool>, feedback: Feedback) -> Self {
         Self {
             field: element_ref(),
             eye: element_ref(),
@@ -273,7 +303,7 @@ impl Editor {
             reading: signal(false),
             busy,
             checking: stored(None),
-            error: signal(None),
+            feedback,
         }
     }
 
@@ -381,25 +411,28 @@ impl Editor {
     }
 
     fn observe(self, state: SensitiveState) {
-        if state.epoch == 0
-            || self
-                .observed
-                .get_untracked()
-                .is_some_and(|s| s.epoch >= state.epoch)
-        {
+        let old = self.observed.get_untracked();
+        if state.epoch == 0 || old.is_some_and(|s| s.epoch >= state.epoch) {
             return;
         }
-        let replaced = self
-            .observed
-            .get_untracked()
-            .is_some_and(|s| s.visit != state.visit);
+        let replaced = old.is_some_and(|s| s.visit != state.visit);
         if self.reading.get_untracked() || state.filled || replaced {
             self.reading.set(false);
             self.pending.replace(None);
         }
         if state.filled || replaced {
             self.checking.replace(None);
-            self.error.set(None);
+            self.feedback.error.set(None);
+        }
+        if replaced && !state.filled {
+            self.ready.set(false);
+            if self.binding.get().is_none_or(|b| b.live()) {
+                if old.is_some_and(|s| s.filled) {
+                    self.feedback.flash(Text::AnthropicTryAgain);
+                }
+                self.feedback.retry.set(state.visit);
+            }
+            return;
         }
         self.observed.set(Some(state));
         let presented = self.presented.get();
@@ -511,7 +544,6 @@ impl Editor {
         let current = state.map_or(original, |empty| {
             !empty.filled
                 && !empty.shown
-                && observed.is_some_and(|s| s.visit == empty.visit)
                 && empty.epoch > request.ticket.epoch
                 && (original || observed == Some(empty))
         });
@@ -526,36 +558,26 @@ impl Editor {
                 }
             }));
         }
-        self.flash(request.ticket.epoch, reason);
+        self.feedback.flash(reason);
         true
-    }
-
-    fn flash(self, id: u64, reason: Text) {
-        let error = Some((id, reason));
-        self.error.set(error);
-        drop(spawn(async move {
-            timer(Duration::from_secs(10)).await;
-            if self.error.get_untracked() == error {
-                self.error.set(None);
-            }
-        }));
     }
 
     fn outcome(self, attempt: Option<(u64, KeyCheckOutcome)>) {
         use KeyCheckOutcome::{Checked, Failed, ReadyToSubmit, Rejected, Unverified};
         match attempt {
             Some((id, ReadyToSubmit | Checked)) => {
-                self.error.set(None);
+                self.feedback.error.set(None);
                 self.checking.replace(Some(id));
             }
             Some((id, outcome)) if self.checking.get() == Some(id) => {
                 self.checking.replace(None);
                 match outcome {
-                    Rejected(reason) => self.flash(id, rejection_reason(reason)),
-                    Unverified
+                    Rejected(KeyRejection::Credit | KeyRejection::RateLimited)
+                    | Unverified
                     | Failed(KeyCheckFailure::Changed | KeyCheckFailure::Unavailable) => {
-                        self.flash(id, Text::AnthropicTryAgain);
+                        self.feedback.flash(Text::AnthropicTryAgain);
                     }
+                    Rejected(reason) => self.feedback.flash(rejection_reason(reason)),
                     _ => {}
                 }
             }
@@ -631,21 +653,6 @@ pub(super) fn row(
     let strings = catalog();
     let (owner, exposed) = mount;
     let admission = computed(move || projection.with(|p| p.admission.clone()));
-    let notice = computed(move || {
-        row.with(|row| {
-            row.notice
-                .filter(|n| matches!(n, Text::AnthropicRemoveChanged | Text::AccountSendFailed))
-        })
-    });
-    let removal = computed(move || {
-        row.with(|row| {
-            matches!(
-                row.heading,
-                Text::AnthropicRemoving | Text::AnthropicRemovePending
-            )
-            .then_some(row.heading)
-        })
-    });
     let offered = move || {
         let (mut offered, recovery) =
             row.with(|row| (row.actions.clone(), row.status == Status::Failed));
@@ -676,24 +683,33 @@ pub(super) fn row(
                 let visit = visit.clone();
                 let send = send.clone();
                 dynamic(move || {
-                    entry(
-                        projection,
-                        removal,
-                        visit.clone(),
-                        admission.get(),
-                        owner,
-                        send.clone(),
-                    )
+                    let feedback = Feedback::new();
+                    let session = admission.get();
+                    let visit = visit.clone();
+                    let send = send.clone();
+                    dynamic(move || {
+                        feedback.retry.get();
+                        entry(
+                            projection,
+                            feedback,
+                            visit.clone(),
+                            session.clone(),
+                            owner,
+                            send.clone(),
+                        )
+                    })
                 })
             },
         ))
-        .child(
-            view()
-                .child(dynamic(move || {
-                    view().children(notice.get().map(|n| muted(catalog().get(n))))
-                }))
-                .child(actions(Provider::ClaudeKey, offered, press)),
-        )
+        .child(when(
+            move || {
+                mode == Mode::Welcome
+                    && projection
+                        .with(|p| p.inline.is_some_and(|key| key.removal == Removal::Retry))
+            },
+            || muted(catalog().get(Text::AccountRetryInSettings)),
+        ))
+        .child(actions(Provider::ClaudeKey, offered, press))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -704,26 +720,34 @@ struct Indication {
     disabled: bool,
 }
 
-fn indication(key: Inline, removal: Option<Text>) -> Indication {
+fn indication(key: Inline) -> Indication {
     use KeyCheckOutcome::{Checked, Committed, Failed, PairUnsupported, ReadyToSubmit};
     let outcome = key.attempt.map(|(_, outcome)| outcome);
-    let pending = removal.or(match outcome {
-        Some(ReadyToSubmit | Checked) => Some(Text::AnthropicChecking),
-        Some(Failed(KeyCheckFailure::Unknown)) => Some(Text::AnthropicCheckingSaved),
-        Some(Committed(revision)) if key.revision != Some(revision) => {
-            Some(Text::AnthropicCheckingSaved)
-        }
-        _ => None,
-    });
+    let pending = match key.removal {
+        Removal::Waiting => Some(Text::AnthropicRemoving),
+        Removal::Retry => Some(Text::AnthropicRemovePending),
+        Removal::None => match outcome {
+            Some(ReadyToSubmit | Checked) => Some(Text::AnthropicChecking),
+            Some(Failed(KeyCheckFailure::Unknown)) => Some(Text::AnthropicCheckingSaved),
+            Some(Committed(revision)) if key.revision != Some(revision) => {
+                Some(Text::AnthropicCheckingSaved)
+            }
+            _ => None,
+        },
+    };
     let unavailable = outcome == Some(PairUnsupported) || key.view == KeyView::UnsupportedPlatform;
     let dots =
         pending.is_none() && matches!(key.revision, Some(1..)) && key.view != KeyView::Missing;
-    let note = match key.view {
-        _ if unavailable => Some(Text::AnthropicEntryUnavailable),
-        KeyView::Checking => Some(Text::AnthropicChecking),
-        KeyView::Unconfirmed => Some(Text::AnthropicUnconfirmed),
-        KeyView::Rejected(reason) => Some(rejection_reason(reason)),
-        _ => None,
+    let note = match key.failure {
+        Some(PasteFailure::RemovalChanged) => Some(Text::AnthropicRemoveChanged),
+        Some(PasteFailure::Offline) => Some(Text::AccountSendFailed),
+        _ => match key.view {
+            _ if unavailable => Some(Text::AnthropicEntryUnavailable),
+            KeyView::Checking => Some(Text::AnthropicChecking),
+            KeyView::Unconfirmed => Some(Text::AnthropicUnconfirmed),
+            KeyView::Rejected(reason) => Some(rejection_reason(reason)),
+            _ => None,
+        },
     };
     Indication {
         dots,
@@ -735,22 +759,25 @@ fn indication(key: Inline, removal: Option<Text>) -> Indication {
 
 fn entry(
     projection: Signal<Projection>,
-    removal: Memo<Option<Text>>,
+    feedback: Feedback,
     visit: Visit,
     admission: Option<Admission>,
     owner: Stored<Option<Arc<()>>>,
     send: impl Fn(Input) + 'static,
 ) -> impl IntoElement {
     let inline = computed(move || projection.with(|p| p.inline));
-    let status = computed(move || inline.get().map(|key| indication(key, removal.get())));
-    let editor = Editor::new(computed(move || status.get().is_none_or(|s| s.disabled)));
+    let status = computed(move || inline.get().map(indication));
+    let editor = Editor::new(
+        computed(move || status.get().is_none_or(|s| s.disabled)),
+        feedback,
+    );
     let attempt = computed(move || inline.get().and_then(|k| k.attempt));
     effect(move || editor.outcome(attempt.get()));
     if let Some(admission) = admission {
         editor.bind(visit, admission, owner, send);
     }
     let filled = move || editor.observed.get().is_some_and(|s| s.filled);
-    let standing = move || !filled() && editor.error.get().is_none();
+    let standing = move || !filled() && feedback.error.get().is_none();
     let dots = computed(move || standing() && status.get().is_some_and(|s| s.dots));
     let verified = computed(move || standing() && status.get().is_some_and(|s| s.verified));
     let controls = controls(editor, dots, verified, filled);
@@ -762,7 +789,7 @@ fn entry(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(dynamic(move || {
-                    if let Some((_, reason)) = editor.error.get() {
+                    if let Some((_, reason)) = feedback.error.get() {
                         return muted(catalog().get(reason))
                             .text_color(|| theme().destructive)
                             .into_element();
@@ -823,7 +850,7 @@ fn controls(
         .rounded_md()
         .border_1()
         .border_color(move || {
-            if editor.error.get().is_some() {
+            if editor.feedback.error.get().is_some() {
                 theme().destructive
             } else {
                 theme().input

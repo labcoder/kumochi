@@ -249,6 +249,7 @@ pub(crate) fn launch_with(
     configure: impl FnOnce(&mut Command),
 ) -> Result<Child> {
     let mut command = Command::new(exe);
+    command.stdout(Stdio::null());
     configure(&mut command);
     Ok(folders
         .apply(&mut command)
@@ -256,7 +257,6 @@ pub(crate) fn launch_with(
         .arg(format!("--quit-after-ms={quit_after_ms}"))
         .creation_flags(NORMAL_PRIORITY_CLASS.0)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?)
 }

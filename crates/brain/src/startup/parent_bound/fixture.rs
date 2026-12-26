@@ -116,6 +116,8 @@ pub(super) struct Scripted<'a> {
     lose: Option<(LoseAt, ShellProcess)>,
     settings: bool,
     helpers: Option<HelpersGate>,
+    #[cfg(test)]
+    speech: Option<(crate::StartMode, super::gate::SpeechStart)>,
 }
 
 impl<'a> Scripted<'a> {
@@ -141,6 +143,8 @@ impl<'a> Scripted<'a> {
             lose: None,
             settings: true,
             helpers: None,
+            #[cfg(test)]
+            speech: None,
         };
         (pre, holding)
     }
@@ -257,6 +261,11 @@ impl Prerequisites for Scripted<'_> {
         self.calls.push("containment");
         Ok(self.helpers.take())
     }
+
+    #[cfg(test)]
+    fn speech_start(&mut self) -> Option<(crate::StartMode, super::gate::SpeechStart)> {
+        self.speech.take()
+    }
 }
 
 impl Scripted<'_> {
@@ -299,6 +308,8 @@ pub(crate) struct Script {
     /// The helpers' gate the containment stage hands the root, a platform test's real one.
     pub(crate) helpers: Option<HelpersGate>,
     #[cfg(test)]
+    pub(crate) speech: Option<(crate::StartMode, super::gate::SpeechStart)>,
+    #[cfg(test)]
     pub(crate) erase: Option<super::EraseProfile>,
 }
 
@@ -323,6 +334,7 @@ pub(crate) async fn run_on_fixtures<S: InstanceStore, P: AdmissionPair>(
     #[cfg(test)]
     {
         pre.erase = script.erase;
+        pre.speech = script.speech;
     }
     match script.hold {
         Some(hold) => hold.send(holding).expect("the test takes the hold"),

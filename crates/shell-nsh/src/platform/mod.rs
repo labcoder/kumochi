@@ -160,7 +160,7 @@ use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, Release
 use kumochi_protocol::message::{GestureId, ModelChoice, Narration};
 use kumochi_shell_core::grants::place::Area;
 use kumochi_shell_core::grants::{
-    AttemptId, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
+    AttemptId, ControlPane, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
 };
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
@@ -360,6 +360,9 @@ pub(crate) trait Dock {
 
     /// Shows the dock as the pump wants it.
     fn present(want: Presentation);
+
+    /// The placed pill's style is visible. Only the Windows start-up gate times this.
+    fn pill_visible() {}
 
     /// Fits the placed dock to what it is sized for, once that changed, or as soon as the pointer
     /// lets go of it. No display change is told. On the UI thread.
@@ -591,8 +594,13 @@ pub(crate) enum GrantReport {
 /// once and does its work on the backend's own thread, never the UI or engine thread.
 pub(crate) trait Grants {
     /// What this system puts behind a permission it can read and ask for. With none the pump has
-    /// no rows, so nothing below is ever called.
+    /// no rows, so of what's below only `control_pane` is ever called.
     const GATED: &'static [Grant] = &[];
+
+    /// What this system calls the pane that holds the permission to use other apps.
+    fn control_pane() -> ControlPane {
+        ControlPane::default()
+    }
 
     /// Reads `grant` without prompting, and tells `Read` for the newest read of that grant; one
     /// a newer read replaced tells nothing.

@@ -1439,6 +1439,23 @@ async fn a_launch_owns_its_pipe_name() {
     assert_eq!(questions(&base), 1);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn revocation_during_setup_cannot_start_a_question() {
+    let base = Base::new("launch-revoked-after-folder");
+    let lane = found(&base, "deaf").await;
+    let (mut start, mut launch) = admit(question(Duration::from_secs(20))).unwrap();
+    let (paused, barrier) = barrier();
+    start.hooks.folder = Some(paused);
+    queue(&lane, start);
+    assert!(barrier.reached_within(WAIT));
+    launch.lease().revoke();
+    barrier.release();
+    assert_eq!(failed(&mut launch).await, LaunchFailed::Revoked);
+    assert_eq!(end(launch).await, Teardown::Done);
+    assert_eq!(questions(&base), 0);
+}
+
 /// S18: a second lane on the same base, as a second brain has, never touches a live launch.
 #[cfg(windows)]
 #[tokio::test]

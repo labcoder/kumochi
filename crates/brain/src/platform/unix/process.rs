@@ -20,9 +20,12 @@ use crate::platform::macos::leaf::channel::{ADMISSION_FD, ADMIT_WAIT, Channel, L
 use crate::platform::process::{ChildPipes, Container, LeafLaunch};
 
 /// How often a wait looks at a child again.
-const POLL: Duration = Duration::from_millis(10);
+pub(in crate::platform) const POLL: Duration = Duration::from_millis(10);
 /// How long [`Job::terminate`] waits for its children to be reaped.
-const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(in crate::platform) const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[cfg(test)]
+pub(in crate::platform) mod claude;
 
 /// A worker the Group tier may start: the brain's own image with the one argument naming its role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -616,7 +619,7 @@ fn classify(waited: libc::pid_t, status: libc::c_int, errno: libc::c_int) -> Opt
 
 /// Whether anything but this job could reap its children: SIGCHLD ignored or handled,
 /// `SA_NOCLDWAIT`, or a disposition that can't be read.
-fn auto_reaps() -> bool {
+pub(in crate::platform) fn auto_reaps() -> bool {
     #[cfg(test)]
     if faults::REAPS_ITSELF.get() {
         return true;

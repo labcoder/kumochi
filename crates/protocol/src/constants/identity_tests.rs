@@ -204,6 +204,16 @@ fn mac_packaging_names_are_pinned_and_do_not_overlap() {
 }
 
 #[test]
+fn only_dev_is_admitted_on_the_mac() {
+    assert_eq!(
+        AppleIds::admitted(ProductIdentity::DEV),
+        Some(AppleIds::DEV)
+    );
+    assert_eq!(AppleIds::admitted(ProductIdentity::RELEASE), None);
+    assert_eq!(AppleIds::admitted(ProductIdentity::GATE), None);
+}
+
+#[test]
 fn each_edition_has_its_own_voice_container() {
     assert_eq!(
         [
