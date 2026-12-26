@@ -1,4 +1,4 @@
-//! The dormant Mac speech leaf, with no runtime, profile or model.
+//! The dormant Mac speech leaf, with no profile or model.
 
 use std::fs::File;
 use std::io;
@@ -13,6 +13,7 @@ use rustix::fs::{Mode, OFlags, openat};
 use tokio::sync::oneshot;
 
 use super::leaf::{admit, channel};
+use super::speech_package::Package;
 use crate::ParentBoundError::{self, Incomplete, Refused, Unsupported};
 use crate::platform::unix::process::LeafRole;
 use crate::platform::{LeafLaunch, admits_parent_bound};
@@ -27,12 +28,12 @@ pub const CHECK_ARG: &str = "--speech-leaf-check";
 pub const CONTROL_FD: i32 = channel::ADMISSION_FD;
 /// The empty control cannot stand in for a successful package check.
 pub const RECEIPT: &str = if cfg!(feature = "speech-leaf-libraries") {
-    "Authenticated; Unloaded; reaped; start-to-admitted-us="
+    "Loaded; Unloaded; reaped; start-to-admitted-us="
 } else {
     "Unloaded; reaped; start-to-admitted-us="
 };
 
-/// Serves one empty unload, but only after the Darwin admission has yielded a seat.
+/// Serves one no-model unload, after admission and the selected package check.
 ///
 /// # Errors
 /// Framing or transport failure after admission. A refused admission exits without serving.
@@ -42,7 +43,10 @@ pub fn serve_leaf(socket: OwnedFd) -> Result<(), FrameError> {
     }
     let seat = admit(LeafRole::Speech, socket);
     crate::speech::fixture::serve(&mut io::stdin().lock(), &mut io::stdout().lock(), || {
-        !cfg!(feature = "speech-leaf-libraries") || seat.authenticate_speech()
+        if cfg!(feature = "speech-leaf-libraries") {
+            Package::authenticate(&seat)?.load()?;
+        }
+        Ok(())
     })
 }
 
