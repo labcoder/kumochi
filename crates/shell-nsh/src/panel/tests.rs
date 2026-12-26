@@ -1055,7 +1055,8 @@ impl Component for PanelWindow {
         let mut dock =
             DockGeometry::new(Position::TopCenter, [0, 0, 1600, 900], 1.0, None).expect("dock");
         dock.panel = Some(1);
-        let reveal = Reveal::new(signal(Some(dock)), None);
+        let geometry = signal(Some(dock));
+        let reveal = Reveal::new(geometry, None);
         effect(move || PANEL_REST.set(reveal.panel_at_rest()));
         let panel = Panel::make(
             send,
@@ -1065,7 +1066,15 @@ impl Component for PanelWindow {
             None,
             ViewState::new(),
         );
-        panel.presentation.expect("presentation").1.set(Some(1));
+        let (_, shown) = panel.presentation.expect("presentation");
+        shown.set(dock.panel);
+        let reopen = nsh_core::element::next_frame();
+        spawn(async move {
+            reopen.await;
+            dock.panel = Some(2);
+            shown.set(dock.panel);
+            geometry.set(Some(dock));
+        });
         panel.content(1)
     }
 }
@@ -1803,6 +1812,7 @@ fn the_panel_trail_wakes_on_pointer_entry_and_rests_on_exit() {
     for (event, rest) in [
         (EventKind::MouseEnter, false),
         (EventKind::MouseLeave, true),
+        (EventKind::MouseEnter, false),
     ] {
         assert!(core.component_event(
             root,
@@ -1811,6 +1821,11 @@ fn the_panel_trail_wakes_on_pointer_entry_and_rests_on_exit() {
         ));
         assert_eq!(PANEL_REST.get(), rest);
     }
+    next_frame(&mut core);
+    assert!(
+        PANEL_REST.get(),
+        "a missed leave cannot keep the next opening awake"
+    );
 }
 
 #[test]

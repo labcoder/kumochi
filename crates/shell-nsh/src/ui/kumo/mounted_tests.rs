@@ -796,35 +796,40 @@ fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
 #[test]
 fn a_cold_peek_never_mounts_plain_art_while_awaiting_its_first_shaded_frame() {
     DRAWS.set(false);
-    let (mut peek, first) = mount("quiet:still", &[0, 100]);
-    assert!(layers(&first).is_empty(), "the resting bar has no shader");
-    let mut shader = None;
-    for _ in 0..24 {
-        let items = peek.step();
-        if shader.is_none() && !layers(&items).is_empty() {
-            shader = Some(cloud_layer(&items));
+    for (preset, moves) in [("quiet", true), ("quiet:still", false)] {
+        let (mut peek, first) = mount(preset, &[0, 100]);
+        assert!(layers(&first).is_empty(), "the resting bar has no shader");
+        let mut shader = None;
+        let mut widths = Vec::new();
+        for _ in 0..24 {
+            let items = peek.step();
+            for words in layers(&items).into_iter().flatten() {
+                shader.get_or_insert_with(|| cloud_layer(&items));
+                widths.push(f32::from_bits(words[34]));
+            }
         }
+        assert_eq!(widths.windows(2).any(|w| w[1] > w[0]), moves, "{preset}");
+        let (id, revision) = shader.expect("opening mounted the shader");
+        let payload = peek
+            .core
+            .shader_first_frame(id, revision)
+            .expect("first shaded frame");
+        assert!(peek.core.component_event(id, EventKind::Ready, &payload));
+        for _ in 0..40 {
+            let items = peek.step();
+            assert!(
+                !items.iter().any(|i| matches!(i, MountItem::Create { .. })),
+                "the open peek must not mount a temporary plain cloud"
+            );
+            assert!(
+                !items
+                    .iter()
+                    .any(|i| matches!(i, MountItem::Delete { id: gone } if *gone == id))
+            );
+        }
+        assert_eq!(peek.core.next_task_timer().is_some(), moves, "{preset}");
+        assert!(!peek.core.wants_frame());
     }
-    let (id, revision) = shader.expect("opening mounted the shader");
-    let payload = peek
-        .core
-        .shader_first_frame(id, revision)
-        .expect("first shaded frame");
-    assert!(peek.core.component_event(id, EventKind::Ready, &payload));
-    for _ in 0..40 {
-        let items = peek.step();
-        assert!(
-            !items.iter().any(|i| matches!(i, MountItem::Create { .. })),
-            "the open peek must not mount a temporary plain cloud"
-        );
-        assert!(
-            !items
-                .iter()
-                .any(|i| matches!(i, MountItem::Delete { id: gone } if *gone == id))
-        );
-    }
-    assert_eq!(peek.core.next_task_timer(), None);
-    assert!(!peek.core.wants_frame());
 }
 
 #[test]
