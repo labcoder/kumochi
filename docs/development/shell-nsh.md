@@ -2415,6 +2415,25 @@ can span a split at a blank line, so marks inside it may format while writing. R
 links and footnotes defined in another range may stay literal. Stop and completion hand the
 original source to the usual reader with the same row key for the final interpretation.
 
+The selectable view keeps the answer part's identity across that change and its move to
+stored history. The Markdown component owns new text nodes, so the pin's usual rule
+(a selection ends with either endpoint node) would lose the highlight. For this view only,
+both desktops give `SelectionModel::reconcile` every text between the ends, even an empty
+cell or a paragraph touched only at its edge. It follows surviving nodes by key, comparing
+replacement text from the start of each node through the last selected UTF-16 offset.
+It allows the writing caret's attachment and final line breaks to disappear, but never
+searches for matching words.
+If a picture replaces selected code, the range stops on the anchor side; if the anchor went away, so does the
+selection. A drag, Shift+arrows and Copy all use that same range.
+
+Link preview cards and the live region for Copy and link feedback stay outside the range.
+The live region stays mounted and announces changes, but never adds a blank line or its
+status to a selection. On Windows,
+once a mouse move selects text, the area holds the drag instead of the text it started on.
+Removing the area still cancels the gesture. The Windows `test-support` hook lets Chat's
+picture tests apply real mount batches and mouse moves to a windowless surface: the model
+alone cannot tell whether a pointer move reaches it or which texts the platform includes.
+
 For a headless comparison, run `cargo test -p kumochi-shell-nsh --locked --profile bundle
 writing_frame_cost -- --ignored --nocapture --test-threads=1` on Windows. The optimized
 Dev profile keeps the assertions required by the Windows test hooks. For a closer release

@@ -1,3 +1,4 @@
+// Modified for Kumochi: keep a selection across an answer's final layout (docs/development/shell-nsh.md).
 //! A selection across the texts of a selectable view (a `View` with
 //! `selectable`, a selectable `TextView`): one range from a point in one text
 //! to a point in another, in document order, as a browser selects across
@@ -526,6 +527,103 @@ impl SelectionModel {
         moved || self.bounds() != before
     }
 
+    /// Native id for a selectable area keyed to one document across renderer changes.
+    pub const RETAIN_SELECTION: &str = "nsh:retain-selection";
+
+    /// A keyed area can replace its renderer while keeping the same document. Compare
+    /// the old views between the ends, in order from the anchor, before the batch releases them.
+    pub fn reconcile(
+        &mut self,
+        area: Option<&str>,
+        texts: &impl SelectionTexts,
+        mut covered: impl DoubleEndedIterator<Item = Option<(u64, Arc<AttributedText>)>>
+        + ExactSizeIterator,
+    ) {
+        let (Some(anchor), Some(focus)) = (self.anchor, self.focus) else {
+            return;
+        };
+        let count = anchor.text.abs_diff(focus.text) + 1;
+        if area != Some(Self::RETAIN_SELECTION) || covered.len() != count {
+            self.texts_changed(texts);
+            return;
+        }
+        let backward = focus < anchor;
+        let locate = |at: usize, key| {
+            if at < texts.len() && Some(texts.key(at)) == key {
+                Some(at)
+            } else {
+                (0..texts.len()).find(|&i| Some(texts.key(i)) == key)
+            }
+        };
+        let surviving = locate(anchor.text, self.keys[0]);
+        if surviving.is_none() && locate(focus.text, self.keys[1]).is_some() {
+            self.clear();
+            return;
+        }
+        let start = surviving.unwrap_or(anchor.text);
+        let mut kept = None;
+        for step in 0..count {
+            let (i, old) = if backward {
+                (start.checked_sub(step), covered.next_back())
+            } else {
+                (start.checked_add(step), covered.next())
+            };
+            let Some(i) = i.filter(|&i| i < texts.len()) else {
+                break;
+            };
+            let Some((key, old)) = old.flatten() else {
+                break;
+            };
+            let first = step == 0;
+            let last = step + 1 == count;
+            let offset = if last {
+                focus.offset
+            } else if backward {
+                0
+            } else {
+                utf16_len(&old.text)
+            };
+            if texts.key(i) != key {
+                if surviving.is_some() {
+                    break;
+                }
+                let new = texts.content(i);
+                let through = if backward { !first } else { !last };
+                let hi = if backward {
+                    anchor.offset
+                } else {
+                    focus.offset
+                };
+                let same = if through {
+                    new == old.text
+                } else {
+                    same_prefix(&old, new, hi)
+                };
+                if !same
+                    || texts.attributed(i).is_some_and(|t| {
+                        t.copy_texts != old.copy_texts || t.has_hidden() || old.has_hidden()
+                    })
+                {
+                    break;
+                }
+            }
+            kept = Some(TextPosition::new(i, offset));
+        }
+        if let Some(end) = kept {
+            if start == anchor.text && end == focus {
+                if surviving.is_none() {
+                    self.anchor = Some(clamp_position(texts, anchor));
+                    self.focus = Some(clamp_position(texts, end));
+                }
+                self.remember(texts);
+            } else {
+                self.select_range(texts, TextPosition::new(start, anchor.offset), end);
+            }
+        } else {
+            self.clear();
+        }
+    }
+
     /// Records the keys of the texts the selection is in.
     fn remember(&mut self, texts: &impl SelectionTexts) {
         let key = |p: Option<TextPosition>| {
@@ -557,29 +655,36 @@ impl SelectionModel {
     /// What each text has selected: its index and UTF-16 range, in order,
     /// only non-empty ranges (what the backend highlights).
     pub fn ranges(&self, texts: &impl SelectionTexts) -> Vec<(usize, Range<u32>)> {
-        let Some((start, end)) = self.bounds() else {
-            return Vec::new();
-        };
-        if texts.is_empty() || start == end {
-            return Vec::new();
-        }
-        let last = end.text.min(texts.len() - 1);
-        (start.text..=last)
-            .filter_map(|i| {
-                let len = utf16_len(texts.content(i));
-                let from = if i == start.text {
-                    start.offset.min(len)
-                } else {
-                    0
-                };
-                let to = if i == end.text {
-                    end.offset.min(len)
-                } else {
-                    len
-                };
-                (from < to).then_some((i, from..to))
-            })
+        self.parts(texts)
+            .filter(|(_, range)| !range.is_empty())
             .collect()
+    }
+
+    /// Every text between the ends, including those with no ink to highlight.
+    pub fn parts(
+        &self,
+        texts: &impl SelectionTexts,
+    ) -> impl ExactSizeIterator<Item = (usize, Range<u32>)> {
+        let (start, end) = self.bounds().unwrap_or_default();
+        let past = if start == end {
+            0
+        } else {
+            (end.text + 1).min(texts.len())
+        };
+        (start.text..past).map(move |i| {
+            let len = utf16_len(texts.content(i));
+            let from = if i == start.text {
+                start.offset.min(len)
+            } else {
+                0
+            };
+            let to = if i == end.text {
+                end.offset.min(len)
+            } else {
+                len
+            };
+            (i, from..to)
+        })
     }
 
     /// The selected text, as a copy gives it: each text's selected part
@@ -2245,6 +2350,24 @@ fn utf16_len(text: &str) -> u32 {
     text.chars().map(|c| c.len_utf16() as u32).sum()
 }
 
+fn same_prefix(old: &AttributedText, new: &str, end: u32) -> bool {
+    if new.starts_with(&old.text[..byte_offset(&old.text, end)]) {
+        return true;
+    }
+    let content = old
+        .text
+        .strip_suffix(crate::ATTACHMENT_CHAR)
+        .filter(|s| {
+            old.attachments
+                .last()
+                .is_some_and(|a| a.index == utf16_len(s))
+        })
+        .unwrap_or(&old.text);
+    content
+        .strip_prefix(new)
+        .is_some_and(|tail| tail.trim_end_matches(['\r', '\n']).is_empty())
+}
+
 /// The UTF-8 index of UTF-16 offset `offset` of `text` (rounded down to a
 /// character, clamped to the end).
 fn byte_offset(text: &str, offset: u32) -> usize {
@@ -3162,6 +3285,89 @@ mod tests {
         assert_eq!(copy_offset(&texts, pos(1, 0)), 13);
         assert_eq!(copy_offset(&texts, pos(1, 3)), 16);
         assert_eq!(copy_offset(&texts, pos(2, 0)), 13 + 21 + 2);
+    }
+
+    fn rebuild(model: &mut SelectionModel, before: &Keyed, after: &Keyed) {
+        let highlights = model.ranges(before).into_iter().map(|(i, _)| {
+            let text = AttributedText {
+                text: before.content(i).into(),
+                ..Default::default()
+            };
+            Some((before.key(i), Arc::new(text)))
+        });
+        model.reconcile(Some(SelectionModel::RETAIN_SELECTION), after, highlights);
+    }
+
+    #[test]
+    fn identical_letters_at_the_same_offset_after_different_words_are_not_selected() {
+        for (from, to, start) in [
+            ("**Tea** no, no, no", "Tea no, no, no", 8),
+            ("flowchart", "Show code", 2),
+        ] {
+            let line = |s, id| Keyed(Fake::new(&[(s, (0.0, 0.0, 200.0, 20.0))]), vec![id]);
+            let before = line(from, 10);
+            let after = line(to, 20);
+            let mut model = SelectionModel::new();
+            model.select_range(&before, pos(0, start), pos(0, start + 2));
+            rebuild(&mut model, &before, &after);
+            assert!(model.text(&after).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_rebuilt_answer_keeps_the_drag_on_the_same_occurrence() {
+        let before = Keyed(column(), vec![10, 20, 30]);
+        let mut model = SelectionModel::new();
+        model.press(&before, at(8.0, 5.0), 1, false);
+        model.drag(&before, at(40.0, 5.0));
+        let after = Keyed(
+            Fake::new(&[
+                ("Hello world!", (0.0, 0.0, 200.0, 20.0)),
+                ("Hello world!", (0.0, 40.0, 200.0, 20.0)),
+            ]),
+            vec![40, 50],
+        );
+        rebuild(&mut model, &before, &after);
+        assert_eq!(model.text(&after), "ello");
+        model.drag(&after, at(64.0, 5.0));
+        assert_eq!(model.text(&after), "ello wo");
+        let changed = Keyed(
+            Fake::new(&[
+                ("Other words.", (0.0, 0.0, 200.0, 20.0)),
+                ("Hello world!", (0.0, 40.0, 200.0, 20.0)),
+            ]),
+            vec![60, 70],
+        );
+        rebuild(&mut model, &after, &changed);
+        assert!(!model.drag(&changed, at(80.0, 45.0)));
+        assert!(model.text(&changed).is_empty());
+    }
+
+    #[test]
+    fn a_picture_replacing_code_stops_the_selection_on_the_anchor_side() {
+        let before = Keyed(column(), vec![10, 20, 30]);
+        let after = Keyed(
+            Fake::new(&[
+                ("Hello world", (0.0, 0.0, 200.0, 20.0)),
+                ("Last", (0.0, 130.0, 200.0, 20.0)),
+            ]),
+            vec![10, 30],
+        );
+        for end in [pos(1, 4), pos(2, 2)] {
+            let mut model = SelectionModel::new();
+            model.select_range(&before, pos(0, 6), end);
+            rebuild(&mut model, &before, &after);
+            assert_eq!(model.text(&after), "world");
+            model.extend(&after, Movement::Character, Direction::Backward);
+            assert_eq!(model.text(&after), "worl");
+        }
+        let mut model = SelectionModel::new();
+        model.select_range(&before, pos(2, 3), pos(0, 6));
+        rebuild(&mut model, &before, &after);
+        assert_eq!(model.text(&after), "Las");
+        model.select_range(&before, pos(1, 2), pos(2, 3));
+        rebuild(&mut model, &before, &after);
+        assert!(model.text(&after).is_empty());
     }
 
     #[test]
