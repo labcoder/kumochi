@@ -437,20 +437,27 @@ fn confirm(
     disconnect: impl Fn() + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    let (title, help, answer) = match label {
+    let (title, help, answer): (_, &[Text], _) = match label {
         Text::Retry => (
             Text::AccountSignOutRetryTitle,
-            Text::AccountSignOutRetryBody,
+            &[Text::AccountSignOutRetryBody],
             Text::Retry,
         ),
         Text::AccountForget => (
             Text::AccountForgetTitle,
-            Text::AccountForgetBody,
+            &[Text::AccountForgetBody],
             Text::AccountForgetConfirm,
         ),
         _ => (
             Text::ConnectionDisconnectTitle,
-            Text::ConnectionDisconnectHelp,
+            match provider {
+                Provider::ChatGptPlan => {
+                    &[Text::AccountSignOutBody, Text::AccountSignOutRegistration]
+                }
+                Provider::ClaudePlan => &[Text::ClaudeDisconnectBody],
+                Provider::ClaudeKey => &[Text::AnthropicRemoveBody],
+                Provider::GitHub => &[Text::ConnectionDisconnectHelp],
+            },
             Text::ConnectionDisconnect,
         ),
     };
@@ -460,7 +467,7 @@ fn confirm(
         view()
             .gap(|| px(length(Size::GapGroupHeader, 8.0)))
             .child(body(strings.get(provider.title())))
-            .child(muted(strings.get(help))),
+            .children(help.iter().map(|&line| muted(strings.get(line)))),
         (strings.get(Text::AccountDialogCancel), strings.get(answer)),
         || false,
         cancel,

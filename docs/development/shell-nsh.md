@@ -3668,7 +3668,9 @@ sequenceDiagram
 ```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
-Disconnect requires a Cancel-first confirmation, asked through `ui::question`. Leaving the view, replacing the row action or
+Disconnect requires a Cancel-first confirmation, asked through `ui::question`. ChatGPT explains
+session cleanup and possible app registration removal. The key and Claude Code explain what stays
+at Anthropic; GitHub keeps the general question. Leaving the view, replacing the row action or
 retiring the link invalidates the confirmation instead of applying it to a newer account state.
 Copy resolves the current GitHub code at press time, checks its observed deadline, and only then
 asks the Windows clipboard to write the code. The shell starts that deadline when the link receives
@@ -4403,7 +4405,10 @@ not merely a wired keyboard, paint clock or live screen offer. Windows uses its 
 Mac retains its paint clock but has no release counter until its screen watch is implemented.
 Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an
-eligible default hold may send and notes that the local Claude Code process may keep a copy.
+eligible hold may send and notes that the local Claude Code process may keep a copy.
+While sharing is on, it names the recipient only under `Shell::current_offer`, from the brain's
+offer for the current conversation, not the saved default. Without that offer it says a hold
+can't include a screenshot right now.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
 "Your data" holds Clear Kumo's chat, then Delete everything. Under them it says when the brain
 still owes physical cleanup, so old copies of deleted history are known to stay on disk until it
