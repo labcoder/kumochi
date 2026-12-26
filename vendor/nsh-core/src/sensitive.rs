@@ -385,8 +385,6 @@ pub enum Took {
 
 /// A backend's sensitive editors, installed on its main thread ([`install`]).
 pub trait Editors {
-    /// Reads the committed text once, then clears and hides the input.
-    fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused>;
     /// Hides the input, then puts `text` in place of the selection the ticket's epoch saw.
     fn fill(&self, ticket: Ticket, text: &SensitiveText) -> Result<SensitiveState, Refused>;
     /// Shows or hides the input's text.
@@ -394,15 +392,8 @@ pub trait Editors {
     /// Empties and hides the input.
     fn clear(&self, ticket: Ticket) -> Result<SensitiveState, Refused>;
 
-    /// Like `take`, checking the host and `live` again after native calls, just before mutation.
-    fn take_if(
-        &self,
-        _ticket: Ticket,
-        _live: &dyn Fn() -> bool,
-    ) -> Result<(SensitiveText, SensitiveState), Refused> {
-        Err(Refused::Unsupported)
-    }
-    /// Like `take_if`, writing directly to the caller's buffer. Zero it on any error after writing.
+    /// Write directly to the caller's buffer and recheck authority before clearing and hiding
+    /// the input. Zero the buffer on any error after writing.
     fn take_into_if(
         &self,
         _ticket: Ticket,
@@ -454,11 +445,6 @@ pub fn next_epoch() -> u64 {
     EPOCH.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Reads the input's text once; see [`Editors::take`].
-pub fn take(ticket: Ticket) -> OnMainThread<Result<(SensitiveText, SensitiveState), Refused>> {
-    on_main(move |editors| editors.take(ticket))
-}
-
 /// Fills the input; see [`Editors::fill`]. A fill that runs at or past `deadline` (on the
 /// thread's clock, [`crate::time::now`]) is refused as
 /// [`Refused::Stale`] before the input changes. `text` is wiped once the fill ran or was dropped.
@@ -498,11 +484,6 @@ pub fn guarded<F: Fn() -> bool + Send + 'static>(ticket: Ticket, live: F) -> Gua
 }
 
 impl<F: Fn() -> bool + Send + 'static> Guarded<F> {
-    /// Consumes and hides the current draft.
-    pub fn take(self) -> OnMainThread<Result<(SensitiveText, SensitiveState), Refused>> {
-        self.dispatch(|editors, ticket, live| editors.take_if(ticket, live))
-    }
-
     /// Returns the caller's storage even on refusal. It must wipe itself on drop,
     /// including when the main-thread task or its reply is dropped.
     pub fn take_into<B: AsMut<[u8]> + Send + 'static>(
@@ -979,9 +960,6 @@ mod tests {
     struct Fake;
 
     impl Editors for Fake {
-        fn take(&self, _: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-            Err(Refused::Stale)
-        }
         fn fill(&self, _: Ticket, text: &SensitiveText) -> Result<SensitiveState, Refused> {
             Ok(SensitiveState {
                 filled: !text.as_str().is_empty(),
@@ -1049,20 +1027,18 @@ mod tests {
                         let weak = weak.clone();
                         guarded(ticket, move || weak.strong_count() != 0)
                     };
-                    let take = request().take();
                     let into = request().take_into([7u8; 8]);
                     let show = request().show(true);
                     let fill =
                         guarded(ticket, || true).fill(SensitiveText::new("test".into()), deadline);
-                    let current = guarded(ticket, || true).take();
+                    let current = guarded(ticket, || true).take_into([0; 8]);
                     let (returned, result) = into.await.unwrap();
                     assert_eq!(returned, [7; 8]);
                     sent.send([
                         result.map(drop),
-                        take.await.unwrap().map(drop),
                         show.await.unwrap().map(drop),
                         fill.await.unwrap().map(drop),
-                        current.await.unwrap().map(drop),
+                        current.await.unwrap().1.map(drop),
                     ])
                     .unwrap();
                 });
@@ -1087,7 +1063,6 @@ mod tests {
         assert_eq!(
             heard.try_recv().unwrap(),
             [
-                Err(Refused::Stale),
                 Err(Refused::Stale),
                 Err(Refused::Stale),
                 Err(Refused::Stale),

@@ -2848,7 +2848,7 @@ index 3380129..ef8effc 100644
 +    );
 +}
 diff --git a/tests/engine/rust_platform.rs b/tests/engine/rust_platform.rs
-index 4c49b6d..715fdf8 100644
+index 4c49b6d..1b69572 100644
 --- a/tests/engine/rust_platform.rs
 +++ b/tests/engine/rust_platform.rs
 @@ -1,3 +1,4 @@
@@ -2856,7 +2856,7 @@ index 4c49b6d..715fdf8 100644
  //! The platform's services for Rust components on the engine: the fonts
  //! the UI sets' crates ship are registered before the first render, tasks
  //! wait for display frames, components set the layout direction and read
-@@ -352,6 +353,69 @@ fn functions_run_on_the_platforms_main_thread_and_answer_the_engine() {
+@@ -352,6 +353,72 @@ fn functions_run_on_the_platforms_main_thread_and_answer_the_engine() {
      drop(engine);
  }
  
@@ -2870,7 +2870,10 @@ index 4c49b6d..715fdf8 100644
 +        let ticket = Ticket { node: 1, epoch: 1 };
 +        let key = || SensitiveText::new("sk-fill".to_owned());
 +        let in_ms = |ms| nsh_core::time::now() + Duration::from_millis(ms);
-+        let take = sensitive::take(ticket).await.map(|r| r.map(drop));
++        let take = sensitive::guarded(ticket, || true)
++            .take_into([0; 8])
++            .await
++            .map(|(_, r)| r.map(drop));
 +        let show = sensitive::show(ticket, true).await.map(|r| r.map(drop));
 +        let clear = sensitive::clear(ticket).await.map(|r| r.map(drop));
 +        let fresh = sensitive::fill(ticket, key(), in_ms(60_000))

@@ -57,6 +57,12 @@ On Windows, `main` goes in this order:
 4. It logs `shell started` with the build, the identity and the edition.
 5. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
+When the placed pill first has visible geometry and positive opacity, the Windows Gate build
+queues a clock reading on the UI thread, after it applies that style. On quit, off the UI
+thread, the shell writes `pill-style <pid> <qpc>` to stdout. The
+[cold-start gate](input.md#cold-start) excludes presents before the marker. The marker is
+not a paint callback or proof that the pill reached the display.
+
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
 it only through `Host::start`, and the root through the traits [below](#platform-contract). On
 the Mac, `Os` is `Mac` ([The Mac](#the-mac)). On any other system it's
@@ -3598,8 +3604,12 @@ its late reply cannot release the replacement. Hide does not depend on a Show pe
 A refusal or timeout can clear and report only
 on the original epoch. A returned take can also report on its own empty epoch, never on an
 unrelated empty observation such as Escape. A different editor visit revokes the request.
-A refusal is announced politely for ten seconds or until the next edit. The field remains
-editable. Until the verify-before-save path is integrated, even a taken draft is wiped
+If a native clear retires the editor instead of emptying it, the row mounts a fresh field
+and asks the person to try again if a draft was lost. Each refusal has its own ten-second
+timer on the row, independent of the attempt. Editing dismisses it sooner. Removal and
+retry come from the model's `Removal`, not the heading or notice. Both hide saved dots
+and block entry until settled. Welcome points to Settings for the retry.
+Until the verify-before-save path is integrated, even a taken draft is wiped
 and reported as a temporary failure, never sent to the current
 save-first path. Enabling the row needs both native adapters and the verified-commit owner;
 the latter must supply the submit origin, attempt, expiry, saved-key state and reconciliation.
@@ -3846,9 +3856,11 @@ and goes on, so that one picture doesn't go; the words still do.
 - Kumo's own window is covered while he sits in it. [His puffs' sheet](kumo.md#the-puff-trail)
   has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
-  frame. Invalidating its display, watch or link cancels the capture without restoring affinity
-  early. A matching capture end or the original lease deadline releases that protection; a queued
-  `ExclusionLapsed` or a reconnect is not proof of retirement.
+  frame. Whatever ends a published lease (its display, watch or link invalidated, or a cover
+  that fails inside the lease, such as a drawing host that ended before its own exclude landed)
+  ends it without restoring affinity early: `Capture::next` asks no restore, and the drawing host
+  still opens covered under that lease, until the matching capture end or the original lease
+  deadline. A queued `ExclusionLapsed` or a reconnect is not proof of retirement.
 - The pop-out's pinned marker identifies the same HWND even while minimized. The exclusion
   adapter can read back affinity on that HWND; this does not prove uninterrupted exclusion
   through a real minimize and restore. Until that proof, image capture refuses while the pop-out
@@ -5363,7 +5375,7 @@ a repeat, whose modifiers can come after the letter) and no code, and any other 
 passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
 `shown`, a whole `epoch` and a whole `visit`. The visit identifies the editor across edits,
 focus changes, takes and clears. `PasteRequest` carries nothing. The operations are
-`take`, guarded `take_into`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
+guarded `take_into`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
 (`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
 input changes. For a revocable operation, `sensitive::guarded(ticket, live)` checks the caller's
 permit on that thread and passes it to the backend to check again at mutation, including the
@@ -5487,8 +5499,8 @@ The dormant Windows binding associates one empty read-only editor with distinct 
 and Submit buttons in the same root. Either wrapper can initially be hidden; activation still
 requires a visible, enabled control. Submit is not a member of the reveal focus pair.
 The shell supplies the host check and a separate mount, visit and session lifetime. The panel
-also needs its confirmed opening. A bound draft refuses unguarded take, fill and show.
-Guarded take allows a submit button to own focus, fill requires the original focused selection,
+also needs its confirmed opening. A bound draft refuses unguarded fill and show.
+`take_into` allows a submit button to own focus, fill requires the original focused selection,
 and reveal requires focus in the pair. Each rechecks the caller's permit just before mutation.
 Revocation retires the editor before the next batch or main-thread request; redraw also checks
 the lifetime. The motion cache excludes subtrees containing a drawable sensitive editor so an
