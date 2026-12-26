@@ -319,9 +319,10 @@ impl HeaderEnd {
         }
     }
 
-    /// For a host whose button keeps its words at any height.
+    /// For a host whose button keeps its words at any height, on a second row where they need one.
     pub(crate) fn in_words(self) -> Self {
         Self {
+            tall: computed(|| true),
             shows: computed(|| EndShows::Words),
             ..self
         }
@@ -646,7 +647,8 @@ const FULL_HOST: f32 = 600.0;
 /// for Dismiss one… closes first. Then the box and its rows come first, then three lines of the
 /// conversation, then the draft in a short dock (`FULL_HOST`), then the whole recovery card, which
 /// scrolls with the box where it doesn't fit, and once the draft took its room until that draft is
-/// sent or cleared. The heading takes what they leave, with its name on one line, and scrolls away for the rest.
+/// sent or cleared. The heading takes what they leave, with its name on one line, and scrolls away
+/// for the rest.
 #[derive(Clone, Copy)]
 pub(crate) struct Room {
     height: Signal<Option<Points>>,
@@ -701,7 +703,8 @@ impl Room {
         });
         let host = host_height();
         let drafting = computed(move || {
-            (host.get()).is_some_and(|height| height < px(FULL_HOST * font_scale()))
+            // Half a point under, since the dock's height is rounded to whole pixels.
+            (host.get()).is_some_and(|height| height < px(FULL_HOST * font_scale() - 0.5))
                 && state.editor.draft.with(|draft| !draft.is_empty())
         });
         // The draft took the card's room. It holds while the draft shrinks, so the card doesn't

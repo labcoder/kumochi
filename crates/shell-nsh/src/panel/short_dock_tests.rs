@@ -39,11 +39,18 @@ impl Dock {
         if task.is_none() {
             steps.try_send(Redock::Admit).expect("admit the dock");
         }
-        items.extend(settle_recovery_panel(&mut core));
+        // A task's page takes the box over from Kumo's chat, so its field is made at the next frame.
+        for _ in 0..2 {
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+        }
         let tell = |told| receipt.try_send(Told::Box(told)).expect("a receipt");
-        let (custody, _) = enter_recovery_draft(&mut core, &mut items, &tell, &|| {
-            recovery_box_input(&reports)
-        });
+        let newest = || {
+            std::iter::from_fn(|| recovery_box_input(&reports))
+                .filter(|input| matches!(input, BoxInput::Enter { .. } | BoxInput::Answered { .. }))
+                .last()
+        };
+        let (custody, _) = enter_recovery_draft(&mut core, &mut items, &tell, &newest);
         let mut dock = Self {
             core,
             items,
@@ -418,15 +425,6 @@ fn nothing_gives_way_at_default_text_from_1366_by_768() {
             "{case}: the whole draft shows"
         );
 
-        let mut dock = Dock::open(display, 1, 1.0, Some("Focus check task"), true);
-        dock.type_in(FIVE);
-        assert!(dock.card_shows(&case), "{case}: a task's card stays too");
-        assert_eq!(
-            dock.parts().page.1,
-            px(0.0),
-            "{case}: its heading stays put"
-        );
-
         let dock = task_list(display, 1, 1.0);
         let card = items_text(&dock.items, "Book the campsite");
         let (list, _) = recovery_scroll_chain(&dock.items, &path_from_root(&dock.items, card))[0];
@@ -445,5 +443,22 @@ fn nothing_gives_way_at_default_text_from_1366_by_768() {
             Some(0),
             "{case}: a waiting card shows its every word"
         );
+    }
+}
+
+/// The dock is as tall as its text asks on a display with the room, at 132% text by a rounding.
+/// Mutation: count a dock short by any fraction of a point.
+#[test]
+fn a_tasks_heading_and_card_stay_by_a_draft_in_a_dock_of_full_height() {
+    for (display, text) in [
+        ([1366, 768], 1.0),
+        ([1920, 1080], 1.0),
+        ([1920, 1080], 1.32),
+    ] {
+        let case = format!("{display:?}, text x{text}");
+        let mut dock = Dock::open(display, 1, text, Some("Focus check task"), true);
+        dock.type_in(FIVE);
+        assert!(dock.card_shows(&case), "{case}: the card stays");
+        assert_eq!(dock.parts().page.1, px(0.0), "{case}: the heading stays");
     }
 }
