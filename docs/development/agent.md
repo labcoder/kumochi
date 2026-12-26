@@ -58,8 +58,8 @@ the new one in. To copy a folder, list a new folder and a copy of each file.
   nearer one. A list meets the strictest folder it touches. Moving a folder
   touches every folder inside it.
 - **Trust names one reader:** connection, generation and model. `Blocked` and
-  `Ask` hold for all of them. Where the nearest setting trusts another reader,
-  this one asks, whatever is allowed further out.
+  `Ask` hold for all of them. Past a nearer setting that trusts only another
+  reader, `Blocked` or `Ask` further out still decides, but trust doesn't reach.
 - **A yes is remembered** only if `Add` on the card's folder would cover the
   whole list. Otherwise it is for that list.
 - **Taking trust back** stops the next item. A list the person approved also

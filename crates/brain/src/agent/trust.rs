@@ -38,23 +38,30 @@ fn outward(folder: Folder, folders: &[(Folder, Option<Folder>)]) -> Option<Vec<F
     None
 }
 
-/// The nearest folder with a setting decides, even if that setting trusts another reader.
+/// The nearest setting that holds for this reader decides. Past a nearer one that trusts
+/// only another reader, a restriction still holds but trust doesn't reach.
 pub(super) fn nearest<'a>(
     folder: Folder,
     folders: &[(Folder, Option<Folder>)],
     settings: &(impl Iterator<Item = &'a Setting> + Clone),
     reader: Option<&Reader>,
 ) -> Option<Trust> {
-    let set_at = |at| {
-        let mut here = settings.clone().filter(move |set| set.folder == at);
-        here.clone()
+    let mut most = Trust::Change;
+    for at in outward(folder, folders)? {
+        let mut here = settings.clone().filter(|set| set.folder == at);
+        let held = here
+            .clone()
             .filter(|set| set.trust < Trust::Add || set.reader.as_ref() == reader)
             .map(|set| set.trust)
-            .min()
-            .or_else(|| here.next().map(|_| Trust::Unset))
-    };
-    let path = outward(folder, folders)?;
-    Some(path.into_iter().find_map(set_at).unwrap_or(Trust::Unset))
+            .min();
+        if let Some(trust) = held {
+            return Some(trust.min(most));
+        }
+        if here.next().is_some() {
+            most = Trust::Unset;
+        }
+    }
+    Some(Trust::Unset)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

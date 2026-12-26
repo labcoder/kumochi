@@ -385,6 +385,22 @@ fn trust_names_one_reader_but_a_restriction_holds_for_all() {
 }
 
 #[test]
+fn a_restriction_further_out_holds_past_trust_in_another_reader() {
+    for (outer, expected) in [(Blocked, Refused), (Ask, Asks)] {
+        for (who, expected) in [(reader(ChatGpt), Goes), (reader(ClaudeCode), expected)] {
+            for folder in [TAXES, YEAR] {
+                let mut desk = Desk::new(&[(ALL, Change), (DOCS, outer), (TAXES, Add)]);
+                desk.who = who.clone();
+                assert_eq!(desk.asks(&[new(1, folder)]), expected, "add: {outer:?}");
+                let look = look_in(folder.0, &who);
+                let event = Event::Suggest(desk.job.view(), look, Work::One(1));
+                assert_eq!(verdict(&desk.send(event)), expected, "look: {outer:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn one_yes_is_remembered_only_where_it_covers_the_list() {
     let mut desk = Desk::new(&[]);
     assert_eq!(desk.run(&[new(1, TAXES)]).0, AsksOnce);
