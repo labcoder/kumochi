@@ -66,6 +66,15 @@ impl Drawings {
         };
         sent.map(|request| *out = Some((request, ask))).is_some()
     }
+
+    /// Puts back the cover `host`'s open took under `lease`, when no lease is left to ask for it.
+    // shortcut: its receipt isn't awaited, so a restore that can't go or doesn't read back leaves
+    // the cover until the host retires; hold it as the lease's debt if holds lose pictures to it.
+    pub(crate) fn uncover(&mut self, host: HostId, lease: LeaseGeneration) {
+        if self.painter.restore(host, lease).is_none() {
+            tracing::warn!("a drawing's cover under an ended lease wasn't put back");
+        }
+    }
 }
 
 /// The cover `out` is answered by `request`'s receipt, and only by it.

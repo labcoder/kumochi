@@ -339,13 +339,22 @@ impl Shell {
     /// lapsed, once.
     pub(super) fn exclusion_turn(&mut self, now: Instant) -> Option<(u64, LeaseGeneration)> {
         if let Scenes::Drawn(drawings) = &mut self.scenes {
+            let mut unheld = None;
             for bound in drawings.take_bound() {
                 match bound {
-                    Bound::Bind(host, lease) => self.capture.bound(host, lease),
+                    Bound::Bind(host, lease) => {
+                        if !self.capture.bound(host, lease) {
+                            unheld = Some((host, lease));
+                        }
+                    }
                     Bound::Revoke(lease) => self.capture.revoked(lease),
                     Bound::Gone(host) => self.capture.host_gone(host, now),
                     Bound::Answered(ask, reply) => self.capture.drawing_answered(ask, reply, now),
                 }
+            }
+            // Its lease ended between its open and this turn's end, so no slot is left to hold it.
+            if let Some((host, lease)) = unheld {
+                drawings.uncover(host, lease);
             }
         }
         self.advance_watch(now);

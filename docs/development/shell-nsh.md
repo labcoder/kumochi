@@ -1276,7 +1276,8 @@ flowchart LR
   owes the same refusal, so a renderer that closed with no `Stopped` opens nothing again. The
   host opens under the capture lease in force, which covers it and binds it to the drawing slot
   ([capture exclusion](#capture-exclusion)): the lease puts that cover back when it ends, even
-  one revoked while its first snapshots are still out.
+  one revoked while its first snapshots are still out. A lease already over when the pump's turn
+  takes the bind holds nothing, so the pump asks the renderer to put that host back itself.
 - **The anchor.** The dock sends `Anchored` with the dock's window after each confirmed pass that
   placed it (a first placement, a move or a display refresh), since another topmost window may
   have come between them, and `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
