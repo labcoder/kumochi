@@ -1,6 +1,7 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
+use kumochi_protocol::constants::ProductIdentity;
 use sha2::{Digest as _, Sha256};
 
 use super::*;
@@ -22,12 +23,44 @@ fn signed_record() -> [u8; RECORD_BYTES] {
     .encode()
 }
 
+fn check_launch_paths(root: &Path, shell: &str, image: &Path) {
+    let checked = |path: &Path| Package::checked(path, |_| Some(()));
+    let contents = image.parent().unwrap().parent().unwrap();
+    let libraries = contents.join("Frameworks");
+    let link = root.join("linked");
+    symlink(root, &link).unwrap();
+    let linked = link.join(image.strip_prefix(root).unwrap());
+    assert_eq!(checked(&linked).unwrap().ort.path, libraries.join(ORT.name));
+    let folded = root
+        .join(shell.to_lowercase())
+        .join("Contents")
+        .join(BRAIN_HELPER);
+    if folded.exists() {
+        assert_eq!(
+            checked(&folded).unwrap().sherpa.path,
+            libraries.join(SHERPA.name)
+        );
+    }
+    let renamed = root.join("Another copy.app");
+    fs::rename(root.join(shell), &renamed).unwrap();
+    checked(&renamed.join("Contents").join(BRAIN_HELPER)).unwrap();
+    fs::rename(renamed, root.join(shell)).unwrap();
+    let held = checked(image).unwrap();
+    let elsewhere = contents.join("moved");
+    fs::rename(&libraries, &elsewhere).unwrap();
+    symlink(&elsewhere, &libraries).unwrap();
+    assert_eq!(held.ort.load().err(), Some(NativeError::Reparse));
+    assert_eq!(checked(image).err(), Some(NativeError::Reparse));
+    fs::remove_file(&libraries).unwrap();
+    fs::rename(elsewhere, &libraries).unwrap();
+}
+
 #[test]
 fn only_the_ordered_pair_in_the_still_named_sealed_package_passes() {
     let scratch = crate::scratch::dir("speech-bundle");
     let root = scratch.canonicalize().unwrap();
     let shell = format!("{}.app", ProductIdentity::ACTIVE.display_name);
-    let image = root.join(shell).join("Contents").join(BRAIN_HELPER);
+    let image = root.join(&shell).join("Contents").join(BRAIN_HELPER);
     let contents = image.parent().unwrap().parent().unwrap();
     let libraries = contents.join("Frameworks");
     let resources = contents.join("Resources");
@@ -35,6 +68,8 @@ fn only_the_ordered_pair_in_the_still_named_sealed_package_passes() {
     for dir in dirs {
         fs::create_dir_all(dir).unwrap();
     }
+    write(&image, b"helper", 0o500);
+    write(&image.with_file_name("other"), b"other", 0o500);
     let ort = libraries.join(ORT.name);
     let sherpa = libraries.join(SHERPA.name);
     let record = resources.join("speech-libraries.bin");
@@ -60,13 +95,14 @@ fn only_the_ordered_pair_in_the_still_named_sealed_package_passes() {
         }
         checked().unwrap();
     }
+    check_launch_paths(&root, &shell, &image);
     let system = crate::platform::library::tests::system_library();
     let mut first = checked().unwrap();
     first.ort.path = system.clone();
-    assert_eq!(first.load(), Err(NativeError::Conflict));
+    assert_eq!(first.load().map(drop), Err(NativeError::Conflict));
     let mut second = checked().unwrap();
     second.sherpa.path = system;
-    assert_eq!(second.load(), Err(NativeError::Conflict));
+    assert_eq!(second.load().map(drop), Err(NativeError::Conflict));
     assert_eq!(
         Package::checked(&image, |_| None).err(),
         Some(NativeError::Unsafe)
