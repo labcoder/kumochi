@@ -321,6 +321,7 @@ pub(crate) fn free_card_memory() -> Option<u64> {
 #[cfg(windows)]
 pub(crate) use windows::free_card_memory;
 
+pub(crate) mod claude;
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
 mod counter;
@@ -531,12 +532,14 @@ pub use process::{
     containment, launch_detached, spawn, system_env,
 };
 pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use protected::private_dir;
 pub(crate) use protected::{
     Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
     discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,
     hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len, marker, model_file,
-    model_final, open_model_write, owner_only_dir, private_dir, publish_model, remove_model_entry,
-    remove_tree, resume_model_write, unmark, validate_model_path,
+    model_final, open_model_write, owner_only_dir, publish_model, remove_model_entry, remove_tree,
+    resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
 #[cfg(windows)]

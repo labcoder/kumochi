@@ -104,9 +104,12 @@ jobs:
             | tee "$RUNNER_TEMP/fixture-ordinary.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-ordinary.log"
           cargo test --locked --offline --no-fail-fast -p kumochi-storage --lib \
-            -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_ 2>&1 \
+            -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_ \
+            platform::macos::private::tests::native_ 2>&1 \
             | tee "$RUNNER_TEMP/fixture-native.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-native.log"
+          for suite in shell_files private; do
+            grep -q "platform::macos::$suite::tests::native_.* \.\.\. ok" "$RUNNER_TEMP/fixture-native.log"
+          done
           cargo test --locked --offline --no-fail-fast -p kumochi-shell-core --lib \
             -- --ignored --exact platform::unix::leg::tests::a_plain_logs_file_admits_only_the_maintenance_pair 2>&1 \
             | tee "$RUNNER_TEMP/fixture-erase-logs.log"
