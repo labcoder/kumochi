@@ -170,13 +170,18 @@ impl Attempt {
             .flat_map(Self::effects)
             .map(|(key, _)| key)
             .collect();
-        let items = list.iter().zip(&self.endings).filter_map(|(item, end)| {
-            (*end == Ending::Worked && !changed.contains(&item.file.id)).then_some(Move {
-                file: item.file,
-                from: item.to,
-                to: item.from,
-            })
-        });
+        // Last in, first out: files leave a new folder before the folder goes.
+        let items = list
+            .iter()
+            .zip(&self.endings)
+            .rev()
+            .filter_map(|(item, end)| {
+                (*end == Ending::Worked && !changed.contains(&item.file.id)).then_some(Move {
+                    file: item.file,
+                    from: item.to,
+                    to: item.from,
+                })
+            });
         Some(Work::Files(items.collect()))
     }
 

@@ -66,12 +66,20 @@ fn start(job: &mut Errand, who: &Reader, undo: Option<View>) -> View {
     assert_eq!(attempt.undo, undo, "bound to the original");
     let mut expected = moves();
     if undo.is_some() {
+        expected.reverse();
         for item in &mut expected {
             std::mem::swap(&mut item.from, &mut item.to);
         }
     }
     assert_eq!(attempt.work, Work::Files(expected), "exact list");
     view
+}
+
+fn items(job: &Errand) -> Vec<Move> {
+    let Work::Files(list) = &job.attempts().last().expect("list").work else {
+        panic!("files")
+    };
+    list.clone()
 }
 
 fn visit(id: View, index: usize) -> Visit {
@@ -143,7 +151,7 @@ fn stop_and_crash_at_every_boundary_of_a_list_and_its_undo() {
                             let mut disk = disk;
                             if cut % 3 == 2 {
                                 let i = cut / 3;
-                                disk[i] = location(i, landed);
+                                disk[i] = location(items(&job)[i].file.id, i, landed);
                             }
                             inspect(&mut job, &who, *scan, &disk, restarts);
                         } else {
@@ -156,7 +164,7 @@ fn stop_and_crash_at_every_boundary_of_a_list_and_its_undo() {
                                 );
                             }
                         }
-                        for (i, item) in moves().iter().enumerate() {
+                        for (i, item) in items(&job).iter().enumerate() {
                             let at = visit(id, i);
                             for late in [
                                 Event::Saved(id),
@@ -198,8 +206,7 @@ fn stop_and_crash_at_every_boundary_of_a_list_and_its_undo() {
     assert_eq!(tried, 3760);
 }
 
-fn location(i: usize, landed: u32) -> Finding {
-    let id = moves()[i].file.id;
+fn location(id: u64, i: usize, landed: u32) -> Finding {
     if landed & (1 << i) != 0 {
         moved(id)
     } else {
@@ -216,7 +223,7 @@ fn prefix(job: &mut Errand, who: &Reader, id: View, cut: usize, landed: u32) -> 
     if cut > 0 {
         out = files(job, who, Event::Saved(id));
     }
-    for (i, item) in moves().iter().enumerate() {
+    for (i, item) in items(job).iter().enumerate() {
         let at = visit(id, i);
         if cut < 2 + 3 * i {
             break;
@@ -241,7 +248,7 @@ fn prefix(job: &mut Errand, who: &Reader, id: View, cut: usize, landed: u32) -> 
             );
         }
         if cut >= 3 + 3 * i {
-            disk[i] = location(i, landed);
+            disk[i] = location(item.file.id, i, landed);
         }
         if cut >= 4 + 3 * i {
             out = files(job, who, Event::Observed(at, disk[i]));
@@ -507,7 +514,7 @@ fn undo_compares_identity_and_version_and_never_overwrites_an_edit() {
     let original = run_list(&mut job, &who);
     let id = start(&mut job, &who, Some(original));
     files(&mut job, &who, Event::Saved(id));
-    for (i, item) in moves().iter().enumerate() {
+    for (i, item) in items(&job).iter().enumerate() {
         let file = match i {
             1 => Some(File {
                 version: 3,
@@ -545,7 +552,8 @@ fn undo_compares_identity_and_version_and_never_overwrites_an_edit() {
     };
     assert_eq!(
         list.iter().map(|m| m.file.id).collect::<Vec<_>>(),
-        [2, 3, 4]
+        [4, 3, 2],
+        "last in, first out"
     );
 }
 

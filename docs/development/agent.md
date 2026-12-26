@@ -139,7 +139,8 @@ list cannot establish success. `Unable` and `Dismissed` are not success.
    across corrections and resumes. Guard against duplicates across jobs in
    the store too.
    Undo is a newly approved attempt naming its original. Reverse only known
-   successes; skip files changed since, including edits that kept the same ID.
+   successes, last first, so files leave a new folder before it goes. Skip files
+   changed since, including edits that kept the same ID.
 
 ### Countdown
 
