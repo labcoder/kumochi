@@ -600,8 +600,9 @@ impl Component for WelcomeConnect {
         });
         settings.connections.set(Projection {
             inline: Some(Inline {
-                verified: true,
-                busy: false,
+                view: kumochi_protocol::message::KeyView::Ready,
+                revision: Some(1),
+                attempt: None,
             }),
             ..Projection::default()
         });

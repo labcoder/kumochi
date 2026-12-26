@@ -102,12 +102,15 @@ the same way and answers with `KeyWritten`. `KeyPaste` stays the one state machi
 settles at the deadline, and every carrier of the key prints only its name. A read, write or
 brain reply retires the key row's actions only when it advances or ends the pending operation,
 including a refusal or expiry. A late or duplicate result can't invalidate a newer Paste.
-A typed key takes the same path. `Connections::enter_key` accepts one only under the row's current
-Paste action, so typing is open exactly where Paste is, and `KeyPaste::entered` opens its own
+The legacy `Connections::enter_key` helper accepts text only under the row's current
+Paste action. `KeyPaste::entered` opens its own
 attempt at the submit: the same 2,048-byte bound on the raw text, the same validation and the same
 one-use plan, with the 30-second deadline counted from the submit. The text arrives as
 `Secret<Zeroizing<String>>`, and `PastedAnthropicKey` keeps it in that `Secret` until the stage
-write consumes it. The masked entry field that supplies it isn't wired in yet. `clippy.toml` disallows
+write consumes it. The [dormant inline field](shell-nsh.md) never calls this helper. Its
+Submit and Enter consume one draft into the key region of a wiped frame and fail closed
+until verify-before-save is integrated. It shares the rejection reasons, not the instructions
+to paste again. `clippy.toml` disallows
 NativeShell's `clipboard_text`: it reads the whole pasteboard unbounded, with no change-count or
 item check, so it must never carry a key. The row keeps the billing and per-failure notes and its
 saved line, as well as the GPUI row's paste disclosure and replace warning when applicable.
