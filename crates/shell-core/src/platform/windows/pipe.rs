@@ -319,6 +319,38 @@ mod tests {
     use super::{ERROR_TIMEOUT, INFINITE, PipeClient, test_pair};
 
     #[test]
+    fn the_control_writer_finishes_the_private_frame_before_cancel() {
+        use kumochi_protocol::frame::{self, Pipe};
+        use kumochi_protocol::message::{ConnectionOp, ControlToBrain};
+        use std::io::Read as _;
+        let (server, client) = test_pair(&format!(
+            r"\\.\pipe\{}-submission-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        ))
+        .unwrap();
+        server.set_timeout(Some(Duration::from_secs(5)));
+        client.set_timeout(Some(Duration::from_secs(5)));
+        crate::link::LinkHandle::write_test_submission(client);
+        let next = || {
+            frame::read::<ControlToBrain>(&mut &server, Pipe::Control)
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            next(),
+            ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 1 })
+        );
+        let mut got = [0; kumochi_protocol::key_submission::FRAME_LEN];
+        (&server).read_exact(&mut got).unwrap();
+        assert_eq!(got.as_slice(), crate::connections::Lent::prepared().bytes());
+        assert_eq!(
+            next(),
+            ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck { request: 1 })
+        );
+    }
+
+    #[test]
     fn a_private_deadline_does_not_change_an_ordinary_write_or_its_timeout_error() {
         let (_server, client) = test_pair(&format!(
             r"\\.\pipe\{}-write-wait-{}",

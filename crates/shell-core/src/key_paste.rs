@@ -285,6 +285,10 @@ impl KeyPaste {
     pub fn failure(&self) -> Option<PasteFailure> {
         self.failure
     }
+
+    pub(crate) fn unknown_save(&mut self) {
+        self.failure = Some(PasteFailure::Unconfirmed);
+    }
     pub fn removal(&self) -> Removal {
         match self.removal {
             None => Removal::None,

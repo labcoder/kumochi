@@ -1,0 +1,368 @@
+use std::fmt;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use kumochi_protocol::constants::VERIFIED_KEY_ENTRY;
+use kumochi_protocol::key_submission::{Binding, Error, FRAME_LEN, draft_region};
+use kumochi_protocol::message::{
+    ConnectionOp as Op, ControlToBrain, KeyCheckFailure, KeyCheckOutcome as Outcome, KeyRejection,
+};
+use zeroize::Zeroizing;
+
+use super::{Connections, Provider, SavedKey};
+use crate::key_paste::PasteFailure;
+use crate::link::{LinkHandle, Session};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+pub struct Lent(Box<Zeroizing<[u8; FRAME_LEN]>>, Weak<()>);
+
+impl AsMut<[u8]> for Lent {
+    fn as_mut(&mut self) -> &mut [u8] {
+        draft_region(&mut self.0)
+    }
+}
+
+impl Lent {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0[..]
+    }
+}
+
+impl fmt::Debug for Lent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Lent(***)")
+    }
+}
+
+#[derive(Debug)]
+pub enum Taken {
+    Draft(Lent, usize),
+    TooLong(Lent),
+    Refused(Lent),
+    Lost,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ticket {
+    attempt: Weak<()>,
+    origin: Weak<()>,
+}
+
+impl Ticket {
+    pub fn live(&self) -> bool {
+        self.attempt.strong_count() != 0 && self.origin.strong_count() != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EntryView {
+    pub available: bool,
+    pub deadline: Option<Instant>,
+    pub outcome: Option<(u64, Outcome)>,
+}
+
+enum Phase {
+    Taking,
+    Preparing(Lent),
+    Checking,
+    Saving(Option<u64>),
+    Awaiting(u64),
+}
+
+struct Check {
+    phase: Phase,
+    request: u64,
+    by: Instant,
+    target: Option<u64>,
+    session: Session,
+    link: LinkHandle,
+    origin: Weak<()>,
+    permit: Arc<()>,
+}
+
+impl Check {
+    fn saving(&self) -> bool {
+        matches!(self.phase, Phase::Saving(_) | Phase::Awaiting(_))
+    }
+
+    fn current(&self, now: Instant) -> bool {
+        now < self.by && self.origin.strong_count() != 0 && self.link.key_open(&self.session)
+    }
+
+    fn send(&self, op: Op) -> bool {
+        self.link
+            .send_control(&self.session, ControlToBrain::Connection(op))
+    }
+
+    fn cancel(&self) {
+        if matches!(self.phase, Phase::Preparing(_) | Phase::Checking) {
+            let _queued = self.send(Op::CancelAnthropicKeyCheck {
+                request: self.request,
+            });
+        }
+    }
+
+    fn begin(&mut self, taken: Taken, now: Instant) -> Result<(), Outcome> {
+        let (mut frame, len) = match taken {
+            Taken::Draft(frame, len) => (frame, len),
+            Taken::TooLong(_) => return Err(Outcome::Rejected(KeyRejection::Format)),
+            Taken::Refused(_) | Taken::Lost => return Err(Outcome::Unverified),
+        };
+        if !frame.1.ptr_eq(&Arc::downgrade(&self.permit)) {
+            return Err(Outcome::Unverified);
+        }
+        Binding::new(self.session.issue_session(), self.request, self.target)
+            .and_then(|binding| binding.pack_draft(&mut frame.0, len))
+            .map_err(|err| match err {
+                Error::Rejected(why) => Outcome::Rejected(why),
+                _ => Outcome::Unverified,
+            })?;
+        self.by = now + TIMEOUT;
+        if !self.send(Op::BeginAnthropicKeyCheck {
+            request: self.request,
+            target: self.target,
+        }) {
+            return Err(Outcome::Unverified);
+        }
+        self.phase = Phase::Preparing(frame);
+        Ok(())
+    }
+}
+
+pub(super) struct KeyEntry {
+    enabled: bool,
+    admitted: Option<u64>,
+    next: u64,
+    check: Option<Box<Check>>,
+    outcome: Option<(u64, Outcome)>,
+    reconnect: bool,
+}
+
+impl Default for KeyEntry {
+    fn default() -> Self {
+        Self {
+            enabled: VERIFIED_KEY_ENTRY,
+            admitted: None,
+            next: 0,
+            check: None,
+            outcome: None,
+            reconnect: false,
+        }
+    }
+}
+
+impl Connections {
+    pub fn key_entry(&self) -> EntryView {
+        let entry = &self.entry;
+        EntryView {
+            available: entry.enabled && self.session.is_some() && entry.admitted == self.session,
+            deadline: entry.check.as_ref().map(|c| c.by),
+            outcome: entry.outcome,
+        }
+    }
+
+    pub fn lend_key(
+        &mut self,
+        link: &LinkHandle,
+        session: &Session,
+        origin: Weak<()>,
+        now: Instant,
+    ) -> Option<(Ticket, Lent)> {
+        if !self.open
+            || !self.key_entry().available
+            || self.entry.check.is_some()
+            || self.session != Some(session.generation())
+            || !link.key_open(session)
+            || !self.key.can_paste()
+            || origin.strong_count() == 0
+        {
+            return None;
+        }
+        let target = match self.saved_key() {
+            SavedKey::At(n) => Some(n),
+            SavedKey::Missing => None,
+            SavedKey::Unknown => return None,
+        };
+        let entry = &mut self.entry;
+        entry.next = entry.next.checked_add(1)?;
+        let permit = Arc::new(());
+        let ticket = Ticket {
+            attempt: Arc::downgrade(&permit),
+            origin: Weak::clone(&origin),
+        };
+        entry.outcome = None;
+        entry.check = Some(Box::new(Check {
+            phase: Phase::Taking,
+            request: entry.next,
+            by: now + TIMEOUT,
+            target,
+            session: session.clone(),
+            link: link.clone(),
+            origin,
+            permit,
+        }));
+        let loan = Lent(
+            Box::new(Zeroizing::new([0; FRAME_LEN])),
+            Weak::clone(&ticket.attempt),
+        );
+        Some((ticket, loan))
+    }
+
+    pub fn key_returned(&mut self, ticket: &Ticket, result: Taken, now: Instant) {
+        let Some(c) = self
+            .entry
+            .check
+            .as_mut()
+            .filter(|c| c.owns(ticket) && matches!(c.phase, Phase::Taking))
+        else {
+            return;
+        };
+        if !c.current(now) {
+            self.retire_key();
+        } else if let Err(outcome) = c.begin(result, now) {
+            self.entry.outcome = Some((c.request, outcome));
+            self.entry.check = None;
+        }
+    }
+
+    pub fn cancel_key(&mut self, ticket: &Ticket) {
+        if self.entry.check.as_ref().is_some_and(|c| c.owns(ticket)) {
+            self.retire_key();
+        }
+    }
+
+    pub(super) fn retire_key(&mut self) {
+        if let Some(c) = self.entry.check.take_if(|c| !c.saving()) {
+            c.cancel();
+            self.entry.outcome = None;
+        }
+    }
+
+    pub(super) fn entry_settled(&mut self) {
+        self.entry.check = None;
+        self.entry.outcome = None;
+    }
+
+    pub(super) fn entry_disconnected(&mut self) {
+        self.entry.admitted = None;
+        if self.entry.check.take().is_some_and(|c| c.saving()) {
+            self.key.unknown_save();
+        }
+        self.entry.reconnect = self.entry_retry();
+        self.entry.outcome = None;
+    }
+
+    pub(super) fn entry_retry(&self) -> bool {
+        self.entry.enabled && self.key.failure() == Some(PasteFailure::Unconfirmed)
+    }
+
+    pub(super) fn entry_snapshot(
+        &mut self,
+        revision: Option<u64>,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) {
+        if std::mem::take(&mut self.entry.reconnect) && self.entry_retry() {
+            self.key.check(|op| send(ControlToBrain::Connection(op)));
+        }
+        if let Some(c) = self.entry.check.as_mut() {
+            match &mut c.phase {
+                Phase::Saving(seen) => *seen = (*seen).max(revision),
+                Phase::Awaiting(n) if revision >= Some(*n) => self.entry_settled(),
+                Phase::Taking | Phase::Preparing(_) | Phase::Checking if revision != c.target => {
+                    self.retire_key();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn expire_entry(&mut self, now: Instant) -> bool {
+        let Some(c) = &self.entry.check else {
+            return false;
+        };
+        if now < c.by && (c.saving() || c.current(now)) {
+            return false;
+        }
+        if c.saving() {
+            self.unclear();
+        } else {
+            let request = c.request;
+            self.retire_key();
+            self.entry.outcome = Some((request, Outcome::Unverified));
+        }
+        true
+    }
+
+    fn unclear(&mut self) {
+        let Some(c) = self.entry.check.take() else {
+            return;
+        };
+        self.entry.outcome = None;
+        self.key.unknown_save();
+        self.key.check(|op| c.send(op));
+        self.invalidate(Provider::ClaudeKey);
+    }
+
+    pub(super) fn key_reply(&mut self, request: u64, outcome: Outcome, now: Instant) {
+        let Some(c) = self.entry.check.as_mut().filter(|c| c.request == request) else {
+            return;
+        };
+        if !c.saving() && !c.current(now) {
+            self.expire_entry(now);
+            return;
+        }
+        let mut result = outcome;
+        match (&c.phase, outcome) {
+            (Phase::Preparing(_), Outcome::ReadyToSubmit) => {
+                let Phase::Preparing(frame) = std::mem::replace(&mut c.phase, Phase::Checking)
+                else {
+                    unreachable!()
+                };
+                if !c.link.queue_key(&c.session, request, c.by, frame) {
+                    c.cancel();
+                    result = Outcome::Unverified;
+                }
+            }
+            (Phase::Checking, Outcome::Checked) => {
+                if c.send(Op::CommitAnthropicKey { request }) {
+                    c.phase = Phase::Saving(None);
+                } else {
+                    c.cancel();
+                    result = Outcome::Unverified;
+                }
+            }
+            (Phase::Saving(seen), Outcome::Committed(n)) => {
+                if *seen >= Some(n) {
+                    self.entry_settled();
+                    return;
+                }
+                c.phase = Phase::Awaiting(n);
+            }
+            (Phase::Taking | Phase::Awaiting(_), _)
+            | (_, Outcome::ReadyToSubmit | Outcome::Checked | Outcome::Committed(_)) => return,
+            (Phase::Saving(_), Outcome::Failed(KeyCheckFailure::Unknown)) => {
+                self.unclear();
+                return;
+            }
+            (_, Outcome::PairUnsupported) => self.entry.admitted = None,
+            _ => {}
+        }
+        self.entry.outcome = Some((request, result));
+        if !matches!(
+            result,
+            Outcome::ReadyToSubmit | Outcome::Checked | Outcome::Committed(_)
+        ) {
+            self.entry.check = None;
+        }
+    }
+}
+
+impl Check {
+    fn owns(&self, ticket: &Ticket) -> bool {
+        ticket.attempt.ptr_eq(&Arc::downgrade(&self.permit))
+    }
+}
+
+#[cfg(test)]
+mod tests;

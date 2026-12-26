@@ -182,6 +182,27 @@ fn counting_frame(total: usize) -> Vec<u8> {
 }
 
 #[test]
+fn the_control_writer_finishes_the_private_frame_before_cancel() {
+    use kumochi_protocol::message::ConnectionOp;
+
+    let (control, _data, mut brain) = bound();
+    control.set_timeout(Some(BOUND));
+    crate::link::LinkHandle::write_test_submission(control);
+    assert_eq!(
+        brain.control_message(),
+        ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 1 })
+    );
+    assert_eq!(
+        brain.receive(Pipe::Control),
+        crate::connections::Lent::prepared().bytes()
+    );
+    assert_eq!(
+        brain.control_message(),
+        ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck { request: 1 })
+    );
+}
+
+#[test]
 fn frames_cross_both_legs_once_the_initiator_has_bound_the_pair() {
     let (control, data, mut brain) = bound();
     control.set_timeout(Some(BOUND));

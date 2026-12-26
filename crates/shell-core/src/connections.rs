@@ -23,6 +23,7 @@ use crate::sign_in_mark::SignInMark;
 use crate::strings::Text;
 use github::GitHubAdmission;
 pub use github::RepoChoices;
+pub use key_entry::{EntryView, Lent, Taken, Ticket};
 
 /// The connections supported as engines or integrations in this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +205,7 @@ pub struct Connections {
     chatgpt: Accounts,
     claude: ClaudeAccounts,
     key: KeyPaste,
+    entry: key_entry::KeyEntry,
     paste: PasteAdmission,
     github: GitHubConnections,
     github_admitted: GitHubAdmission,
@@ -222,6 +224,7 @@ impl Connections {
         if self.session.is_some() {
             self.github.disconnected();
         }
+        self.entry_disconnected();
         self.session = current;
         self.origins = Default::default();
         self.chatgpt.disconnected();
@@ -245,6 +248,7 @@ impl Connections {
 
     /// End the last host's visit and retire controls from the closed view.
     pub fn close(&mut self) {
+        self.retire_key();
         self.open = false;
         self.origins = Default::default();
         self.github_hidden();
@@ -263,7 +267,7 @@ impl Connections {
         &mut self,
         event: &LinkEvent,
         now: Instant,
-        send: impl FnOnce(ControlToBrain) -> bool,
+        mut send: impl FnMut(ControlToBrain) -> bool,
     ) -> Option<KeyWriteJob> {
         match event {
             LinkEvent::Account { generation, view } if self.session == Some(*generation) => {
@@ -302,12 +306,17 @@ impl Connections {
                 if claude_changed {
                     self.invalidate(Provider::ClaudePlan);
                 }
-                self.seen(Provider::ClaudePlan, *generation, send);
+                self.seen(Provider::ClaudePlan, *generation, &mut send);
                 if self.key.receive(view.anthropic, view.anthropic_revision) {
                     self.invalidate(Provider::ClaudeKey);
                 }
+                self.entry_snapshot(view.anthropic_revision, send);
             }
             LinkEvent::KeyStage { generation, reply } if self.session == Some(*generation) => {
+                if let ControlToShell::AnthropicKeyCheck { request, outcome } = *reply {
+                    self.key_reply(request, outcome, now);
+                    return None;
+                }
                 return self.complete_key(|key| match reply {
                     ControlToShell::AnthropicKeyStage { .. } => {
                         key.planned(*generation, reply, now)
@@ -602,6 +611,9 @@ impl Connections {
 
     /// End the paste in flight at its deadline.
     pub fn expire_key(&mut self, now: Instant) -> bool {
+        if self.expire_entry(now) {
+            return true;
+        }
         if !self
             .key
             .attempt()
@@ -655,6 +667,7 @@ impl Connections {
                 false
             }
             Intent::CheckKey | Intent::RetryKeyRemoval | Intent::RemoveKey(_) => {
+                self.retire_key();
                 let mut queued = false;
                 let record = |op| {
                     queued = send(ControlToBrain::Connection(op));
@@ -662,7 +675,10 @@ impl Connections {
                 };
                 if let Intent::RemoveKey(confirmation) = intent {
                     self.key.remove(confirmation, record);
-                } else if matches!(intent, Intent::RetryKeyRemoval) {
+                    if queued {
+                        self.entry_settled();
+                    }
+                } else if matches!(intent, Intent::RetryKeyRemoval) || self.entry_retry() {
                     self.key.check(record);
                 } else {
                     self.key.check_connection(record);
@@ -715,6 +731,7 @@ impl Connections {
     /// A control's label, for the view its intent was chosen from.
     fn label(&self, kind: ActionKind, intent: &Intent) -> Text {
         match (kind, intent) {
+            (ActionKind::Check, Intent::CheckKey) if self.entry_retry() => Text::AnthropicCheck,
             (ActionKind::Check, Intent::Claude(_)) => Text::ClaudeFind,
             (ActionKind::Check, Intent::GitHub(_)) => {
                 if matches!(self.github.view, Some(GitHubView::NotVerified { .. })) {
@@ -953,6 +970,7 @@ impl Connections {
 }
 
 mod github;
+mod key_entry;
 mod sign_in;
 #[cfg(test)]
 mod tests;
