@@ -12,7 +12,7 @@ use kumochi_protocol::constants::{
     DRAW_NARRATED_ENV, DRAW_ONSET_STAMPS_FILE, DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE,
     LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR,
 };
-use kumochi_shell_core::presenter::{DrawKey, DrawTiming, Presenter};
+use kumochi_shell_core::presenter::{DrawTiming, Presenter};
 
 /// The widest pair of clock reads around the counter that still dates it.
 const BRACKET: Duration = Duration::from_micros(100);
@@ -243,6 +243,7 @@ fn speech(stamps: &Stamps, pid: u32, event: DrawTiming, counter: fn() -> i64) {
 #[cfg(test)]
 mod tests {
     use kumochi_protocol::message::{RunId, SceneId};
+    use kumochi_shell_core::presenter::DrawKey;
 
     use super::*;
 
