@@ -378,9 +378,9 @@ from the root's mount, while the link is still starting.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
   AppKit fits the menu below the menu bar, including on a notched display. A missing target
   dismisses the menu instead of opening it elsewhere. `MenuClosed` carries the pick or dismissal.
-  The Mac
-  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click (or a
-  Control-click) asks too: the vendored backend reports one like a primary click when the item
+  `on_select` resolves the pick, so Stop spares any hold recognized between selection and close.
+  The Mac never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click
+  (or a Control-click) asks too: the vendored backend reports one like a primary click when the item
   has no menu of its own, where upstream sends it to that menu and so drops it (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: the peek's Stop or Clear and an enabled Retry
   first, Open, Open as window, Settings, the dock positions with the placed one checked, then a
