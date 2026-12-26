@@ -10376,10 +10376,10 @@ index 0000000..d8df0d5
 +}
 diff --git a/tests/link_focus.rs b/tests/link_focus.rs
 new file mode 100644
-index 0000000..d3a1731
+index 0000000..f10ab41
 --- /dev/null
 +++ b/tests/link_focus.rs
-@@ -0,0 +1,350 @@
+@@ -0,0 +1,354 @@
 +// Added for Kumochi: link focus and selection through a text replacement
 +// (docs/development/shell-nsh.md).
 +//! The keyboard on a text's links, read from the window's own focus: Tab and
@@ -10723,7 +10723,11 @@ index 0000000..d3a1731
 +                    .iter()
 +                    .any(|e| e.starts_with("selection "))
 +            });
-+            assert!(take().iter().any(|e| e == "selection Warm tea"));
++            settle();
++            assert_eq!(
++                take().last().map(String::as_str),
++                Some("selection Warm tea")
++            );
 +        }
 +        app.stop();
 +        window.close();

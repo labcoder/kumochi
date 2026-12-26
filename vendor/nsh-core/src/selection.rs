@@ -594,17 +594,12 @@ impl SelectionModel {
                 } else {
                     focus.offset
                 };
-                let prefix = if through {
-                    &old.text[..]
+                let same = if through {
+                    new == old.text
                 } else {
-                    &old.text[..byte_offset(&old.text, hi)]
+                    same_prefix(&old, new, hi)
                 };
-                let caret = old.text.strip_suffix(crate::ATTACHMENT_CHAR) == Some(new)
-                    && old
-                        .attachments
-                        .last()
-                        .is_some_and(|a| a.index == utf16_len(new));
-                if (!caret && (!new.starts_with(prefix) || (through && new != prefix)))
+                if !same
                     || texts.attributed(i).is_some_and(|t| {
                         t.copy_texts != old.copy_texts || t.has_hidden() || old.has_hidden()
                     })
@@ -2353,6 +2348,24 @@ fn utf16_len(text: &str) -> u32 {
         return text.len() as u32;
     }
     text.chars().map(|c| c.len_utf16() as u32).sum()
+}
+
+fn same_prefix(old: &AttributedText, new: &str, end: u32) -> bool {
+    if new.starts_with(&old.text[..byte_offset(&old.text, end)]) {
+        return true;
+    }
+    let content = old
+        .text
+        .strip_suffix(crate::ATTACHMENT_CHAR)
+        .filter(|s| {
+            old.attachments
+                .last()
+                .is_some_and(|a| a.index == utf16_len(s))
+        })
+        .unwrap_or(&old.text);
+    content
+        .strip_prefix(new)
+        .is_some_and(|tail| tail.trim_end_matches(['\r', '\n']).is_empty())
 }
 
 /// The UTF-8 index of UTF-16 offset `offset` of `text` (rounded down to a

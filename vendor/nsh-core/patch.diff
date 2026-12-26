@@ -10987,7 +10987,7 @@ index 6ffc433..339c30c 100644
      /// `options` (TS: `ref.reveal(options)`), with the layout of
      /// the commit this call goes out with. Lists keep their rows' offsets
 diff --git a/src/selection.rs b/src/selection.rs
-index f14f177..530cfa7 100644
+index f14f177..6b5c4d6 100644
 --- a/src/selection.rs
 +++ b/src/selection.rs
 @@ -1,3 +1,4 @@
@@ -10995,7 +10995,7 @@ index f14f177..530cfa7 100644
  //! A selection across the texts of a selectable view (a `View` with
  //! `selectable`, a selectable `TextView`): one range from a point in one text
  //! to a point in another, in document order, as a browser selects across
-@@ -526,6 +527,108 @@ impl SelectionModel {
+@@ -526,6 +527,103 @@ impl SelectionModel {
          moved || self.bounds() != before
      }
  
@@ -11066,17 +11066,12 @@ index f14f177..530cfa7 100644
 +                } else {
 +                    focus.offset
 +                };
-+                let prefix = if through {
-+                    &old.text[..]
++                let same = if through {
++                    new == old.text
 +                } else {
-+                    &old.text[..byte_offset(&old.text, hi)]
++                    same_prefix(&old, new, hi)
 +                };
-+                let caret = old.text.strip_suffix(crate::ATTACHMENT_CHAR) == Some(new)
-+                    && old
-+                        .attachments
-+                        .last()
-+                        .is_some_and(|a| a.index == utf16_len(new));
-+                if (!caret && (!new.starts_with(prefix) || (through && new != prefix)))
++                if !same
 +                    || texts.attributed(i).is_some_and(|t| {
 +                        t.copy_texts != old.copy_texts || t.has_hidden() || old.has_hidden()
 +                    })
@@ -11104,7 +11099,7 @@ index f14f177..530cfa7 100644
      /// Records the keys of the texts the selection is in.
      fn remember(&mut self, texts: &impl SelectionTexts) {
          let key = |p: Option<TextPosition>| {
-@@ -557,31 +660,38 @@ impl SelectionModel {
+@@ -557,31 +655,38 @@ impl SelectionModel {
      /// What each text has selected: its index and UTF-16 range, in order,
      /// only non-empty ranges (what the backend highlights).
      pub fn ranges(&self, texts: &impl SelectionTexts) -> Vec<(usize, Range<u32>)> {
@@ -11165,7 +11160,32 @@ index f14f177..530cfa7 100644
      /// The selected text, as a copy gives it: each text's selected part
      /// as [`SelectionTexts::copied`] gives it (attachments as their copy
      /// text, hidden runs left out),
-@@ -3164,6 +3274,89 @@ mod tests {
+@@ -2245,6 +2350,24 @@ fn utf16_len(text: &str) -> u32 {
+     text.chars().map(|c| c.len_utf16() as u32).sum()
+ }
+ 
++fn same_prefix(old: &AttributedText, new: &str, end: u32) -> bool {
++    if new.starts_with(&old.text[..byte_offset(&old.text, end)]) {
++        return true;
++    }
++    let content = old
++        .text
++        .strip_suffix(crate::ATTACHMENT_CHAR)
++        .filter(|s| {
++            old.attachments
++                .last()
++                .is_some_and(|a| a.index == utf16_len(s))
++        })
++        .unwrap_or(&old.text);
++    content
++        .strip_prefix(new)
++        .is_some_and(|tail| tail.trim_end_matches(['\r', '\n']).is_empty())
++}
++
+ /// The UTF-8 index of UTF-16 offset `offset` of `text` (rounded down to a
+ /// character, clamped to the end).
+ fn byte_offset(text: &str, offset: u32) -> usize {
+@@ -3164,6 +3287,89 @@ mod tests {
          assert_eq!(copy_offset(&texts, pos(2, 0)), 13 + 21 + 2);
      }
  

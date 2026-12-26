@@ -341,7 +341,11 @@ mod macos {
                     .iter()
                     .any(|e| e.starts_with("selection "))
             });
-            assert!(take().iter().any(|e| e == "selection Warm tea"));
+            settle();
+            assert_eq!(
+                take().last().map(String::as_str),
+                Some("selection Warm tea")
+            );
         }
         app.stop();
         window.close();
