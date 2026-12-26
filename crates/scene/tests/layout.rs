@@ -3187,6 +3187,14 @@ fn pie_series_continue_the_slice_palette() {
     }
 }
 
+const SLICE_NAMES: [&str; 5] = [
+    "Products",
+    "Services",
+    "Southeast Asia",
+    "Latin America",
+    "Other",
+];
+
 /// Whether `line` runs from the rim of `slice` to a side of the label at `bounds`.
 fn joins(line: &[Vec2], slice: &[Vec2], bounds: Rect) -> bool {
     let near = |a: Vec2, b: Vec2| (a.x - b.x).hypot(a.y - b.y) < 3.0;
@@ -3202,13 +3210,6 @@ fn joins(line: &[Vec2], slice: &[Vec2], bounds: Rect) -> bool {
 fn a_pie_label_lies_in_its_own_slice_or_clear_of_the_pie_and_every_other_label() {
     let theme = Theme::default();
     let near_black = Rgb::try_from(0x0010_1010).expect("RGB");
-    let names = [
-        "Products",
-        "Services",
-        "Southeast Asia",
-        "Latin America",
-        "Other",
-    ];
     for (size, series, some_beside) in [
         ([300, 220], vec![vec![45, 5], vec![30, 20]], true),
         (
@@ -3221,8 +3222,10 @@ fn a_pie_label_lies_in_its_own_slice_or_clear_of_the_pie_and_every_other_label()
         ([300, 300], vec![vec![50, 50]], false),
         ([300, 300], vec![vec![100]], false),
     ] {
-        let mut put = vec![json!({"chart":{"id":"c","kind":"pie","categories":names,
-            "box":[8,8,size[0],size[1]]}})];
+        let mut put = vec![
+            json!({"chart":{"id":"c","kind":"pie","categories":SLICE_NAMES,
+            "box":[8,8,size[0],size[1]]}}),
+        ];
         put.extend(series.iter().enumerate().map(|(index, data)| {
             json!({"series":{"id":format!("s{index}"),"in":"c","data":data,"color":"#101010"}})
         }));
@@ -3247,7 +3250,7 @@ fn a_pie_label_lies_in_its_own_slice_or_clear_of_the_pie_and_every_other_label()
                 }
             }
         }
-        let shares = series.iter().flat_map(|data| data.iter().zip(names));
+        let shares = series.iter().flat_map(|data| data.iter().zip(SLICE_NAMES));
         assert_eq!(labels.len(), slices.len(), "{series:?}: a label a slice");
         let mut beside = 0;
         for ((slice, fill), (share, name)) in slices.iter().zip(shares) {

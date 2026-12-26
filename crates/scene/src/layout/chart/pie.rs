@@ -34,8 +34,27 @@ struct Slice {
     color: Paint,
     /// How opaque its series and chart leave it.
     opacity: f32,
-    /// Its label, with the width of the widest word.
-    label: Option<(Text, f32)>,
+    label: Option<Label>,
+}
+
+struct Label {
+    text: Text,
+    /// Its size on one line.
+    size: Vec2,
+    /// The width of its widest word.
+    word: f32,
+}
+impl Label {
+    fn new(text: Text, build: &mut Build<'_>) -> Result<Self, PrepareError> {
+        let style = style(build);
+        let size = build.measure(&text, style, None)?;
+        let mut word = 0.0_f32;
+        for part in text.as_str().split_whitespace() {
+            let part = part.to_owned().try_into()?;
+            word = word.max(build.measure(&part, style, None)?.x);
+        }
+        Ok(Self { text, size, word })
+    }
 }
 impl Slice {
     fn middle(&self) -> Vec2 {
@@ -122,12 +141,7 @@ fn slices(
             let share = angle / std::f64::consts::TAU;
             let label = if share >= LABELLED {
                 let text = pie_label(basis.plot.categories.get(i), share)?;
-                let mut widest = 0.0_f32;
-                for word in text.as_str().split_whitespace() {
-                    let word = word.to_owned().try_into()?;
-                    widest = widest.max(build.measure(&word, style(build), None)?.x);
-                }
-                Some((text, widest))
+                Some(Label::new(text, build)?)
             } else {
                 None
             };
@@ -184,22 +198,23 @@ pub(super) fn draw(
     Ok(Some(best))
 }
 
-/// `text` in `ink`, where its whole box lies in the slice `contour`; none where it can't.
+/// `label` where its whole box lies in the slice `contour`; none where it can't.
 fn inside(
-    text: &Text,
-    word: f32,
+    label: &Label,
     slice: &Slice,
     contour: &[Vec2],
     radius: f32,
     build: &mut Build<'_>,
 ) -> Result<Option<Prim>, PrepareError> {
     let style = style(build);
+    let share = super::fraction((slice.end - slice.start) / std::f64::consts::TAU);
+    let area = share * std::f32::consts::PI * radius * radius;
     // The narrow wrap suits a slice of a fifth, the wide one a slice of half the pie or more.
     for width in [0.9, 0.6, 1.5].map(|part| (radius * part).max(1.0)) {
-        if word > width {
+        if label.word > width || label.size.x * label.size.y > area {
             continue;
         }
-        let size = build.measure(text, style, Some(width))?;
+        let size = build.measure(&label.text, style, Some(width))?;
         let ink = [0.64, 0.56, 0.48, 0.72, 0.8]
             .map(|out| Rect::centered(contour[0] + slice.middle() * (radius * out), size))
             .into_iter()
@@ -207,7 +222,7 @@ fn inside(
         if let Some(ink) = ink {
             return Ok(Some(Prim::Text {
                 origin: text_origin(ink, Some(width), Align::Center),
-                text: text.clone(),
+                text: label.text.clone(),
                 style,
                 color: build
                     .theme
@@ -243,11 +258,11 @@ fn place(
         let mut labels = Vec::new();
         for slice in slices {
             let contour = slice.contour(center, radius);
-            if let Some((text, word)) = &slice.label {
-                if let Some(label) = inside(text, *word, slice, &contour, radius, build)? {
+            if let Some(label) = &slice.label {
+                if let Some(label) = inside(label, slice, &contour, radius, build)? {
                     labels.push(label);
                 } else {
-                    outside.push((slice, text, *word, pie.series.len()));
+                    outside.push((slice, label, pie.series.len()));
                 }
             }
             output.push(Prim::Fill {
@@ -265,17 +280,20 @@ fn place(
     let half = frame.size * 0.5;
     let reach = radius + GAP;
     let mut room = [[half.y; 2]; 2];
-    for (slice, text, word, series) in outside {
+    for (slice, label, series) in outside {
         let middle = slice.middle();
         let placed = pie.labels;
         let [left, above] = [middle.x < 0.0, middle.y < 0.0];
         let room = &mut room[usize::from(left)][usize::from(above)];
         let column = half.x - reach;
         for width in [None, Some(column)] {
-            if width.is_some_and(|width| width < word.max(1.0)) {
+            if width.is_some_and(|width| width < label.word.max(1.0)) {
                 continue;
             }
-            let size = build.measure(text, style, width)?;
+            let size = match width {
+                None => label.size,
+                width => build.measure(&label.text, style, width)?,
+            };
             let y = (middle.y.abs() * reach)
                 .min(*room - size.y * 0.5)
                 .max(size.y * 0.5);
@@ -302,7 +320,7 @@ fn place(
             let align = if left { Align::Right } else { Align::Left };
             pie.beside.push(Prim::Text {
                 origin: text_origin(ink, width, align),
-                text: text.clone(),
+                text: label.text.clone(),
                 style,
                 color: build.theme.fg.into(),
                 max_width: width,
@@ -314,8 +332,8 @@ fn place(
         if pie.labels == placed {
             let share = (slice.end - slice.start) / std::f64::consts::TAU;
             let contour = slice.contour(center, radius);
-            let percent = pie_label(None, share)?;
-            pie.series[series].extend(inside(&percent, 0.0, slice, &contour, radius, build)?);
+            let percent = Label::new(pie_label(None, share)?, build)?;
+            pie.series[series].extend(inside(&percent, slice, &contour, radius, build)?);
         }
     }
     Ok(pie)
