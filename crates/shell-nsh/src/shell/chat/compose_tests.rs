@@ -1269,6 +1269,50 @@ fn a_drawing_shell_asks_the_draw_fixture_only_once_its_stage_is_warmed_or_stoppe
     }
 }
 
+#[test]
+fn a_narrated_draw_fixture_waits_for_this_pairs_spoken_replies() {
+    use kumochi_protocol::message::{PartState, VoiceView};
+
+    let (link, sent) = LinkHandle::recording();
+    let (painter, stage) = stage::painter();
+    let now = Instant::now();
+    let dir = crate::scratch::dir("draw-voice-wait");
+    let onsets = dir.join("onsets");
+    let drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark)
+        .narrated(std::fs::File::create_new(onsets).unwrap());
+    let mut shell = Shell::drawing(link, drawings);
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = shell.settings(Position::Center, now).expect("asked");
+    assert!(shell.native(answered(&place), now).is_none(), "placed");
+    shell.fixture = Some("Draw the timing fixture.");
+    let asked = |sent: &Receiver<DataToBrain>| {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::TextSubmit { .. }))
+            .count()
+    };
+    let voice = |generation, spoken_replies| LinkEvent::Voice {
+        generation,
+        view: VoiceView {
+            speech_input: PartState::Ready,
+            spoken_replies,
+            multilingual: None,
+            gpu: None,
+        },
+    };
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    shell.stage(stage.report(StageReport::Warmed));
+    assert_eq!(asked(&sent), 0, "warm, but no word of the voice yet");
+    let _ = shell.apply(voice(1, PartState::NotInstalled));
+    assert_eq!(asked(&sent), 0, "its first sentence would go unspoken");
+    let _ = shell.apply(voice(2, PartState::Ready));
+    assert_eq!(asked(&sent), 0, "another pair's voice isn't this one's");
+    let _ = shell.apply(voice(1, PartState::Ready));
+    assert_eq!(asked(&sent), 1);
+}
+
 fn asks_the_draw_fixture_after(report: StageReport, why: &str) {
     let (link, sent) = LinkHandle::recording();
     let (painter, stage) = stage::painter();
