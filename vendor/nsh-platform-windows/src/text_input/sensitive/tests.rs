@@ -26,6 +26,29 @@ mod binding;
 pub(crate) mod pump;
 mod typing;
 
+impl WindowsEditors {
+    fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
+        self.read_fixture(ticket, None)
+    }
+
+    fn read_fixture(
+        &self,
+        ticket: Ticket,
+        permit: Permit<'_>,
+    ) -> Result<(SensitiveText, SensitiveState), Refused> {
+        let mut bytes = vec![0; 2048];
+        let (took, state) = match permit {
+            Some(live) => self.take_into_if(ticket, &mut bytes, live),
+            None => Self::take_draft(ticket, None, &mut bytes),
+        }?;
+        let Took::Draft { len } = took else {
+            return Err(Refused::TooLong);
+        };
+        bytes.truncate(len);
+        Ok((SensitiveText::new(String::from_utf8(bytes).unwrap()), state))
+    }
+}
+
 #[test]
 fn guarded_operations_require_a_bound_native_owner() {
     let s = Surface::new(Default::default());
@@ -42,7 +65,7 @@ fn guarded_operations_require_a_bound_native_owner() {
         Err(Refused::Stale)
     );
     assert!(matches!(
-        WindowsEditors.take_if(t, &|| true),
+        WindowsEditors.take_into_if(t, &mut [0; 8], &|| true),
         Err(Refused::Stale)
     ));
     assert_eq!(text(WindowsEditors.take(t)), Ok(String::new()));
@@ -88,7 +111,7 @@ fn a_fill_expiring_in_the_main_queue_leaves_the_native_draft_alone() {
                         sensitive::fill(current, SensitiveText::new("late".into()), deadline);
                     advance.await.unwrap();
                     let late = late.await.unwrap();
-                    let original = sensitive::take(current).await.unwrap();
+                    let original = run_on_main_thread(move || WindowsEditors.take(current)).await.unwrap();
                     *DONE.lock().unwrap() = Some(
                         late == Err(Refused::Stale)
                             && original.is_ok_and(|(draft, _)| draft.as_str() == MARKER),

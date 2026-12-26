@@ -8,7 +8,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{KeyCheckOutcome, KeyView, RepoName, UserCode};
 use kumochi_shell_core::connections::{Action, ActionKind, Connections, RepoChoices, Row, Surface};
 use kumochi_shell_core::key_paste::{
-    Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult,
+    Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult, PasteFailure, Removal,
 };
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::onboarding::{Leave, Welcome};
@@ -155,6 +155,8 @@ pub(crate) struct Projection {
 pub(crate) struct Inline {
     pub(crate) view: KeyView,
     pub(crate) revision: Option<u64>,
+    pub(crate) removal: Removal,
+    pub(crate) failure: Option<PasteFailure>,
     pub(crate) attempt: Option<(u64, KeyCheckOutcome)>,
 }
 
