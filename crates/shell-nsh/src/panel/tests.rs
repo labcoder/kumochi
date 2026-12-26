@@ -4082,7 +4082,8 @@ fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
 #[test]
 fn a_task_name_keeps_two_lines_when_they_just_fit() {
     let title = "Plan the long trip to Lisbon and Porto in March";
-    let environment = shown_at(Os::Windows, size(px(340.0), px(428.0)), 1.0);
+    // 340 points leave the host's icon no room beside the tabs, so the header has two rows.
+    let environment = shown_at(Os::Windows, size(px(340.0), px(428.0 + 44.0)), 1.0);
     let (core, items) =
         mount_panel_without_model::<false, false>(&environment, (Some(title), false));
     let name = visible_frame(&core, items_text(&items, title)).size.height;
