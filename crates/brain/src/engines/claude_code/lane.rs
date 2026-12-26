@@ -1,12 +1,12 @@
-//! The one place `claude` starts. One process at a time, each in its own job nested in the brain
-//! job, under this brain's Claude Code lock, after its folder and version checks; a job admitted
+//! The one place `claude` starts. One run at a time, under this brain's Claude Code lock,
+//! after its folder and version checks; a job admitted
 //! under an older generation does nothing, and a newer generation ends the call running. While a
 //! Disconnect's marker stands, the folder is deleted before anything starts, or nothing does.
 //! Questions run here too, one at a time like every other call ([`supervisor`](super::supervisor)).
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, PipeReader, PipeWriter, Read};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
@@ -28,6 +28,7 @@ use super::policy::{self, EntryPoint, LaunchData, OwnedFolders};
 use super::supervisor::Start;
 use super::supervisor::{self, Ready, Teardown};
 use crate::platform;
+use crate::platform::claude::Run;
 use crate::platform::{Job, Launch, Stdio, claude};
 use crate::recall::{Error as ControlError, control::Control};
 
@@ -349,55 +350,16 @@ pub(super) struct Folders {
     pub(super) held: Vec<File>,
 }
 
-pub(crate) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);
-
-pub(super) struct Run {
-    pub(super) job: Arc<Job>,
-    child: Option<claude::Child>,
-    lock: Arc<claude::Lock>,
-}
-
-impl Run {
-    pub(super) fn new(lock: Arc<claude::Lock>) -> Result<Self, Failure> {
-        Ok(Self {
-            job: Arc::new(Job::new().map_err(|_| Failure::Spawn)?),
-            child: None,
-            lock,
-        })
-    }
-
-    pub(super) fn start(
-        &mut self,
-        host: &Host,
-        exe: &Path,
-        cwd: &Path,
-        data: &LaunchData,
-        stdio: Stdio,
-        remaining: &dyn Fn() -> Option<Duration>,
-    ) -> io::Result<StandardPipes> {
-        let launch = Launch {
+impl LaunchData {
+    pub(super) fn launch<'a>(&'a self, exe: &'a Path, cwd: &'a Path, stdio: Stdio) -> Launch<'a> {
+        Launch {
             exe,
-            args: &data.args,
+            args: &self.args,
             cwd,
-            env: &data.env,
+            env: &self.env,
             stdio,
-            jobs: &[&host.brain_job, &self.job],
-        };
-        claude::spawn(&mut self.child, &launch, &self.lock, remaining)
-    }
-
-    pub(super) fn exits_within(&self, wait: Duration) -> io::Result<bool> {
-        self.child
-            .as_ref()
-            .map_or(Ok(true), |child| child.exits_within(wait))
-    }
-
-    pub(super) fn end(&self, host: &Host) -> io::Result<()> {
-        #[cfg(all(test, target_os = "macos"))]
-        if let Some(guard) = &self.child {
-            return guard.end().map(drop);
+            jobs: &[],
         }
-        end_call(host, &self.job, |wait| self.exits_within(wait))
     }
 }
 
@@ -622,7 +584,8 @@ impl Worker {
         data: &LaunchData,
         how: Call<'_>,
     ) -> Result<Option<CallOutput>, Failure> {
-        let mut run = Run::new(self.guard.clone().ok_or(Failure::Busy)?)?;
+        let mut run =
+            Run::new(self.guard.clone().ok_or(Failure::Busy)?).map_err(|_| Failure::Spawn)?;
         let deadline = Instant::now() + how.deadline;
         let deadline = how
             .recheck
@@ -635,16 +598,19 @@ impl Worker {
                 .ok_or(Failure::Deadline)
         };
         remaining()?;
-        let Ok((stdin, stdout, stderr)) =
-            run.start(&self.host, exe, work, data, how.stdio, &|| remaining().ok())
-        else {
-            let failure = remaining().err().unwrap_or(Failure::Spawn);
-            if run.child.is_some() && run.end(&self.host).is_err() {
-                self.stuck = true;
-                return Err(Failure::Refused);
-            }
-            return Err(failure);
-        };
+        let launch = data.launch(exe, work, how.stdio);
+        let (stdin, stdout, stderr) =
+            match run.start(&self.host.brain_job, &launch, &|| remaining().ok()) {
+                Ok(pipes) => pipes,
+                Err(error) => {
+                    let failure = remaining().err().unwrap_or(Failure::Spawn);
+                    if error.needs_end && run.end(self.host.terminate, PIPE_GRACE).is_err() {
+                        self.stuck = true;
+                        return Err(Failure::Refused);
+                    }
+                    return Err(failure);
+                }
+            };
         drop(stdin);
         let stdout = stdout.map(|pipe| drain(pipe, how.cap));
         let stderr = stderr.map(|pipe| drain(pipe, STDERR_CAP));
@@ -656,11 +622,9 @@ impl Worker {
                 Err(_) => break false,
             }
         };
-        let exit = exited
-            .then(|| run.child.as_ref()?.exit_code().ok())
-            .flatten();
+        let exit = exited.then(|| run.exit_code()).flatten();
         // Whatever the root left running ends here, and nothing else starts until it has.
-        if run.end(&self.host).is_err() {
+        if run.end(self.host.terminate, PIPE_GRACE).is_err() {
             self.stuck = true;
             tracing::warn!("a claude call's processes didn't end; Claude Code stays closed");
             return Err(Failure::Refused);
@@ -682,20 +646,6 @@ impl Worker {
         let Some(exit) = exit else { return Ok(None) };
         Ok(Some((exit, output(stdout, stderr)?)))
     }
-}
-
-/// Ends a call or launch: terminates its job and confirms it empty, then waits up to
-/// [`PIPE_GRACE`] for the root's own exit. An empty job runs nothing, so a root still closing its
-/// handles is no reason to stick the lane; the wait only lets those handles, its working folder
-/// among them, close before the next job deletes the folder.
-pub(super) fn end_call(
-    host: &Host,
-    job: &Job,
-    root_exits: impl FnOnce(Duration) -> io::Result<bool>,
-) -> io::Result<()> {
-    (host.terminate)(job)?;
-    root_exits(PIPE_GRACE).ok();
-    Ok(())
 }
 
 type CallOutput = (u32, Vec<u8>);

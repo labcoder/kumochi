@@ -142,7 +142,7 @@ sequenceDiagram
     participant G as Guard
     participant C as CLI stand-in
     G->>C: Start suspended
-    G->>B: Leader PID
+    G->>B: Audit token and leader PID, or nothing started
     B->>B: Check code hash and file identity
     B->>G: Grant until continuous-clock deadline, or close
     alt Same parent, live control and time left
@@ -164,6 +164,19 @@ only the dead leader can return `EPERM`. The guard checks for an exit, not a sto
 reaps the leader within the same five-second limit. Only the guard owns the group number;
 a restart never signals a saved PID. The lock is one open file description: close each
 copy, never explicitly unlock it. A held lock still blocks a new lane and erase.
+
+Only the guard takes the suspended leader's audit token, while it still owns the child.
+If the guard dies before acknowledging resume, the brain reaps the guard, drains any
+unread acknowledgement and, without one, can signal that exact execution using
+`proc_signal_with_audittoken`. It never signals a saved number or claims a lost guard
+confirmed retirement. Even successful recovery leaves the lane closed until Kumochi
+restarts; the freed lock helps the next brain. If the guard dies after acknowledging
+resume, nothing enforces the deadline. A hung CLI keeps the lock for as long as it lives.
+
+macOS 14.0 and 14.1 lack this call. The adapter looks it up at runtime and skips only
+this recovery when it's absent. A suspended child can then hold the lock until the Mac
+restarts. The same limit applies if both brain and guard die, or the guard dies before
+it can send the token.
 
 The macOS `Job` keeps custody of leaf workers, the speech workers, which start no
 descendants. It isn't a kernel tier. Outside test builds the only job is the helpers' job, made
