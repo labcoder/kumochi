@@ -269,6 +269,9 @@ unavailable, not that a leaf is alive.
   unavailable, and the log says the lock is held. Only a busy lock is retried: any other failure
   to take or keep it closes the file, which frees the lock, leaves helpers unavailable for this
   start, and drops every registered start unrun. No shipping feature registers a start yet.
+  The parent-bound tests register a simulated speech start only after ordinary admission,
+  never during erase maintenance or drawing replay. The gate hands its result to the
+  [existing brain](voice.md#the-installer), not to the connection that happened to be open.
 - **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: the job
   refuses new workers, so a start already running can start none, and no new start is claimed.
   Those not yet claimed are dropped unrun on the gate's thread, never on the dispatcher. It then retires the leaves off the dispatcher beside the runtime's drains, until
