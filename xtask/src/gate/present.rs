@@ -1,4 +1,4 @@
-//! Strict `PresentMon` 2.6 v1/raw-QPC rows, and the first present on the dock's chain.
+//! Strict `PresentMon` 2.6 v1/raw-QPC rows and the first dock present after visible pill style.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -86,6 +86,7 @@ impl Shown {
 pub(super) struct Pace {
     /// The process's creation, in QPC ticks.
     pub(super) created: i64,
+    pub(super) pill_style: i64,
     pub(super) frequency: i64,
     pub(super) refresh_hz: u32,
 }
@@ -94,6 +95,9 @@ pub(super) struct Pace {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Dock {
     pub(super) chain: u64,
+    pub(super) seed: Seed,
+    pub(super) present: i64,
+    pub(super) displayed: i64,
     pub(super) longest_gap_ms: f64,
 }
 
@@ -314,15 +318,39 @@ impl PresentRows {
             waiting.next().is_none(),
             "several chains in the trace waited for the display"
         );
-        let displayed = self
+        let seed = self
+            .seed(chain, pace.frequency)
+            .map_err(|why| anyhow::anyhow!("first dock seed not measured: {why:?}"))?;
+        ensure!(
+            pace.pill_style > pace.created && seed.qpc >= pace.created,
+            "dock evidence predates launch"
+        );
+        // shortcut: style proves eligibility, not pixels; use a draw witness when it can identify a successful on-window frame.
+        let row = self
             .rows
             .iter()
-            .filter(|row| row.swapchain == chain && !row.dropped)
-            .find_map(|row| display_qpc(row.qpc, row.display_after_ms?, pace.frequency))
-            .context("the dock's chain showed no present")?;
+            .find(|row| row.swapchain == chain && row.qpc >= pace.pill_style)
+            .context("no dock present after the first visible pill style")?;
+        let shown_at = row
+            .display_after_ms
+            .filter(|_| !row.dropped)
+            .and_then(|ms| display_qpc(row.qpc, ms, pace.frequency))
+            .context("no display proof for the first eligible dock row")?;
+        let (present, displayed) = if seed.qpc >= pace.pill_style {
+            (
+                seed.qpc,
+                seed.displayed_qpc.context("no dock seed display proof")?,
+            )
+        } else {
+            (row.qpc, shown_at)
+        };
+        ensure!(
+            present > pace.pill_style,
+            "dock present tied the pill style"
+        );
         let gap = shown
-            .longest_gap(pace.created, displayed)
-            .context("no look at the windows came after the dock's first shown frame")?;
+            .longest_gap(pace.created, shown_at)
+            .context("no look at the windows came after the counted dock row showed")?;
         let longest_gap_ms = gap as f64 * 1000.0 / pace.frequency as f64;
         ensure!(
             gap * i64::from(pace.refresh_hz) < 2 * pace.frequency,
@@ -331,6 +359,9 @@ impl PresentRows {
         );
         Ok(Dock {
             chain,
+            seed,
+            present,
+            displayed,
             longest_gap_ms,
         })
     }
@@ -502,6 +533,7 @@ mod tests {
     /// A millisecond clock that starts with the process, on a 144 Hz display.
     const PACE: Pace = Pace {
         created: 0,
+        pill_style: 80,
         frequency: 1000,
         refresh_hz: 144,
     };
@@ -520,6 +552,56 @@ mod tests {
 
     fn shown(windows: &[(usize, bool)]) -> Shown {
         looked(windows, (0, 0))
+    }
+
+    #[test]
+    fn a_present_before_the_pill_has_visible_style_does_not_count() {
+        let rows = parse(&csv(&waiting(&seed_row(386, 20, "7", "7"))), 35620).unwrap();
+        let windows = shown(&[(1, false), (9, true)]);
+        let first = rows
+            .dock(
+                &windows,
+                Pace {
+                    pill_style: 385,
+                    ..PACE
+                },
+            )
+            .unwrap();
+        assert_eq!(first.seed.qpc, 379);
+        assert_eq!((first.present, first.displayed), (386, 399));
+        let earlier = rows.dock(&windows, PACE).unwrap();
+        assert_eq!((earlier.present, earlier.displayed), (379, 392));
+        for pill_style in [0, 379, 386, 387] {
+            assert!(rows.dock(&windows, Pace { pill_style, ..PACE }).is_err());
+        }
+    }
+
+    #[test]
+    fn a_later_pill_needs_its_own_display_proof_and_window_watch() {
+        let docks = [(1, false), (9, true)];
+        let pace = Pace {
+            pill_style: 380,
+            ..PACE
+        };
+        let rows = |candidate: String| {
+            parse(
+                &csv(&[
+                    waiting(&seed_row(350, 20, "7", "7")),
+                    row(383, 30, Presented, "4"),
+                    waiting(&candidate),
+                    waiting(&row(408, 20, Presented, "7")),
+                ]
+                .concat()),
+                35620,
+            )
+            .unwrap()
+        };
+        let trace = rows(row(389, 20, Presented, "10"));
+        assert_eq!(trace.dock(&shown(&docks), pace).unwrap().present, 389);
+        assert!(trace.dock(&looked(&docks, (376, 400)), pace).is_err());
+        for candidate in [row(389, 20, Dropped, "10"), row(389, 20, Presented, "NA")] {
+            assert!(rows(candidate).dock(&shown(&docks), pace).is_err());
+        }
     }
 
     /// `PresentMon` writes no row for a chain that presented once. So when the dock did, and

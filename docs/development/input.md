@@ -778,9 +778,16 @@ a window or launches the product, and removes its registrations when it ends.
 
 ### Cold start
 
-`xtask cold-start <path-session.txt>` runs ten input-free launches of NativeShell as the gate
-identity and holds the slowest to 400 ms from process creation to the dock's first present. It
-builds the images it launches, or takes pinned ones ([the gate identity](gate-identity.md)).
+`xtask cold-start <path-session.txt> [--new-files]` runs ten input-free launches of NativeShell
+as the gate identity. It measures from process creation to the first dock present **after the
+pill's first visible style**, the earliest that could show the pill. A present during placement
+can still be empty; this is not a pixel check. The tool builds the images it launches, or takes
+pinned ones ([the gate identity](gate-identity.md)).
+
+Every launch must take at most 400 ms, and the median of launches 2–10 at most 325 ms. Use
+`--new-files` only to attest that launch 1 is the first start of newly installed or updated
+files. The report keeps that launch but doesn't apply the 400 ms limit to it. A fresh profile
+alone doesn't qualify. Neither staging nor the hashes can establish whether files have run.
 
 The complete stdout **and** stderr transcript is required evidence. In Git Bash, choose a fresh
 absolute filename outside the repository, in an existing folder, whose name ends in
@@ -808,6 +815,8 @@ Each launch works like this:
   one process the run launched.
 - The run waits up to 3 s for the brain and both its workers, records for 3 s, and stops the trace.
   The shell quits on its own after 8 s, and every process must exit cleanly.
+- On quit the shell reports its process ID and first visible pill style's QPC (`pill-style.txt`).
+  A missing, duplicate, stale or tied timestamp, or no later present, leaves the launch unmeasured.
 - The dock's chain is the one that presented at a sync interval above 0 and showed a present. A
   chain that never waits is a fill shader's own visual, which NativeShell hosts once it has
   settled ([shell-nsh.md](shell-nsh.md)). No waiting chain, or several, leaves the launch
@@ -817,16 +826,16 @@ Each launch works like this:
   unmeasured: a dock that presented once has no row, and another window's chain could stand in for
   it. `windows.txt` keeps what it saw. A window that shows and hides between two looks isn't seen,
   so the launch is also not measured when any gap between looks, from the process's creation until
-  the counted chain first showed a frame, could hold two frames of the primary display (13.9 ms at
+  the first eligible CSV row showed, could hold two frames of the primary display (13.9 ms at
   144 Hz). `longest_window_gap_ms` in `cold.tsv` is that gap.
 - PresentMon 2.6 leaves out each chain's first present. From that chain's first CSV row the run
   derives it: present = `QPCTime − msBetweenPresents`, displayed = the row's display time
   `− msBetweenDisplayChange`, in checked QPC arithmetic. If a lost graphics device made the dock a
   new chain after a single present, that first present is missed and the time reads late, never
-  early. A chain's rows must be in time order. The present needs only its own positive
-  interval. When the row is dropped, or its display interval is zero, `NA` or would put the
-  display before the present, the display is unmeasured (`NA` in `cold.tsv`), never inferred.
-  `seed.txt` keeps the raw row.
+  early. `seed.txt` keeps that first row and the derived seed. In chain order, including the
+  seed, the first present after visible style must have display proof. A dropped or unproven
+  candidate leaves the launch unmeasured; no later frame substitutes for it. Only the present
+  time is gated, not its display latency.
 - Process creation comes from `GetProcessTimes`, mapped from its UTC time through a precise
   UTC and QPC bracket of at most 1 ms. The limit reads the conservative upper bound;
   `anchor_estimate_ms` is not a physical lower bound, because the creation time's own granularity

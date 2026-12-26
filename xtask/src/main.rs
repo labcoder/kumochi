@@ -80,8 +80,9 @@ they build the images they launch:
 See docs/development/gate-identity.md.
 
 tasks:
-  cold-start <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256>]
-                    ten input-free cold launches against the 400 ms start-up limit;
+  cold-start <path-session.txt> [--new-files] [--prebuilt <shell-sha256> <brain-sha256>]
+                    ten input-free launches, 400 ms each and 325 ms warm median;
+                    --new-files reports launch 1 separately only for never-run installed or updated files;
                     create-new redirect stdout and stderr to this file; needs PRESENTMON_EXE
   draw-timing <path-session.txt> [--narrated <fps> <models-dir> | --gpui] [--prebuilt] <shell-sha256> <brain-sha256>
                     one offline paint timing trial (90 s plus teardown); --narrated speaks it at a
