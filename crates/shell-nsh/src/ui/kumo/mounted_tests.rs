@@ -521,13 +521,23 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
     drop(working);
 
     RATES.set(vec![(2500, KumoRate::Uncapped)]);
-    let (mut quiet, _) = mount("quiet", &[]);
+    let (mut quiet, first) = mount("quiet", &[]);
+    let still = layers(&first).remove(0).expect("a quiet face");
+    let mut updates = [0; 2];
     for frame in 1..=400 {
         let items = quiet.step_by(refresh);
-        if frame >= 300 {
-            assert!(layers(&items).is_empty(), "quiet refresh {frame}");
+        for sent in layers(&items).into_iter().flatten() {
+            assert_eq!(sent[..40], still[..40], "only the trail moves");
+            assert_eq!(sent[52..], still[52..]);
+            match frame {
+                144..=287 => updates[0] += 1,
+                380..=399 => updates[1] += 1,
+                _ => {}
+            }
         }
     }
+    assert!((1..=24).contains(&updates[0]));
+    assert_eq!(updates[1], 20, "uncapped");
 }
 
 #[test]
@@ -562,8 +572,12 @@ fn a_capped_kumo_asks_for_two_refreshes_a_frame_and_holds_fine_timers_only_betwe
     for _ in 0..300 {
         ready.refresh(refresh);
     }
-    // Between blinks a Ready Kumo waits on its deadline alone, holding no fine timers.
+    // The trail wakes before the blink without holding fine timers or pushing the blink back.
     assert!(!ready.core.wants_frame());
+    assert!(ready.core.next_task_timer().is_some_and(|at| at < blink));
+    while ready.at + refresh < blink {
+        ready.refresh(refresh);
+    }
     assert_eq!(ready.core.next_task_timer(), Some(blink));
     assert_eq!(fine_held(), 0);
 }
@@ -782,7 +796,7 @@ fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
 #[test]
 fn a_cold_peek_never_mounts_plain_art_while_awaiting_its_first_shaded_frame() {
     DRAWS.set(false);
-    let (mut peek, first) = mount("quiet", &[0, 100]);
+    let (mut peek, first) = mount("quiet:still", &[0, 100]);
     assert!(layers(&first).is_empty(), "the resting bar has no shader");
     let mut shader = None;
     for _ in 0..24 {
@@ -816,7 +830,7 @@ fn a_cold_peek_never_mounts_plain_art_while_awaiting_its_first_shaded_frame() {
 #[test]
 fn a_dock_shader_that_never_answers_chooses_plain_art_once() {
     DRAWS.set(false);
-    let (mut peek, first) = mount("quiet", &[]);
+    let (mut peek, first) = mount("quiet:still", &[]);
     let (id, revision) = cloud_layer(&first);
     peek.step_by(Duration::ZERO);
     assert!(peek.step_by(Duration::from_millis(499)).is_empty());
@@ -991,7 +1005,7 @@ fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
 /// commit and keeps no clock. Mutation: put the warm-up's point back.
 #[test]
 fn a_settled_kumo_mounts_nothing_more_and_has_no_clock() {
-    let (mut peek, first) = mount("quiet", &[]);
+    let (mut peek, first) = mount("quiet:still", &[]);
     assert_eq!(
         texts(&first),
         [
@@ -1293,7 +1307,7 @@ fn an_ask_withdrawn_before_its_first_frame_takes_its_mount_back() {
 #[test]
 fn a_chord_s_key_down_draws_the_warm_up_point_for_one_second() {
     CHORDS.set(vec![200]);
-    let (mut peek, _) = mount("quiet", &[]);
+    let (mut peek, _) = mount("quiet:still", &[]);
     let drawn: Vec<(usize, Vec<bool>)> = (0..120)
         .filter_map(|step| {
             let items = peek.step();
@@ -1316,7 +1330,7 @@ fn a_chord_s_key_down_draws_the_warm_up_point_for_one_second() {
 #[test]
 fn a_peek_mounted_after_a_chord_draws_no_warm_up_for_it() {
     CHORDS_BEFORE.set(1);
-    let (mut peek, _) = mount("quiet", &[]);
+    let (mut peek, _) = mount("quiet:still", &[]);
     let drawn = (0..120).filter(|_| !peek.step().is_empty()).count();
     assert_eq!(drawn, 0);
 }
@@ -1867,7 +1881,12 @@ fn reversing_a_closing_card_keeps_its_position_and_settles_without_a_clock() {
     );
     assert_eq!(widths.last(), Some(&340.0));
     assert!(!peek.core.wants_frame());
-    assert_eq!(peek.core.next_task_timer(), None);
+    let next = peek.core.next_task_timer().expect("the trail resumed");
+    let items = peek.step_by(next - peek.at);
+    assert!(matches!(
+        &items[..],
+        [MountItem::Shader { layer: Some(_), .. }]
+    ));
 }
 
 #[test]
@@ -2049,13 +2068,19 @@ fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_not
         assert!(matches!(*layers(&items), [Some(_)]), "step {step}");
         assert_eq!(items.len(), 1, "step {step}");
     }
-    let (mut quiet, _) = mount("quiet", &[]);
+    let panel = DockGeometry {
+        panel: Some(1),
+        ..open()
+    };
+    let (mut quiet, _) = mount_placed("quiet", vec![(0, Some(panel))]);
     for _ in 0..120 {
         quiet.step();
     }
     let before = counting::made();
     assert!(quiet.step().is_empty());
     assert_eq!(counting::made() - before, 0);
+    assert!(!quiet.core.wants_frame());
+    assert_eq!(quiet.core.next_task_timer(), None);
 }
 
 #[test]

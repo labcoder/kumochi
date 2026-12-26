@@ -30,7 +30,7 @@ use nsh_core::time::now;
 
 use super::away::{Picture, off_the_peek};
 use super::puffs;
-use super::{DockPlacement, Input, Place, Preset, Shown, Stage, Words};
+use super::{DockPlacement, Input, Place, Preset, Shown, Smoke, Stage, Words};
 use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
@@ -269,6 +269,15 @@ fn mounted(
     let fits = computed(move || {
         lifted.with(Option::is_some) || place.with(|place| place.is_some_and(Place::drawn))
     });
+    let smoke = computed(move || {
+        if lifted.with(Option::is_some) || !place.with(|p| p.is_some_and(|p| p.puffs[0][3] > 0.0)) {
+            Smoke::Off
+        } else if reveal.panel_at_rest() {
+            Smoke::Panel
+        } else {
+            Smoke::Flow
+        }
+    });
     // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
     let read = move || {
         let mut input = Input::new(
@@ -280,6 +289,7 @@ fn mounted(
         if reveal.panel_requested() {
             input.focus = Focus::Ambient;
         }
+        input.smoke = smoke.get();
         input
     };
     let (words, mood) = staged(
@@ -533,7 +543,7 @@ pub(super) fn cloud(
                     let numbers = pose
                         .packed(placed.peek_share)
                         .into_iter()
-                        .chain(placed.packed());
+                        .chain(placed.packed(pose.drift));
                     let [shared, header] = palettes.get();
                     let palette =
                         mixed(shared, header, placed.header).map(|tone| color(tone).into());

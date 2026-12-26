@@ -737,7 +737,7 @@ flowchart LR
   it measures 61.
 - **Placement.** `DockPlacement` stands Kumo on the dock's square for it (`Shapes::kumo`,
   [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor
-  6 points under the square's foot, in the card, and three still puffs from its crown,
+  6 points under the square's foot, in the card, and three small puffs from its crown,
   or from the card's side nearest the bar, to where the bar was. One shader box covers the
   pill, peek and header journey and the trail, clipped to the overlay window. The body and
   puffs move inside that box without resizing it: the renderer may still have the previous
@@ -745,14 +745,22 @@ flowchart LR
   ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
   dock at its upper end), Kumo sits deeper in the card and its light fades before the window's
   edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose
-  shows the word alone, still. A change of placement redraws, and steps the presenter only when
-  it changes whether the cloud fits.
+  shows the word alone, still.
+- **Dock smoke.** The three positions are stops on a path toward the bar. `ui/kumo/smoke.rs`
+  moves the puffs one stop in 840 ms, swaying through the middle stop. Halfway through a
+  step, the outer puff fades to zero and starts again by the card. The two visible puffs
+  keep their positions, sizes and opacity across the handoff. The peek keeps drifting.
+  The panel drifts during travel, while the pointer is inside that opening, or while Kumo
+  listens, thinks, works or speaks. Otherwise it eases to the next stops and sleeps.
+  Reduced motion keeps the original three still puffs. The separate window has no trail.
 - **The stage and its clock.** `Stage` holds the mounted Kumo's `Presenter`, which paces its frames.
   The view steps it when its input changes and when the wake it last asked for comes:
   `Wake::Frame` awaits NativeShell's `next_frame` and steps on the frames the rate admits,
   `Wake::At` awaits one timer, and `Wake::None` awaits nothing. One task holds the pending wake.
-  It ends when the input changes and when the peek closes, so a closed peek has no clock, and a
-  resting Kumo (Offline, Quiet, a settled notice, Ready between blinks) draws nothing.
+  It ends when the input changes and when the peek closes. Smoke shares the pose's frames
+  and uniform. When only smoke moves, Balanced asks for 24 updates a second or an earlier
+  pose deadline (such as a blink); Uncapped follows the display. The closed dock and a
+  settled panel with no other motion have no Kumo clock.
 - **Voice levels.** `voice_level` gives the stage the heard level while Listening and the spoken
   level while Speaking. The spoken one is the link speaker's (`OutputOwner::spoken_level`), which
   the peek's Kumo takes once at mount. The heard one is the gate owner's: the pump hands the root
@@ -845,7 +853,7 @@ flowchart LR
   it plain, the body seated while panel copy is visible even after interruption, and visible travel
   to the header or pill,
   the chord's warm-up point for one second, a
-  still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
+  still Done turning Ready on its timer, no frame and no timer left once the panel settles or the
   peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
   Kumo's light following the level the root holds. The test build's
   counting allocator (`platform/counting.rs`) checks that a moving step of the core stays
@@ -867,7 +875,7 @@ Balanced keeps it calmer when ambient, every second refresh or fewer, near 30 a 
 Uncapped steps on every display callback while an animation wants frames. Changing it
 updates the mounted stage's pacing policy without replacing or stepping its presenter. The
 Balanced interval starts at the last admitted callback, even if that callback ran uncapped.
-The existing Ready wake and reduced-motion/settled rules stay in effect.
+The smoke-only pace above does not change the next Ready blink.
 
 Measured with the former caps, which fit 144 Hz as 48 and 28.8, on the reference machine (a Gate
 release build of 7c53d2a0, 2,560 by 1,440 at 144 Hz and 100%, on a quiet machine, 2026-12-03; two

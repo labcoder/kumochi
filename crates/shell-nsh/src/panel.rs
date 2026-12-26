@@ -652,6 +652,16 @@ impl Panel {
         let presentation = self.presentation;
         view()
             .size_full()
+            .on_mouse_enter(move |_: &nsh_core::MouseEvent| {
+                if let Some((reveal, shown)) = presentation {
+                    reveal.panel_hover.set(shown.get_untracked());
+                }
+            })
+            .on_mouse_leave(move |_: &nsh_core::MouseEvent| {
+                if let Some((reveal, _)) = presentation {
+                    reveal.panel_hover.set(None);
+                }
+            })
             .on_key_down(move |key: &nsh_core::KeyEvent| escape.control_escape(life, key))
             .child(
                 native(PANEL_MARKER)

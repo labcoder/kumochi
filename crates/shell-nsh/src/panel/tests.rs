@@ -1042,13 +1042,31 @@ fn mount_at<C: Component<Props = ()>>(
 
 struct PanelWindow;
 
+thread_local! {
+    static PANEL_REST: Cell<bool> = const { Cell::new(false) };
+}
+
 impl Component for PanelWindow {
     type Props = ();
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (send, _reports) = async_channel::unbounded();
-        Panel::new(send, Owner::current()).content(1)
+        let mut dock =
+            DockGeometry::new(Position::TopCenter, [0, 0, 1600, 900], 1.0, None).expect("dock");
+        dock.panel = Some(1);
+        let reveal = Reveal::new(signal(Some(dock)), None);
+        effect(move || PANEL_REST.set(reveal.panel_at_rest()));
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            Some(reveal),
+            None,
+            None,
+            ViewState::new(),
+        );
+        panel.presentation.expect("presentation").1.set(Some(1));
+        panel.content(1)
     }
 }
 
@@ -1769,6 +1787,30 @@ fn an_offline_rate_row_still_shows_its_saved_choice() {
 fn the_panel_window_root_listens_for_an_unfocused_escape() {
     let (core, _) = mount::<PanelWindow>();
     assert!(core.key_interest(ROOT_ID));
+}
+
+#[test]
+fn the_panel_trail_wakes_on_pointer_entry_and_rests_on_exit() {
+    let (mut core, items) = mount::<PanelWindow>();
+    let root = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Events { id, events } if events.contains(EventKind::MouseEnter) => Some(*id),
+            _ => None,
+        })
+        .expect("panel tracks the pointer");
+    assert!(PANEL_REST.get());
+    for (event, rest) in [
+        (EventKind::MouseEnter, false),
+        (EventKind::MouseLeave, true),
+    ] {
+        assert!(core.component_event(
+            root,
+            event,
+            &EventPayload::Mouse(nsh_core::MouseEvent::default())
+        ));
+        assert_eq!(PANEL_REST.get(), rest);
+    }
 }
 
 #[test]
