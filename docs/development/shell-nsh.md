@@ -2281,10 +2281,10 @@ has started or finished. The first time speech doesn't lead, the run opens for g
 everything received: no more segments, `RunEnd`, any stop of its speech (Esc, a hold, the
 brain's revoke, a stopped worker), silent playback, a bad hint, 3 s of idle voice with text
 hidden, or 32 s with a segment started and nothing finishing. Until the first segment finishes,
-the 3 s limit gives the CPU time to take over a missed GPU opening. After that, a waiting
-segment gets at most 0.5 s of idle voice. Neither wait applies once speech is known to be off
-or unavailable. If the first sentence fails without any audio, the brain ends pacing immediately,
-even when the voice can still try a later sentence.
+the 3 s limit gives the CPU time to start a long first sentence, with or without a missed GPU
+opening. After that, a waiting segment gets at most 0.5 s of idle voice. Neither wait applies once
+speech is known to be off or unavailable. If the first sentence fails without any audio, the brain
+ends pacing immediately, even when the voice can still try a later sentence.
 The output owner's changes wake the pump with a `Tick`; every settle reads the session's frontier and the run's one deadline, and asks to be woken at it. A run with no
 `ReplySpeech` streams as before. The regular Windows and macOS NativeShell builds pace queued
 spoken replies when Talk back and playback are available; they do not need step-by-step drawing

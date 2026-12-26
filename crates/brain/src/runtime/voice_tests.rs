@@ -1123,7 +1123,7 @@ async fn play_during_an_installed_gpu_load_stops_waiting_on_ready_failure_stop_o
     use crate::voice::tts::TtsEvent;
     use kumochi_protocol::message::VoicePreviewAction;
     use std::time::Duration;
-    use tokio::time::{advance, pause, resume, timeout};
+    use tokio::time::{Instant, pause, resume, timeout, timeout_at};
 
     for (report, stop) in [
         (Some(LoadEvent::Loaded), false),
@@ -1136,6 +1136,7 @@ async fn play_during_an_installed_gpu_load_stops_waiting_on_ready_failure_stop_o
         let mut brain = test_support::brain(&scratch, "");
         let (mut rig, ask) = installed_gpu_loading(&mut brain).await;
         pause();
+        let deadline = Instant::now() + Duration::from_millis(400);
         let effects = brain.coordinator.preview_request(
             1,
             VoicePreviewAction::Play,
@@ -1154,21 +1155,22 @@ async fn play_during_an_installed_gpu_load_stops_waiting_on_ready_failure_stop_o
                 .preview_request(1, VoicePreviewAction::Stop, None);
             brain.apply(effects, None).unwrap();
         }
-        if let Some(event) = report {
+        let at_deadline = if let Some(event) = report {
             brain
                 .voice_event(
                     Event::Report(VoicePart::SpokenRepliesGpu, LoadReport { ask, event }),
                     None,
                 )
                 .unwrap();
+            None
         } else {
-            advance(Duration::from_millis(50)).await;
-        }
-        resume();
+            timeout_at(deadline, brain.pump.as_mut().unwrap().next())
+                .await
+                .ok()
+        };
         let pump = brain.pump.as_mut().unwrap();
-        if report.is_some() {
-            assert_eq!(pump.waiting_for_gpu(), None);
-        }
+        assert_eq!(pump.waiting_for_gpu(), None, "Play waits at most 400 ms");
+        resume();
         if stop {
             rig.expect_idle(Duration::from_millis(50)).await;
             assert!(
@@ -1181,9 +1183,12 @@ async fn play_during_an_installed_gpu_load_stops_waiting_on_ready_failure_stop_o
                 .await
                 .expect("GPU Speak");
         } else {
-            let (_, event) = timeout(super::PATIENCE, pump.next())
-                .await
-                .expect("CPU speaks");
+            let (_, event) = match at_deadline {
+                Some(event) => event,
+                None => timeout(super::PATIENCE, pump.next())
+                    .await
+                    .expect("CPU speaks"),
+            };
             assert!(matches!(event, TtsEvent::Pcm { .. }));
         }
         rig.actor.abort();

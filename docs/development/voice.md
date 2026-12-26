@@ -842,18 +842,18 @@ cached, first PCM came after about 45 ms and the opening after about 0.1 s; a fu
 took 2.6 s or more and then made speech 5 to 7 times slower than it plays (openings worked out from
 first PCM, total time and an even pace). Only the opening is judged, so a card that fills up
 mid-reply can still leave gaps. In a reply already heard, a voice that sends no PCM within 3 seconds
-of a request counts as failed. So does any Speak with words that ends without a sound. The 3 seconds are
-a guess, below the pump's own five. A voice that still loses speech it would have made in time means
-raising it; silences that long before a reply stops mean lowering it.
+of a request counts as failed. This limit is a guess, below the pump's own five. A later sentence
+of a length the warm-up missed can take longer than 3 seconds, ending the reply's speech and
+retiring the worker. A Speak with words that ends without a sound also counts as failed.
 
 Once any audio was forwarded, a failure, including speech cut at its length limit, ends the
-reply's speech rather than changing voices. A worker that has delivered a reply's first audio
-can miss one opening without being retired: the slow Speak is cancelled and the CPU takes that
-reply. Another delivered opening earns that allowance back. A second consecutive miss, a miss
-before the worker has delivered anything, or a different synthesis failure retires the worker.
-Stop doesn't count as a miss. The installer automatically reloads a lost worker once per session
-or explicit retry. Replies use the CPU until the reload succeeds. If the replacement never
-delivers an opening either, the voice waits for Retry or a restart.
+reply's speech rather than changing voices. Even a newly loaded worker has already spoken during
+warm-up. It can miss one opening: the slow Speak is cancelled and the CPU takes that reply, but
+the worker stays ready for the next one. A delivered opening earns the allowance back. A second
+consecutive miss or a different synthesis failure retires the worker. Stop doesn't count as a miss.
+The installer automatically reloads a lost worker once per session or explicit retry. Replies
+use the CPU until the reload succeeds. The replacement can also miss once. If it retires with
+no reload left, the GPU voice waits for Retry or a restart.
 
 **The voice leaves a full card alone.** The brain reads the whole card's free memory, whichever program
 uses the rest: the card's size from DXGI less Windows' `GPU Adapter Memory`, `Dedicated Usage` counter,

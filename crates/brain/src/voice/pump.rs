@@ -336,7 +336,7 @@ impl Pump {
                     if !self.heard
                         && let Some(voice) = self.gpu.as_ref().and_then(Weak::upgrade)
                     {
-                        voice.admission().can_miss_opening = true;
+                        voice.admission().missed_opening = false;
                     }
                     self.heard = true;
                     active.retry = None;

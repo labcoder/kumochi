@@ -1000,8 +1000,8 @@ async fn a_working_voice_survives_an_isolated_slow_opening_but_not_two_in_a_row(
 }
 
 /// A GPU voice that makes audio slower than it plays gives the reply to the CPU, which says the
-/// whole sentence: nothing the GPU made is heard. The voice unloads. So does one whose opening, or
-/// whole short sentence, was ready late but before anyone looked.
+/// whole sentence: nothing the GPU made is heard. Even an opening or short sentence ready late
+/// before anyone looked counts as a miss, but the worker remains available for the next reply.
 #[tokio::test]
 async fn a_gpu_voice_that_falls_behind_is_never_heard() {
     for (case, late, samples, ends) in [
@@ -1010,7 +1010,7 @@ async fn a_gpu_voice_that_falls_behind_is_never_heard() {
         ("a short sentence, late", true, 1, true),
     ] {
         let mut rig = fixture::start::<GpuVoice>();
-        let (commands, mut events) = mpsc::unbounded_channel();
+        let (commands, events) = mpsc::unbounded_channel();
         let ready = resident(&rig, &commands);
         let mut pump = pump().await;
         pump.set_opening(OPENING);
@@ -1052,11 +1052,8 @@ async fn a_gpu_voice_that_falls_behind_is_never_heard() {
             "{case}: well before the 3 s a voice already heard may take: {:?}",
             asked.elapsed()
         );
-        assert!(!ready.usable(), "{case}");
-        assert!(matches!(
-            events.try_recv(),
-            Ok(Command::Stop(11, LoadEvent::Lost))
-        ));
+        assert!(ready.usable(), "{case}");
+        assert!(events.is_empty(), "{case}");
         rig.actor.abort();
     }
 }

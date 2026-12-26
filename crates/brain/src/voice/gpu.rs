@@ -61,7 +61,7 @@ impl Worker for GpuVoiceHandle {
 impl Resident {
     pub(super) fn missed_opening(&self) {
         let mut admission = self.admission();
-        if !std::mem::take(&mut admission.can_miss_opening) {
+        if std::mem::replace(&mut admission.missed_opening, true) {
             self.end(admission, LoadEvent::Lost);
         }
     }
