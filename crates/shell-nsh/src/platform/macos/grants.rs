@@ -1138,7 +1138,8 @@ mod tests {
             assert!(row(&machine).prompt);
             machine
         };
-        let (tile, none): (fn() -> bool, fn() -> bool) = (|| true, || false);
+        let tile: fn() -> bool = || true;
+        let none: fn() -> bool = || false;
         let listed = |guide| (Ok(Route::Settings(guide)), vec!["open"]);
         let alert = (Ok(Route::Handed), vec!["request"]);
 
