@@ -398,31 +398,39 @@ its consent rules are that machine's:
 
 - **Kumochi says why first, in its own window.** The row names the permission and what it's for.
 - **Only a press asks.** Nothing asks at start-up, from a hold, from a send or because a page
-  opened. macOS is asked through `CGRequestScreenCaptureAccess` only by the row's button.
-- **The press comes from the active window.** A row's press is sent only from a focused window,
-  with a claim its section revokes when the window loses focus, and the pump checks the claim
-  and the page again when the read that precedes every ask lands. After that the ask is out: a
-  window that loses focus between that check and the system call doesn't stop it.
+  opened. macOS is asked through `CGRequestScreenCaptureAccess` only by the row's **Allow** or
+  **Ask macOS instead**.
+- **A click on the button is the person's press.** A row's press is sent only from a focused
+  window, with a claim its section revokes when the window loses focus, and the pump checks the
+  claim and the page again when a new attempt's read lands. A click that brings Kumochi's
+  window forward and lands on **Allow** or **Ask macOS instead** counts too: it is that
+  person's press on a button that says what it does, it asks once, and it captures nothing.
+  The old shell's view asked for a second press there; no row of this machine does. Once the
+  ask is out, a window that loses focus before the system call doesn't stop it.
 - **One launch asks at most once.** No read says whether macOS can still show its alert, so the
   machine counts: after one request every press only opens System Settings, and reopening or
   redrawing the row can't ask again.
 - **False isn't a refusal.** macOS may still be showing its alert, or may apply a grant only after
-  a relaunch, so the request's answer isn't kept. The row then says it was requested and is still
-  off, with the path and **Open Settings**, so a refused alert doesn't leave it looking broken.
+  a relaunch, so the request's answer isn't kept. A request from an idle row leaves the row
+  saying it was requested and is still off, with the path and **Open Settings**, so a refused
+  alert doesn't leave it looking broken. One made while System Settings is open leaves that
+  handoff open, with **Show System Settings** and **Not now**.
 - **Reads never prompt.** The row is read with `CGPreflightScreenCaptureAccess` when its page
   shows, when its window takes focus again and while the helper sits beside System Settings,
   never per frame and never from a page that doesn't draw it.
 - **The link is best effort.** It opens only when pressed, and a link that opened proves only
   that something handled it, so the path in words, **System Settings › Privacy & Security ›
-  Screen & System Audio Recording**, shows whenever System Settings is involved. Apple's guide
-  for macOS 14, the oldest the capturer opens on, gives the pane that name.
+  Screen & System Audio Recording**, shows whenever System Settings is involved. After a link
+  that didn't open, the row shows the path too, with **Open Settings** to try again and
+  **Ask macOS instead** while macOS can still ask; nothing asks by itself. Apple's guide for
+  macOS 14, the oldest the capturer opens on, gives the pane that name.
 
 macOS decides whether and where its alert appears and when a grant takes effect, and only the
 person grants access. A grant doesn't start or enable capture: the worker's own checks above
 still decide, at every capture. The row reads the shell's process, and nothing yet shows that
 the packaged worker sees the grant the Kumochi window asked for.
 
-The frozen GPUI shell's own view (`crates/shell/src/screen_access.rs`) kept the same rules;
+The frozen GPUI shell's own view (`crates/shell/src/screen_access.rs`) isn't carried over:
 nothing constructs it, and it goes with that shell.
 
 ## Masking and encoding

@@ -82,6 +82,11 @@ The rules, each held by a test in `grants/tests.rs`:
   dialog's no) and the row hasn't read granted since; `Lost` when a row that read granted reads
   off. A granted read forgets both, a new ask replaces a loss, and a failed read or an ask that
   was refused changes neither. Nothing is saved: after a relaunch an off row is plain off.
+- **A link that didn't open is remembered.** When an ask is refused `Unopened`, nothing opened
+  System Settings, so the row keeps `unopened` and draws its path in words, with Open Settings
+  to try the link again and, while macOS can still ask, Ask macOS instead. A press there starts
+  a checked attempt like any other; nothing asks by itself. An ask that leads somewhere, or a
+  granted read, forgets it.
 - **Limited ends a handoff from off.** Choosing some apps is what the person came to do, so a
   granted read, limited or on, ends the attempt `Allowed`. A press on a row that already reads
   limited is there to change the choice: its check, still limited, goes on to the ask, and its
@@ -156,19 +161,32 @@ of the row that was pressed again: it asks nothing and reports nothing.
 The shell reads Screen Recording for its own process with `CGPreflightScreenCaptureAccess`,
 which never prompts (`platform/macos/screen_access.rs` in shell-core). No read says whether
 macOS can still show its alert, so every read offers the prompt and the machine's budget keeps
-it to one a launch. A press works as Input Monitoring's does:
+it to one a launch. A press works as Input Monitoring's does. Each press prepares the drag tile
+afresh: there is one only when Kumochi runs from its Dev app bundle and every check on that
+bundle passes ("The pump" below), and a press without one goes on as the table says:
 
 | Pressed | Condition | It does | It reports |
 | --- | --- | --- | --- |
-| Allow | Running in Kumochi's Dev app bundle | Screen Recording's link | `Settings(Tile)`, or `Refused(Unopened)` |
-| Allow without a tile, or Ask macOS instead | Not asked this launch | `CGRequestScreenCaptureAccess` | `Handed` |
-| Open Settings, or Allow once this launch has asked | Any | Screen Recording's link | `Settings(Tile)` for the bundle, `Settings(List)` without it, or `Refused(Unopened)` |
+| Allow | A tile was prepared | Screen Recording's link | `Settings(Tile)`, or `Refused(Unopened)` |
+| Allow | No tile, and not asked this launch | `CGRequestScreenCaptureAccess` | `Handed` |
+| Open Settings, or Allow once this launch has asked | Any | Screen Recording's link | `Settings(Tile)` with a tile, `Settings(List)` without, or `Refused(Unopened)` |
+| Ask macOS instead | Not asked this launch | `CGRequestScreenCaptureAccess` | `Handed` |
+
+The request goes out on two paths, which end differently:
+
+- **From an idle row** (Allow without a tile, or Ask macOS instead after a link that didn't
+  open), the press starts a checked attempt: a fresh read, then the request. `Handed` ends the
+  attempt, and the row says it was requested and is still off, with the path and **Open
+  Settings**.
+- **From an open handoff** (Ask macOS instead while System Settings is open), the press takes no
+  new read: the request goes out at once, and `Handed` leaves the handoff open. The row keeps
+  **Finish in System Settings**, **Show System Settings** and **Not now**, and no longer offers
+  **Ask macOS instead**.
 
 macOS tells nothing back from its alert, and its answer to the request isn't kept: false can
-come before the person decides, so it's no refusal. After the one request the row says it was
-requested and is still off, with the path and **Open Settings**. How a press is admitted, and
-what a grant does and doesn't mean for capture, is in [screen.md](screen.md), "macOS Screen
-Recording consent".
+come before the person decides, so it's no refusal. How a press is admitted, and what a grant
+does and doesn't mean for capture, is in [screen.md](screen.md), "macOS Screen Recording
+consent".
 
 The row exists only while the build captures displays (`CAPTURES_DISPLAYS` in shell-core), which
 the Mac's doesn't yet, so nothing reads or asks for Screen Recording today. **None of this has
@@ -319,6 +337,7 @@ it's for, and a line and buttons for its state:
 | Off, macOS can still ask | Off | **Allow** |
 | Off, macOS won't ask | Off, and the path | **Open Settings** |
 | Off, asked for this launch | Requested. It's still off in System Settings, and the path | **Open Settings** |
+| Off, the link to System Settings didn't open, macOS can still ask | The off line it had, and the path | **Open Settings**, **Ask macOS instead** |
 | Off, after it read granted this launch | Turned off while Kumochi was open, and the path | **Open Settings** |
 | Limited | Limited to the apps you chose in System Settings, and the path | **Open Settings** |
 | Checking or launching | Name and purpose | **Allow**, disabled, and **Not now** |

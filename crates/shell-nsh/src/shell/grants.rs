@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kumochi_shell_core::grants::{AttemptId, Effect, End, Grant, Grants, How, Open, Page};
 use kumochi_shell_core::onboarding::Welcome;
-use kumochi_shell_core::presence::role::Report;
+use kumochi_shell_core::presence::role::{Capability, Reason, Report};
 
 use super::voice_settings::{Admission, SettingsHost};
 use super::{KeysLoss, KeysState, Next, Owed, Shell};
@@ -115,9 +115,21 @@ pub(super) struct Pressed {
     visit: Claim,
 }
 
+/// Whether this build captures displays, which Screen Recording's row waits on.
+pub(super) const DISPLAYS: Capability = if kumochi_shell_core::platform::CAPTURES_DISPLAYS {
+    Capability::Available
+} else {
+    Capability::Unavailable(Reason::NoBackend)
+};
+
 impl Shell {
-    /// The rows this build can use: a grant the backend gates, for a feature that's wired.
-    pub(super) fn usable_grants(gated: &[Grant], report: Report) -> Grants {
+    /// The rows this build can use: a grant the backend gates, for a feature that's wired, as
+    /// `report` says of the keys and `displays` of capturing them.
+    pub(in crate::platform) fn usable_grants(
+        gated: &[Grant],
+        report: Report,
+        displays: Capability,
+    ) -> Grants {
         let usable: Vec<Grant> = gated
             .iter()
             .copied()
@@ -125,7 +137,7 @@ impl Shell {
                 Grant::Keys => keys_wired_for(report),
                 // Nothing uses it yet: the row is the feature.
                 Grant::Control => true,
-                Grant::Screen => kumochi_shell_core::platform::CAPTURES_DISPLAYS,
+                Grant::Screen => displays == Capability::Available,
                 Grant::Microphone => false,
             })
             .collect();
@@ -547,22 +559,24 @@ mod tests {
             Grant::Screen,
             Grant::Control,
         ];
-        let rows = |gated_by_platform: &[Grant], report| {
-            let grants = Shell::usable_grants(gated_by_platform, report);
+        let (on, off) = (
+            Capability::Available,
+            Capability::Unavailable(Reason::NoBackend),
+        );
+        let rows = |gated_by_platform: &[Grant], report, displays| {
+            let grants = Shell::usable_grants(gated_by_platform, report, displays);
             gated.map(|grant| grants.row(grant).is_some())
         };
-        // Screen Recording's row rides the switch that says this build captures displays.
-        let screen = kumochi_shell_core::platform::CAPTURES_DISPLAYS;
         assert_eq!(
-            rows(&gated, Report::wired(&[Role::Keys])),
-            [false, true, screen, true]
+            rows(&gated, Report::wired(&[Role::Keys]), off),
+            [false, true, false, true]
         );
         assert_eq!(
-            rows(&gated, Report::wired(&[])),
-            [false, false, screen, true],
-            "the other apps' row waits on no feature"
+            rows(&gated, Report::wired(&[]), on),
+            [false, false, true, true],
+            "Screen Recording's row waits on the capture, the other apps' on no feature"
         );
-        assert_eq!(rows(&[], Report::wired(&[Role::Keys])), [false; 4]);
+        assert_eq!(rows(&[], Report::wired(&[Role::Keys]), on), [false; 4]);
     }
 
     /// Mutation: open Welcome's Permissions page for a row Welcome doesn't draw.

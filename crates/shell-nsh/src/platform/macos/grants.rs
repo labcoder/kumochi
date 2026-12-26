@@ -125,17 +125,13 @@ impl Grants for Mac {
                     || control_guide(control::pane(), grant_tile::prepare),
                     |guide, live| control_route(how, guide, control::request, live, open),
                 ),
-                Grant::Screen => carry_out(
+                Grant::Screen => screen_press(
                     &ATTEMPTS,
                     id,
-                    || {
-                        if grant_tile::prepare() {
-                            Guide::Tile
-                        } else {
-                            Guide::List
-                        }
-                    },
-                    |guide, live| control_route(how, guide, screen_access::request, live, open),
+                    how,
+                    grant_tile::prepare,
+                    screen_access::request,
+                    open,
                 ),
                 Grant::Microphone => {
                     carry_out(&ATTEMPTS, id, || (), |(), _| Err(Refused::Unopened))
@@ -780,6 +776,25 @@ fn control_guide(pane: ControlPane, tile: impl FnOnce() -> bool) -> Guide {
     }
 }
 
+/// A press on Screen Recording's row, carried out for attempt `id` as Input Monitoring's is: the
+/// list first when `tile` prepared one to drag, else macOS's alert, which the machine offers once
+/// a launch.
+fn screen_press(
+    attempts: &Attempts,
+    id: AttemptId,
+    how: How,
+    tile: impl FnOnce() -> bool,
+    request: impl FnOnce(),
+    open: impl FnOnce() -> bool,
+) -> Option<Result<Route, Refused>> {
+    carry_out(
+        attempts,
+        id,
+        || if tile() { Guide::Tile } else { Guide::List },
+        |guide, live| control_route(how, guide, request, live, open),
+    )
+}
+
 /// A press on the other apps' row, or on Screen Recording's, which never has `Guide::Choose`.
 /// Before macOS 27.3 it works as Input Monitoring's does: the list first with a tile, else
 /// macOS's alert, which the machine offers once a launch. From 27.3
@@ -1065,65 +1080,112 @@ mod tests {
     }
 
     /// macOS shows Screen Recording's alert once a launch and no read says whether it still can,
-    /// so every read offers it and the machine keeps the count: the first Allow without a tile
-    /// asks macOS, and every press after it only opens the list. Mutations: read off as only
-    /// Settings; ask macOS again on a later press; ask macOS for Open Settings.
+    /// so every read offers it and the machine keeps the count. Each ask is carried out by the
+    /// Screen arm itself, with the system's calls faked. Without a tile the first Allow asks
+    /// macOS and every press after it only opens the list. With one, Allow opens the list, and
+    /// Ask macOS instead there asks once, without a new read, and leaves the handoff open.
+    /// Mutations: read off as only Settings; refuse every Screen press as unopened; ask as
+    /// macOS 27.3's other apps do; ask macOS for Open Settings.
     #[test]
     fn screen_recording_asks_macos_once_a_launch_and_then_opens_its_list() {
-        use kumochi_shell_core::grants::{Effect, Grants, Page, Witness};
+        use kumochi_shell_core::grants::{Effect, Grants, Open, Page, Witness};
         let off = Seen {
             access: Access::Off,
             offer: Offer::Prompt,
         };
         assert_eq!(screen_seen(Access::Off), off);
 
-        let mut machine = Grants::new(&[Grant::Screen]);
+        let attempts = Attempts::new();
         let row = |machine: &Grants| machine.row(Grant::Screen).expect("the row");
         let read = |machine: &mut Grants, effects: Vec<Effect>| {
             let [Effect::Read(Grant::Screen, read)] = effects[..] else {
                 panic!("one read, got {effects:?}");
             };
-            machine.read(
-                Grant::Screen,
-                read,
-                Some(screen_seen(Access::Off)),
-                Page::Current,
-            )
+            let seen = Some(screen_seen(Access::Off));
+            machine.read(Grant::Screen, read, seen, Page::Current)
         };
-        // A press as the worker carries it out, here without a tile to drag.
-        let press = |machine: &mut Grants, pressed: How| {
-            let effects = machine.press(Grant::Screen, row(machine).revision, pressed);
-            let [Effect::Ask(id, Grant::Screen, how)] = read(machine, effects)[..] else {
-                panic!("the ask");
+        // The machine's ask as the Screen arm carries it out: where it led, and its calls.
+        let carry = |machine: &mut Grants, effects: Vec<Effect>, tile: fn() -> bool| {
+            let [Effect::Ask(id, Grant::Screen, how)] = effects[..] else {
+                panic!("the ask, got {effects:?}");
             };
-            let (led, calls) = control(how, Guide::List, || true);
+            attempts.serve(id, Grant::Screen);
+            let calls = RefCell::new(Vec::new());
+            let led = screen_press(
+                &attempts,
+                id,
+                how,
+                tile,
+                || calls.borrow_mut().push("request"),
+                || {
+                    calls.borrow_mut().push("open");
+                    true
+                },
+            )
+            .expect("a live attempt");
             machine.asked(id, led);
-            (led, calls)
+            (led, calls.into_inner())
         };
-        let effects = machine.refresh(&[Grant::Screen]);
-        read(&mut machine, effects);
-        assert!(row(&machine).prompt);
-        assert_eq!(
-            press(&mut machine, How::Main),
-            (Ok(Route::Handed), vec!["request"])
-        );
+        let press = |machine: &mut Grants, how: How, tile: fn() -> bool| {
+            let effects = machine.press(Grant::Screen, row(machine).revision, how);
+            let effects = read(machine, effects);
+            carry(machine, effects, tile)
+        };
+        let fresh = || {
+            let mut machine = Grants::new(&[Grant::Screen]);
+            let effects = machine.refresh(&[Grant::Screen]);
+            read(&mut machine, effects);
+            assert!(row(&machine).prompt);
+            machine
+        };
+        let (tile, none): (fn() -> bool, fn() -> bool) = (|| true, || false);
+        let listed = |guide| (Ok(Route::Settings(guide)), vec!["open"]);
+        let alert = (Ok(Route::Handed), vec!["request"]);
+
+        let mut machine = fresh();
+        assert_eq!(press(&mut machine, How::Main, none), alert);
         assert_eq!(
             (row(&machine).prompt, row(&machine).witness),
             (false, Witness::Asked)
         );
+        assert_eq!(press(&mut machine, How::Main, none), listed(Guide::List));
+
+        let mut machine = fresh();
+        assert_eq!(press(&mut machine, How::Main, tile), listed(Guide::Tile));
+        assert!(row(&machine).prompt, "opening the list asks nothing");
+        let effects = machine.press(Grant::Screen, row(&machine).revision, How::Request);
+        assert_eq!(carry(&mut machine, effects, tile), alert);
+        let after = row(&machine);
+        assert!(matches!(after.open, Some((_, Open::Settings(Guide::Tile)))));
+        assert!(!after.prompt);
         assert_eq!(
-            press(&mut machine, How::Main),
-            (Ok(Route::Settings(Guide::List)), vec!["open"])
+            machine.press(Grant::Screen, after.revision, How::Request),
+            []
         );
 
-        let mut machine = Grants::new(&[Grant::Screen]);
-        let effects = machine.refresh(&[Grant::Screen]);
-        read(&mut machine, effects);
+        let mut machine = fresh();
         assert_eq!(
-            press(&mut machine, How::Settings),
-            (Ok(Route::Settings(Guide::List)), vec!["open"])
+            press(&mut machine, How::Settings, none),
+            listed(Guide::List)
         );
         assert!(row(&machine).prompt, "opening the list asks nothing");
+    }
+
+    /// The Mac's own list gives Screen Recording a row exactly while the build captures
+    /// displays. Mutations: leave Screen Recording out of the Mac's list; keep its row whatever
+    /// the build captures.
+    #[test]
+    fn the_mac_s_screen_recording_row_rides_the_capture_switch() {
+        use kumochi_shell_core::presence::role::{Capability, Reason, Report};
+
+        use crate::platform::shell::Shell;
+        let row = |displays| {
+            Shell::usable_grants(Mac::GATED, Report::wired(&[]), displays)
+                .row(Grant::Screen)
+                .is_some()
+        };
+        assert!(row(Capability::Available));
+        assert!(!row(Capability::Unavailable(Reason::NoBackend)));
     }
 
     /// Two attempt ids from the machine, the second newer.
