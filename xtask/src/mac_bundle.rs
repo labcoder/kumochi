@@ -238,9 +238,6 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let built = build(args.shell, features, args.mode)?;
     let shell_app = args.out.join(format!("{}.app", product.display_name));
     let brain_app = shell_app.join(format!("Contents/Helpers/{BRAIN_EXE}.app"));
-    if args.speech_libraries.is_some() {
-        speech::private_directories(&brain_app)?;
-    }
     for (role, app) in [(&shell, &shell_app), (&brain, &brain_app)] {
         stage(role, app, &built, version).with_context(|| format!("staging the {}", role.name))?;
     }

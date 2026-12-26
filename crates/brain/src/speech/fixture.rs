@@ -4,20 +4,19 @@ use kumochi_protocol::frame::FrameError;
 
 use super::reply_unloaded;
 use super::supervisor::Speech;
-use super::wire::SpeechRequest;
+use super::wire::{NativeError, SpeechRequest};
 use crate::supervise::{Kind as _, read_request};
 
 pub(crate) fn serve(
     input: &mut impl Read,
     output: &mut impl Write,
-    check: impl FnOnce() -> bool,
+    check: impl FnOnce() -> Result<(), NativeError>,
 ) -> Result<(), FrameError> {
     let Some((id, SpeechRequest::Unload)) = read_request(input, Speech::MAX_REQUEST)? else {
         return Err(FrameError::Io(io::ErrorKind::InvalidData.into()));
     };
-    if !check() {
-        return Err(FrameError::Io(io::ErrorKind::PermissionDenied.into()));
-    }
+    check()
+        .map_err(|error| FrameError::Io(io::Error::new(io::ErrorKind::PermissionDenied, error)))?;
     reply_unloaded(output, id)?;
     if input.read(&mut [0])? != 0 {
         return Err(FrameError::Io(io::ErrorKind::InvalidData.into()));
@@ -47,7 +46,7 @@ mod tests {
                 input.extend(frame(&SpeechRequest::Unload));
             }
             let mut output = Vec::new();
-            let result = serve(&mut input.as_slice(), &mut output, || true);
+            let result = serve(&mut input.as_slice(), &mut output, || Ok(()));
             if repeated {
                 assert!(matches!(result, Err(FrameError::Io(error))
                     if error.kind() == io::ErrorKind::InvalidData));
@@ -66,12 +65,22 @@ mod tests {
     #[test]
     fn speech_fixture_never_acknowledges_a_failed_package_check() {
         let input = frame(&SpeechRequest::Unload);
-        let mut output = Vec::new();
-        assert!(matches!(
-            serve(&mut input.as_slice(), &mut output, || false),
-            Err(FrameError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
-        ));
-        assert_eq!(output, NO_BYTES);
+        for refused in [
+            NativeError::Unsafe,
+            NativeError::Pin,
+            NativeError::Conflict,
+            NativeError::Load,
+            NativeError::Symbol,
+            NativeError::Telemetry,
+            NativeError::Abi,
+        ] {
+            let mut output = Vec::new();
+            assert!(matches!(
+                serve(&mut input.as_slice(), &mut output, || Err(refused)),
+                Err(FrameError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
+            ));
+            assert_eq!(output, NO_BYTES);
+        }
     }
 
     #[test]
