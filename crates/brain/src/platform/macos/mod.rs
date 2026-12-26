@@ -63,7 +63,7 @@ pub fn serve_screen_leaf(
         ));
     }
     let _seat = leaf::admit(super::unix::process::LeafRole::Screen, socket);
-    crate::screen::serve_admitted()
+    crate::screen::actor::serve_admitted()
 }
 
 /// Parent-bound is the one launch with an adapter here: a private process group and the
