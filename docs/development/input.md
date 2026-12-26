@@ -672,7 +672,9 @@ other key going down cancels the hold, and the chord is never held outside a hol
 
 - The talk hotkey cancels the hold and invalidates coverage without inventing a key-up.
   It stops no run and clears no drawing. Plain registered Esc does its usual work and also
-  invalidates coverage.
+  invalidates coverage. The NativeShell shell tells its pump of that press before the end the
+  fence gives a hold let go earlier, so a pending hold takes the press and a drawing stays for
+  the next one.
 - Windows is asked once per hold, before voice admission. If it refuses the registration,
   the typed refusal prevents microphone admission and screen context for that hold. A valid
   recognition still stops the run that was speaking at key-down, brain first and then the

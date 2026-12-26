@@ -212,21 +212,22 @@ fn pointer() -> Option<ReleasePointer> {
 }
 
 impl DockHold {
-    /// Delivers `event` to the hold, then tells the pump of a plain Esc and a double tap's open,
+    /// Tells the pump of a plain Esc, delivers `event` to the hold, then tells a double tap's open,
     /// in that order; returns the gesture's next deadline.
     fn deliver(&self, stamp: u64, chord: &Chord, event: Event, at: EventTime) -> Option<Instant> {
         if let Some(serial) = at.dismiss_escape {
             self.hold.send(NativeEvent::DismissEscape(serial));
             return None;
         }
-        let delivered = self.hold.deliver(stamp, chord, event, at);
         // The plain lease fires only with no modifier down, and a hold's own Esc comes as Reset
-        // through the talk chord, so every Escape is a press, even when the fence also ends a
-        // hold that was let go earlier.
+        // through the talk chord, so every Escape is a press. It goes before the end the fence
+        // gives a hold let go earlier: the pump gives a press to a pending hold and nothing else,
+        // and once that hold had ended the same press would stop a drawing too.
         if event == Event::Escape {
             let effect = KeyEffect::Escape(at.speech_escape_owner);
             self.hold.send(NativeEvent::Keys { stamp, effect });
         }
+        let delivered = self.hold.deliver(stamp, chord, event, at);
         if let Some(effect) = delivered.open_input {
             self.hold.send(NativeEvent::Keys { stamp, effect });
         }
@@ -1095,8 +1096,8 @@ pub(super) mod tests {
         assert_eq!(
             heard(&told),
             [
-                (1, Ended(GestureId(2))),
-                (1, Escape(SpeechEscapeOwner::Outside))
+                (1, Escape(SpeechEscapeOwner::Outside)),
+                (1, Ended(GestureId(2)))
             ],
             "after a double tap, whose stale end goes along"
         );
@@ -1110,10 +1111,10 @@ pub(super) mod tests {
         assert_eq!(
             heard(&told),
             [
-                (1, Ended(GestureId(3))),
-                (1, Escape(SpeechEscapeOwner::Outside))
+                (1, Escape(SpeechEscapeOwner::Outside)),
+                (1, Ended(GestureId(3)))
             ],
-            "the released hold's stale end goes along, and the press is still told"
+            "the press is told before the released hold's end, which would leave it a drawing to stop"
         );
     }
 

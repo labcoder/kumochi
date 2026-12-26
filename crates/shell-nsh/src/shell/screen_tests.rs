@@ -1314,6 +1314,51 @@ fn a_fenced_end_while_starting_stops_the_watch_and_sends_nothing() {
     assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
 }
 
+/// The talk keys go down again while the last release is still being covered, before its watch
+/// listens: nothing was captured yet, so the picture goes, read after that press. Mutation: a
+/// key-down cancels the release under way.
+#[test]
+fn talk_keys_down_again_before_the_watch_leave_the_picture() {
+    let now = Instant::now();
+    let (mut shell, stage, heard, join, exclude) = covering(now);
+    warm(&mut shell, GestureId(2), now);
+    drawing_excluded(&mut shell, &stage, exclude, now);
+    let lease = start(&mut shell).expect("the granted cover starts the watch");
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, lease, now);
+    let told = told(&heard);
+    let [
+        ControlToBrain::ScreenReleaseVisible {
+            gesture,
+            excluded_qpc,
+            ..
+        },
+        ControlToBrain::KeyUp { gesture: up, .. },
+    ] = &told[..]
+    else {
+        panic!("one screen release, then one key-up: {told:?}");
+    };
+    assert_eq!((*gesture, *up), (G1, G1));
+    assert_eq!(*excluded_qpc, 1_004, "read after the press");
+}
+
+/// The same once the watch listens, which counts a fresh press of a talk key as a change: the
+/// picture is dropped and the words still go. Mutation: `screen_unchanged` reads only
+/// `listening()`.
+#[test]
+fn talk_keys_down_again_once_the_watch_listens_drop_the_picture() {
+    let now = Instant::now();
+    let (mut shell, heard, join, asks) = marks_starting(now);
+    let [WatchAsk::Start { lease, changed, .. }] = &asks[..] else {
+        panic!("one start: {asks:?}");
+    };
+    changed.set();
+    warm(&mut shell, GestureId(2), now);
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, *lease, now);
+    assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
+}
+
 /// P3c. The brain is lost while the watch starts: the watch is stopped, the lease goes back, the
 /// hold ends and nothing is sent. Mutation: drop the open check from `watch_current`.
 #[test]
