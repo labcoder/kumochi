@@ -12,8 +12,11 @@ Voice is optional. A user installs each part separately, and each runs locally i
 Sizes are decimal megabytes of the exact bytes installed.
 
 The NativeShell **Play** command requires the installed Talking back model to be Ready and an idle
-queued output. The Brain supplies one localized sentence to the existing TTS worker. The
-transient reply uses ordinary queued audio and never creates a conversation turn, contacts a
+queued output. The Brain supplies one localized sentence to the existing TTS worker. If an
+installed GPU voice is already loading, Play gives that load up to 400 ms to finish. It uses
+the GPU if ready in time, otherwise the selected language's CPU voice. A failed load ends the
+wait immediately and Stop discards the pending sample. Switching languages does not itself
+reload the GPU. The transient reply uses ordinary queued audio and never creates a conversation turn, contacts a
 provider, downloads a model, or stores text or audio. A matching Stop, playback stall,
 15-second deadline or lost connection ends the audition using the existing revoke and
 retirement rules. Without an explicit Stop, discarded or virtually retired samples do not
@@ -826,27 +829,31 @@ graph. Keep test artifacts in a separate target directory.
 LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared supervisor (see
 [processes.md](processes.md)). Spoken replies use Phonon until the user installs this
 part, which Settings offers on Windows x64. The installer loads it while replies continue on the CPU.
-The speech pump chooses at a reply's first Speak: GPU only if its install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
+The speech pump chooses at a reply's first Speak: GPU only if its install is committed and the
+worker is ready; otherwise CPU. Only Play waits for a load. That choice lasts for the reply,
 even if the GPU becomes ready between sentences, with one exception: if the GPU voice fails before
 any of the reply's audio was forwarded, the pump speaks that segment again on the CPU and stays
 there for the reply.
 
 **A reply opens on the GPU only if the card keeps up.** While nothing of a reply was heard, the GPU
 voice's audio is held until 0.4 s of it is made, or the sentence ends. If that takes longer than
-0.4 s, the voice counts as failed: nothing it made is heard, and the CPU speaks the reply. On the RTX
-3090 a free card's first PCM came after about 45 ms and its opening after about 0.1 s; a full card
+0.4 s, nothing it made is heard, and the CPU speaks the reply. On the RTX 3090 with the shaders
+cached, first PCM came after about 45 ms and the opening after about 0.1 s; a full card
 took 2.6 s or more and then made speech 5 to 7 times slower than it plays (openings worked out from
 first PCM, total time and an even pace). Only the opening is judged, so a card that fills up
 mid-reply can still leave gaps. In a reply already heard, a voice that sends no PCM within 3 seconds
-of a request counts as failed. So does any Speak with words that ends without a sound. The 3 seconds are
-a guess, below the pump's own five. A voice that still loses speech it would have made in time means
-raising it; silences that long before a reply stops mean lowering it.
+of a request counts as failed. This limit is a guess, below the pump's own five. A later sentence
+of a length the warm-up missed can take longer than 3 seconds, ending the reply's speech and
+retiring the worker. A Speak with words that ends without a sound also counts as failed.
 
-Once any audio was forwarded, a failure, including speech cut at
-its length limit, ends the reply's speech rather than changing voices. Either failure retires the
-worker; a Stop doesn't. A later reply can take the CPU route, or use a new GPU worker after the
-installer's bounded reload, one a session, so two slow replies leave the GPU voice off until a restart
-or a Retry.
+Once any audio was forwarded, a failure, including speech cut at its length limit, ends the
+reply's speech rather than changing voices. Even a newly loaded worker has already spoken during
+warm-up. It can miss one opening: the slow Speak is cancelled and the CPU takes that reply, but
+the worker stays ready for the next one. A delivered opening earns the allowance back. A second
+consecutive miss or a different synthesis failure retires the worker. Stop doesn't count as a miss.
+The installer automatically reloads a lost worker once per session or explicit retry. Replies
+use the CPU until the reload succeeds. The replacement can also miss once. If it retires with
+no reload left, the GPU voice waits for Retry or a restart.
 
 **The voice leaves a full card alone.** The brain reads the whole card's free memory, whichever program
 uses the rest: the card's size from DXGI less Windows' `GPU Adapter Memory`, `Dedicated Usage` counter,
@@ -931,11 +938,13 @@ flowchart LR
   the system.
 - **The shader cache.** The NVIDIA driver keeps the Vulkan pipeline cache under the container's
   folder, `<AC>\NVIDIA\GLCache\`. It stays across workers in the same profile and goes when the
-  profile is deleted. On the RTX 3090, in a fresh profile, the first Speak's first PCM came after
-  8.4 s and 9.5 s in two runs; a second worker in the same profile took 146 ms and 122 ms. So the
-  first Speak after the part is installed is slow once, and the load's warm-up takes it. The warm-up
-  speaks a whole sentence, because after a single word the first sentence still took 2.6 s to 2.8 s
-  to its first PCM. A reply that starts before the load ends uses the CPU.
+  profile is deleted. The silent warm-up covers only some prompt lengths. The pinned Vulkan
+  backend chooses matrix tiles by batch width. With a fresh profile on an RTX 3090, even after
+  the 43-token warm-up, the first 32- and 72-token prompts (template included) took 3.9 s and
+  5.4 s to first PCM. Almost all of that was prompt decoding, before generating any audio.
+  A second worker in the same profile made the openings in about 0.1 s. Adding 29- and 74-token
+  prompts to warm-up cost about 7 s on a cold load and still missed the 32-token case.
+  A reply that starts before the load ends uses the CPU.
 - **`Load { dir }`** takes the part folder, which holds the natives and both weight files. The
   worker can't open the folders above it from its container, so the brain checks the path first:
   `GpuVoiceHandle::load` validates it, holds every folder on it from the drive root and both weight
@@ -974,8 +983,8 @@ flowchart LR
      - If the load left less than `BUDGET_FLOOR` (64 MiB, a guess) free, this process is at its
        budget, where Windows starts moving its memory to shared memory: `Failed(OverBudget)`.
 
-     Between the two, the worker speaks one word that nobody hears, so the slow first Speak in a
-     new container profile happens during the load; if that fails natively, the load is
+     Between the two, the worker speaks one sentence that nobody hears to warm the shader cache.
+     If that fails natively, the load is
      `Failed(WarmUp)` and the worker is used up. The budget check therefore also covers the memory
      speaking takes. On either check's failure the voice is freed first.
 

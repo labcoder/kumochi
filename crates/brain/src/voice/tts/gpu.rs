@@ -10,8 +10,9 @@ use super::{Speak, TtsError};
 use crate::voice::gpu::{Resident, Speaking};
 use crate::voice_gpu::{DEADLINES, End, Spoken, text};
 
-/// How long a loaded, warmed-up voice may take to its first PCM, under the pump's own limit [guess]:
-/// a fresh worker's first Speak on the RTX 3090 took 103 ms and its second 52 ms [measured].
+/// After a reply has been heard, wait less than the pump's own limit for first PCM [guess].
+/// A sentence of an unwarmed length can take over 3 s and end the reply's speech: a 72-token
+/// prompt on an RTX 3090 took 5.4 s on first use [measured].
 const FIRST_PCM_LIMIT: Duration = Duration::from_secs(3);
 
 /// How much audio a reply's first sentence needs before any of it plays, made at least as fast as it
@@ -76,8 +77,11 @@ pub(super) fn frames<'a>(
             let next = next?;
             // `timeout_at` still takes a reply that was ready by the time it was polled, so what
             // came after the opening's deadline is refused here.
-            if opening.is_some() && Instant::now() >= due {
-                return Some(Err(TtsError::Synthesis));
+            if let Some((_, lacking)) = opening
+                && Instant::now() >= due
+            {
+                tracing::warn!(lacking, "the GPU voice missed its opening deadline");
+                return Some(Err(TtsError::SlowOpening));
             }
             match next {
                 Ok(Spoken::Pcm(pcm)) => {

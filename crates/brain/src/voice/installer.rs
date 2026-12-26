@@ -334,6 +334,14 @@ impl Installer {
         entry.available && matches!(entry.shown(), Phase::Ready { .. })
     }
 
+    pub(crate) fn loading_gpu(&self) -> Option<u64> {
+        let entry = &self.parts[index(VoicePart::SpokenRepliesGpu)];
+        let Phase::Loading { ask, .. } = entry.phase else {
+            return None;
+        };
+        (entry.available && entry.durable == Durable::Installed).then_some(ask)
+    }
+
     pub(crate) fn load_input_refusal(&self) -> Option<ErrorKey> {
         if !self.input_enabled {
             return Some(ErrorKey::HoldToTalkOff);

@@ -1275,6 +1275,34 @@ fn a_gpu_voice_the_card_has_no_room_for_is_asked_for_again() {
     asked(&installer.reload_gpu());
 }
 
+#[tokio::test]
+async fn a_reloaded_gpu_voice_can_miss_its_first_opening_but_not_its_second() {
+    use crate::voice::gpu::tests::{Command, resident};
+
+    let gpu = VoicePart::SpokenRepliesGpu;
+    let (mut installer, ask) = gpu_loading();
+    installer.reported(gpu, report(ask, LoadEvent::Loaded));
+    let reload = asked(&installer.reported(gpu, report(ask, LoadEvent::Lost)));
+    let rig = crate::supervise::fixture::start();
+    let (commands, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let mut voice = resident(&rig, &commands);
+    std::sync::Arc::get_mut(&mut voice).unwrap().ask = reload;
+    installer.reported(gpu, report(reload, LoadEvent::Loaded));
+
+    voice.missed_opening();
+    assert!(voice.usable() && installer.ready(gpu));
+    assert!(events.is_empty());
+    voice.missed_opening();
+    assert!(!voice.usable());
+    let Command::Stop(ask, event) = events.try_recv().unwrap() else {
+        panic!("two misses retire the worker");
+    };
+    assert_eq!((ask, event), (reload, LoadEvent::Lost));
+    assert_eq!(installer.reported(gpu, report(ask, event)), []);
+    assert!(!installer.ready(gpu), "the reload was already spent");
+    rig.actor.abort();
+}
+
 /// A reload that had no room is given back, but no other refusal earns one.
 #[test]
 fn a_refused_reload_leaves_the_one_reload_unused() {

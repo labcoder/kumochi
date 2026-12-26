@@ -37,8 +37,8 @@ const WARM_UP_WINDOWS: usize = 125;
 #[cfg(any(test, target_arch = "x86_64"))]
 const WARM_UP: &str = "Good morning, I hope you slept well, and your notes for today are ready.";
 
-/// Speaks a sentence nobody hears, so the driver builds its shaders during the load, not during the
-/// first answer.
+/// Speaks a sentence nobody hears to warm the driver during load. Other prompt lengths can still
+/// compile shaders on first use: on an RTX 3090, 32 and 72 tokens took about 4 s and 5.4 s.
 #[cfg(any(test, target_arch = "x86_64"))]
 fn warm_up(voice: &mut impl Speaker) -> Result<(), SpeakFailure> {
     voice.start(&prompt(SpokenLanguage::English, WARM_UP))?;

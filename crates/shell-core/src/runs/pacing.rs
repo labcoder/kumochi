@@ -254,6 +254,7 @@ impl Pacing {
         let late = self
             .waiting
             .front()
+            .filter(|_| self.finished.is_some())
             .map(|&(_, _, at)| after_idle(at) + LATE);
         let stalled = self.hidden.front().map(|&(_, at)| after_idle(at) + STALLED);
         late.into_iter().chain(stalled).min()

@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use kumochi_protocol::message::{RunId, SegmentId, SpokenLanguage};
+use kumochi_protocol::message::{Content, RunId, SegmentId, SpokenLanguage};
 use kumochi_protocol::voice::VoicePart;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -52,6 +52,14 @@ struct Active {
     retry: Option<(u32, String)>,
 }
 
+struct Preview {
+    ask: u64,
+    until: Instant,
+    segment: SegmentId,
+    rate: u32,
+    text: Content,
+}
+
 pub(crate) struct Pump {
     tts: TtsHandle,
     output: OutputMode,
@@ -71,6 +79,7 @@ pub(crate) struct Pump {
     heard: bool,
     /// Samples the pump may still read: granted minus read. A frame may overshoot it.
     credit: u64,
+    preview: Option<Preview>,
     active: Option<Active>,
     /// The one event read ahead: audio waiting for credit, which nothing passes.
     held: Option<TtsEvent>,
@@ -102,6 +111,7 @@ impl Pump {
             opening: OPENING,
             heard: false,
             credit: 0,
+            preview: None,
             active: None,
             held: None,
         }
@@ -142,6 +152,39 @@ impl Pump {
         self.serve(run, language, available_gpu.as_ref());
         self.stop();
         self.dispatch(segment, rate, text);
+    }
+
+    pub(crate) fn wait_for_gpu(
+        &mut self,
+        run: RunId,
+        segment: SegmentId,
+        rate: u32,
+        text: Content,
+        language: SpokenLanguage,
+        ask: u64,
+    ) {
+        self.serve(run, language, None);
+        self.preview = Some(Preview {
+            ask,
+            until: Instant::now() + OPENING,
+            segment,
+            rate,
+            text,
+        });
+    }
+
+    pub(crate) fn waiting_for_gpu(&self) -> Option<u64> {
+        self.preview.as_ref().map(|preview| preview.ask)
+    }
+
+    pub(crate) fn start_preview(&mut self, gpu: Option<Arc<Resident>>) {
+        if let Some(preview) = self.preview.take() {
+            self.gpu = gpu
+                .filter(|_| Instant::now() < preview.until)
+                .as_ref()
+                .map(Arc::downgrade);
+            self.dispatch(preview.segment, preview.rate, preview.text.into_string());
+        }
     }
 
     fn dispatch(&mut self, segment: SegmentId, rate: u32, text: String) {
@@ -257,6 +300,10 @@ impl Pump {
     /// [`TtsError::GpuVoice`], which ends the run's speech. Pending while there's nothing to
     /// forward; it's cancel-safe.
     pub(crate) async fn next(&mut self) -> (RunId, TtsEvent) {
+        if let Some(preview) = &self.preview {
+            tokio::time::sleep_until(preview.until).await;
+            self.start_preview(None);
+        }
         loop {
             let (Some(run), Some(active)) = (self.run, self.active.as_mut()) else {
                 return future::pending().await;
@@ -286,6 +333,11 @@ impl Pump {
             let mut event = self.held.take().expect("an event was just held");
             match &mut event {
                 TtsEvent::Pcm { samples, .. } => {
+                    if !self.heard
+                        && let Some(voice) = self.gpu.as_ref().and_then(Weak::upgrade)
+                    {
+                        voice.admission().missed_opening = false;
+                    }
                     self.heard = true;
                     active.retry = None;
                     let read = u64::try_from(samples.len()).unwrap_or(u64::MAX);
@@ -295,9 +347,6 @@ impl Pump {
                 TtsEvent::Failed { error, .. } => {
                     let (segment, retry) = (active.segment, active.retry.take());
                     self.active = None;
-                    // shortcut: a slow or failed GPU voice unloads and reloads by itself once a
-                    // session, so two slow replies leave it off until a restart or Retry; reload it
-                    // when the card frees up if that happens in practice.
                     if let Some((rate, text)) = retry {
                         tracing::warn!("the GPU voice failed before any sound; the CPU speaks");
                         self.gpu = None;
@@ -344,6 +393,7 @@ impl Pump {
     /// Moves TTS's generation and drops the receiver and any held event, which fences every
     /// event still coming.
     fn stop(&mut self) {
+        self.preview = None;
         self.held = None;
         if self.active.take().is_some() {
             self.tts.cancel();

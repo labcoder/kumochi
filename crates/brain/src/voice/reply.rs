@@ -231,6 +231,10 @@ impl Reply {
         self.retirement.is_some()
             && self.synthesis == Synthesis::Open
             && self.segments.len() < max_segments()
+            && !self
+                .segments
+                .first()
+                .is_some_and(|first| first.failed && first.sent == 0)
     }
 
     pub(crate) fn reply_end(&self, segment: SegmentId) -> Option<usize> {

@@ -220,6 +220,24 @@ fn speech_hints_order_multibyte_text_and_a_held_paragraph_before_its_segment() {
 }
 
 #[test]
+fn a_first_sentence_that_no_voice_could_start_releases_text_before_retirement() {
+    let mut core = queued();
+    say(&mut core, "First. ");
+    let effects = core
+        .handle(tts(Synthesized::Failed { run: false }))
+        .unwrap();
+    assert!(effects.contains(&pcm(0, 0, Some(0))));
+    assert_eq!(reply_frames(effects), [STOP_HINT]);
+    assert!(say(&mut core, "Later. ").iter().any(|effect| matches!(
+        effect,
+        Effect::Speak {
+            segment: SegmentId(1),
+            ..
+        }
+    )));
+}
+
+#[test]
 fn run_synthesis_failure_ends_hints_without_dropping_the_audio_final() {
     let mut core = queued();
     say(&mut core, "First. ");
