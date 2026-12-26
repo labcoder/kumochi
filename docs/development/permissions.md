@@ -54,9 +54,11 @@ stateDiagram-v2
 
 The rules, each held by a test in `grants/tests.rs`:
 
-- **Only a press asks.** `refresh` reads every row and nothing else.
+- **Only a press asks.** `refresh` reads the rows its page draws and nothing else, so a read
+  that hangs for a row drawn elsewhere can't leave this page's row without an answer.
 - **One attempt across all rows.** While one is open, the only presses taken are its own row's
-  Show System Settings and Ask macOS instead, once System Settings is open. A press carries the
+  Show System Settings and Ask macOS instead, once System Settings is open. Every other row is
+  `busy` until it's released, so its ask buttons are disabled, not ignored. A press carries the
   revision it was drawn at, and one from an older drawing is dropped.
 - **One read in flight per row, accepted by id.** A read wanted meanwhile reads once more when the
   one in flight lands, so a drop, a focus change and a refresh collapse into one more read. A press
@@ -76,8 +78,10 @@ The rules, each held by a test in `grants/tests.rs`:
   dialog's no) and the row hasn't read granted since; `Lost` when a row that read granted reads
   off. A granted read forgets both, a new ask replaces a loss, and a failed read or an ask that
   was refused changes neither. Nothing is saved: after a relaunch an off row is plain off.
-- **Limited ends a handoff too.** Choosing some apps is what the person came to do, so a granted
-  read, limited or on, ends the attempt `Allowed`, and `Say` carries which it was.
+- **Limited ends a handoff from off.** Choosing some apps is what the person came to do, so a
+  granted read, limited or on, ends the attempt `Allowed`. A press on a row that already reads
+  limited is there to change the choice: its check, still limited, goes on to the ask, and its
+  handoff stays open through limited reads and ends allowed only on a full grant.
 - **The prompt budget isn't status.** An ask that could prompt uses this launch's prompt as it
   goes out, so no order of reports, endings and reads can lose it. Only a live report that nothing
   prompted gives it back: System Settings opened, or the ask was refused as unopened, unprepared or
@@ -122,10 +126,12 @@ Each grant has one pending read slot on the worker: a newer read replaces the jo
 without adding another queue entry. If the receiver shuts down before taking the read, dropping
 the queued wake reports failure for the latest read in that slot, not for any replaced read. If
 the worker cannot start, one best-effort warning is written
-off the UI and engine threads. The backend serves one attempt at a time, and each
-system call claims it just before it's made, after
-the fresh read: an attempt retired before then, even while its read was blocked, asks nothing and
-tells nothing. Show presses behind a busy worker queue one reopen of the link, not one each. A
+off the UI and engine threads. The backend serves one attempt at a time. A press prepares the
+drag tile and reads the grant afresh, then claims the attempt just before its system call: an
+attempt retired before then, even while that work was blocked, asks nothing and tells nothing.
+A press that makes two calls, macOS 27.3's request and then its link, claims the attempt again
+before the second, and no claim holds the lock over a call. Show presses behind a busy worker
+queue one reopen of the link, not one each. A
 read is `CGPreflightListenEventAccess` for the access and `IOHIDCheckAccess` for whether macOS
 can still show its alert. A press asks:
 
@@ -133,13 +139,13 @@ can still show its alert. A press asks:
 | --- | --- | --- | --- |
 | Allow | Running in Kumochi's Dev app bundle | Input Monitoring's link | `Settings(Tile)`, or `Refused(Unopened)` |
 | Allow without a tile, or Ask macOS instead | macOS can still ask | `CGRequestListenEventAccess` | `Handed` |
-| Open or Show System Settings, or Allow without a tile | Any for Settings; macOS can't ask for Allow | Input Monitoring's link | `Settings(Tile)` for the bundle, `Settings(Switch)` without it, or `Refused(Unopened)` |
+| Open Settings, or Allow without a tile | Any for Settings; macOS can't ask for Allow | Input Monitoring's link | `Settings(Tile)` for the bundle, `Settings(Switch)` without it, or `Refused(Unopened)` |
 | Ask macOS instead | macOS can't ask | Nothing | `Refused(Spent)` |
 
 The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
 widened. A link that opened means a handler took it, not that the pane showed. The microphone's
-and Screen Recording's arms come with their consumers. Show System Settings opens the list of
-the row that was pressed.
+and Screen Recording's arms come with their consumers. Show System Settings only opens the list
+of the row that was pressed again: it asks nothing and reports nothing.
 
 ### Other apps
 
@@ -160,10 +166,13 @@ Kumochi couldn't check. Before 27.3 there is no such question and yes is on.
 
 | Pressed | macOS | It does | It reports |
 | --- | --- | --- | --- |
-| Allow with a tile, or Open or Show System Settings | Before 27.3 | The pane's link | `Settings(Tile)`, `Settings(List)` without a tile, or `Refused(Unopened)` |
+| Allow with a tile, or Open Settings | Before 27.3 | The pane's link | `Settings(Tile)`, `Settings(List)` without a tile, or `Refused(Unopened)` |
 | Allow without a tile, or Ask macOS instead | Before 27.3 | `AXIsProcessTrustedWithOptions` with the prompt option | `Handed` |
-| Open or Show System Settings | 27.3 and later | The same request, so that macOS lists Kumochi, then the pane's link | `Settings(Choose)`, or `Refused(Unopened)` |
+| Allow or Open Settings | 27.3 and later | The same request, so that macOS lists Kumochi, then the pane's link, with no tile | `Settings(Choose)`, or `Handed` when the link didn't open |
 | Ask macOS instead | 27.3 and later | Nothing | `Refused(Spent)` |
+
+On 27.3 the request is out before the link is tried, so a link that fails still leaves the row
+asked for; before 27.3 a failed link means nothing was asked.
 
 macOS tells nothing back from its alert, and no read says whether it can still show, so before
 27.3 a read offers the prompt and the machine's budget keeps it to one a launch; from 27.3 a
@@ -231,7 +240,7 @@ Connections (sent as `GrantPress::Dismissed`), ends it
 link's end, whose release goes straight to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
 lost as `NotGranted`: **Allow Input Monitoring…** while a prompt is still possible or the row
 hasn't been read, and **Open Settings** when only Settings is available or the check failed.
-While an attempt checks or launches, Allow is disabled; once System Settings was opened, the
+While an attempt checks or launches, or another row holds the one attempt, Allow is disabled; once System Settings was opened, the
 button is **Show System Settings**. **Not now** is available throughout the attempt. The keys'
 own line says where the switch is and that Kumochi needs a
 reopen. The root carries out `Follow` through the backend and `Helper` with the helper window.
@@ -261,8 +270,9 @@ a drag; native pointer movement does. The helper adds no animation for the tile.
 
 ## The rows
 
-`grants_view.rs` draws every row the pump keeps, in Settings › Privacy and Welcome › Permissions.
-Welcome leaves out the other apps' row, which nothing uses yet, and the pump enables the Welcome
+`grants_view.rs` draws the rows a page names, of those the pump keeps: `SETTINGS` in
+Settings › Privacy and `WELCOME` in Welcome › Permissions.
+`WELCOME` leaves out the other apps' row, which nothing uses yet, and the pump enables the Welcome
 page when the backend exposes at least one wired grant row that Welcome draws, not when a
 particular grant is off. Today the Mac shows Input Monitoring, and Other apps in Settings only;
 Windows gates neither, has no separate Permissions page and keeps microphone privacy in Voice. A read never asks and no grant blocks
@@ -290,15 +300,17 @@ it's for, and a line and buttons for its state:
 Input Monitoring's read can lag a grant: keys lost for want of it come back only when Kumochi
 reopens, and whether the read changes before then isn't measured. So while the keys are lost
 that way, an off row that was asked for keeps the plain off rows above and never says it's still
-off. A screen reader hears a limited ending as the limited line.
+off. A screen reader hears a limited ending as the limited line. While another row holds the one
+attempt, a row's **Allow** or **Open Settings** is disabled, for a screen reader too, until that
+attempt is released; **Check again** only reads and stays.
 
 Permission rows put multiple actions in a wrapping strip below the description, so the pane
 path and controls stay visible in a narrow Welcome window. One action stays beside the
 description at the normal text size.
 
 Every section that draws rows holds a `Visit` from `grants_view::visit`, the shortcut editor
-too. Showing it, or its window taking focus again, sends `Check`, and the pump reads every row
-with `refresh`; nothing else reads, and a read never asks. Privacy mounts its rows only while
+too. Showing it, or its window taking focus again, sends `Check` with the rows it draws, and the
+pump reads those with `refresh`; nothing else reads, and a read never asks. Privacy mounts its rows only while
 Settings shows, so leaving it ends the visit. Privacy's other parts each redraw from the screen
 on their own, so a screen that changes something else leaves the rows mounted and reads
 nothing. Their presses go out as the settings view's grant presses, which both Settings hosts

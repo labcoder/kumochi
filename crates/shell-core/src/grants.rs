@@ -172,8 +172,8 @@ pub enum Effect {
     Release(AttemptId, End),
     /// The helper beside System Settings, or none.
     Helper(Option<(AttemptId, Grant, Guide)>),
-    /// Tell a screen reader what the grant is now.
-    Say(Grant, Access),
+    /// Tell a screen reader the grant is allowed now.
+    Say(Grant),
 }
 
 /// Where the row's open attempt stands, for what the row draws.
@@ -202,6 +202,8 @@ pub struct RowState {
     pub prompt: bool,
     /// This row's open attempt, with the ticket its Not now ends.
     pub open: Option<(AttemptId, Open)>,
+    /// Another row holds the one attempt: a press here asks nothing until that one is released.
+    pub busy: bool,
     /// Rises whenever anything above changes.
     pub revision: u64,
 }
@@ -219,6 +221,8 @@ struct Attempt {
     /// The ask awaiting its report: as pressed until dispatch, as sent until its report, then
     /// Settings until Ask macOS instead sends another.
     how: How,
+    /// Pressed on a row that read limited, to change the choice: only a full grant ends it allowed.
+    limited: bool,
     phase: Phase,
 }
 
@@ -303,12 +307,15 @@ impl Grants {
         }
     }
 
-    /// A page with rows showed, the app became active under one, or System Settings stepped back:
-    /// every row is read once more. Never asks.
-    pub fn refresh(&mut self) -> Vec<Effect> {
+    /// A page that draws `drawn` showed, the app became active under it, or System Settings
+    /// stepped back: each of those rows is read once more, and no other, so a read that hangs
+    /// holds up only the pages that draw its row. Never asks.
+    pub fn refresh(&mut self, drawn: &[Grant]) -> Vec<Effect> {
         self.changing(|grants, effects| {
             for index in 0..grants.rows.len() {
-                grants.want_read(index, effects);
+                if drawn.contains(&grants.rows[index].grant) {
+                    grants.want_read(index, effects);
+                }
             }
         })
     }
@@ -340,8 +347,10 @@ impl Grants {
                 Some(seen) => row.accept(seen),
                 None => row.failed = true,
             }
-            let on = seen.is_some_and(|seen| seen.access.granted());
             if let Some(attempt) = grants.attempt.filter(|a| a.grant == grant) {
+                let on = seen.is_some_and(|seen| {
+                    seen.access == Access::On || (seen.access.granted() && !attempt.limited)
+                });
                 match attempt.phase {
                     Phase::Checking(checked) if checked == id => {
                         if page == Page::Stale {
@@ -384,6 +393,7 @@ impl Grants {
                     id,
                     grant,
                     how,
+                    limited: row.seen.access == Access::Limited,
                     phase: Phase::Checking(read),
                 });
                 effects.push(Effect::Read(grant, read));
@@ -584,6 +594,7 @@ impl Grants {
             witness: row.witness,
             prompt: prompts(row),
             open,
+            busy: self.attempt.is_some_and(|a| a.grant != row.grant),
             revision: row.revision,
         }
     }
@@ -653,10 +664,8 @@ impl Grants {
             effects.push(Effect::Helper(None));
         }
         effects.push(Effect::Release(attempt.id, why));
-        if why == End::Allowed
-            && let Some(index) = index
-        {
-            effects.push(Effect::Say(attempt.grant, self.rows[index].seen.access));
+        if why == End::Allowed {
+            effects.push(Effect::Say(attempt.grant));
         }
     }
 

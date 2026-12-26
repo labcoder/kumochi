@@ -591,7 +591,7 @@ pub(crate) enum GrantReport {
 /// once and does its work on the backend's own thread, never the UI or engine thread.
 pub(crate) trait Grants {
     /// What this system puts behind a permission it can read and ask for. With none the pump has
-    /// no rows, so nothing below is ever called.
+    /// no rows, so of what's below only `control_pane` is ever called.
     const GATED: &'static [Grant] = &[];
 
     /// What this system calls the pane that holds the permission to use other apps.

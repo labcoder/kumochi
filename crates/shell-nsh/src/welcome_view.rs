@@ -321,12 +321,7 @@ fn permissions_page(
                         );
                     })
                 });
-            super::grants_view::rows(
-                screen,
-                ask,
-                settings.announced,
-                super::grants_view::Place::Welcome,
-            )
+            super::grants_view::rows(screen, ask, settings.announced, super::grants_view::WELCOME)
         }))
         .into_element()
 }

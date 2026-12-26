@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use kumochi_shell_core::grants::{Effect, Grants, Guide, Offer, Page, Route, Seen};
+use kumochi_shell_core::grants::{Effect, End, Grants, Guide, Offer, Page, Route, Seen};
 use nsh_core::desktop::WindowState;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, signal};
 use nsh_core::{ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, Points, Size};
@@ -40,7 +40,7 @@ fn row(grants: &Grants) -> RowState {
 fn states() -> States {
     let refreshed = |answer| {
         let mut grants = Grants::new(&[Grant::Keys]);
-        let effects = grants.refresh();
+        let effects = grants.refresh(SETTINGS);
         read(&mut grants, &effects, answer);
         grants
     };
@@ -206,7 +206,7 @@ fn each_row_state_draws_its_line_and_buttons() {
 fn an_off_row_says_what_was_seen_and_a_limited_one_says_so() {
     let States { prompt, on, .. } = states();
     let read_again = |grants: &mut Grants, access| {
-        let effects = grants.refresh();
+        let effects = grants.refresh(SETTINGS);
         read(grants, &effects, Some(seen(access, Offer::Settings)));
         row(grants)
     };
@@ -261,7 +261,7 @@ fn an_off_row_says_what_was_seen_and_a_limited_one_says_so() {
 }
 
 thread_local! {
-    static PLACE: std::cell::Cell<Place> = const { std::cell::Cell::new(Place::Settings) };
+    static DRAWN: std::cell::Cell<&'static [Grant]> = const { std::cell::Cell::new(SETTINGS) };
     static ASKED: RefCell<Vec<GrantPress>> = const { RefCell::new(Vec::new()) };
     static SCREENS: RefCell<Option<async_channel::Receiver<Screen>>> = const { RefCell::new(None) };
     static FIRST: RefCell<Option<Screen>> = const { RefCell::new(None) };
@@ -299,7 +299,7 @@ impl Component for Rows {
                 ASKED.with_borrow_mut(|asked| asked.push(press));
             })),
             nsh_core::element::stored(0),
-            PLACE.get(),
+            DRAWN.get(),
         )
     }
 }
@@ -346,16 +346,16 @@ fn the_other_apps_row_names_its_pane_and_stays_out_of_welcome() {
             "{pane:?}: {texts:?}"
         );
     }
-    PLACE.set(Place::Welcome);
+    DRAWN.set(WELCOME);
     let (_core, items, _post) = mount(shown(&[keys(spent), control], (0, None)));
-    PLACE.set(Place::Settings);
+    DRAWN.set(SETTINGS);
     let texts = texts(&items);
     assert!(
         texts.iter().any(|text| text == "Input Monitoring"),
         "{texts:?}"
     );
     assert!(!texts.iter().any(|text| text == "Other apps"), "{texts:?}");
-    assert!(in_welcome(Grant::Keys) && !in_welcome(Grant::Control));
+    assert!(WELCOME.contains(&Grant::Keys) && !WELCOME.contains(&Grant::Control));
 }
 
 /// Mounts the rows in a focused window, as `first` shows them, with a route for later screens.
@@ -425,7 +425,11 @@ fn showing_reads_the_rows_and_each_button_sends_what_its_row_drew() {
         ..
     } = states();
     let (mut core, items, _post) = mount(shown(&[keys(prompt)], (0, None)));
-    assert_eq!(ASKED.take(), [GrantPress::Check], "showing reads the rows");
+    assert_eq!(
+        ASKED.take(),
+        [GrantPress::Check(SETTINGS)],
+        "showing reads the rows"
+    );
     assert!(core.component_event(
         button(&items, "Allow"),
         EventKind::Press,
@@ -470,7 +474,7 @@ fn showing_reads_the_rows_and_each_button_sends_what_its_row_drew() {
         EventKind::Press,
         &EventPayload::None
     ));
-    assert_eq!(ASKED.take(), [GrantPress::Check]);
+    assert_eq!(ASKED.take(), [GrantPress::Check(SETTINGS)]);
 }
 
 /// A row drawn before its window lost the focus still presses under a live claim once the focus
@@ -492,7 +496,11 @@ fn a_press_after_the_focus_comes_back_carries_a_live_claim() {
     assert!(
         matches!(
             ASKED.take()[..],
-            [GrantPress::Check, GrantPress::Left(_), GrantPress::Check]
+            [
+                GrantPress::Check(_),
+                GrantPress::Left(_),
+                GrantPress::Check(_)
+            ]
         ),
         "showing, leaving and coming back"
     );
@@ -677,6 +685,63 @@ fn disabled(items: &[MountItem], label: &str) -> Option<bool> {
     })
 }
 
+/// One attempt serves every row, so while one row's handoff is open a press on the other row asks
+/// nothing: its ask is disabled, for a screen reader too, until the first is released. Check
+/// again only reads, and stays. Mutation: leave the other row's ask enabled while it does nothing.
+#[test]
+fn a_row_s_ask_is_disabled_while_another_row_holds_the_attempt() {
+    let off = Some(seen(Access::Off, Offer::Settings));
+    let mut grants = Grants::new(&[Grant::Keys, Grant::Control]);
+    for effect in grants.refresh(SETTINGS) {
+        let Effect::Read(grant, id) = effect else {
+            panic!("only reads");
+        };
+        grants.read(grant, id, off, Page::Current);
+    }
+    let display = |grants: &Grants| {
+        SETTINGS
+            .iter()
+            .filter_map(|&grant| {
+                Some(GrantRow {
+                    grant,
+                    state: grants.row(grant)?,
+                    reopen: false,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let (keys, other) = (
+        "Input Monitoring, Open Settings",
+        "Other apps, Open Settings",
+    );
+    let (mut core, items, post) = mount(shown(&display(&grants), (0, None)));
+    assert_eq!(
+        [keys, other].map(|label| disabled(&items, label)),
+        [Some(false); 2]
+    );
+
+    let effects = grants.press(Grant::Keys, row(&grants).revision, How::Settings);
+    let [Effect::Ask(attempt, ..)] = read(&mut grants, &effects, off)[..] else {
+        panic!("one ask");
+    };
+    grants.asked(attempt, Ok(Route::Settings(Guide::List)));
+    let open = screen_to(&mut core, &post, shown(&display(&grants), (0, None)));
+    assert_eq!(disabled(&open, other), Some(true));
+    assert_eq!(disabled(&open, "Input Monitoring, Not now"), Some(false));
+    let [Effect::Read(Grant::Control, failing)] = grants.refresh(&[Grant::Control])[..] else {
+        panic!("one read");
+    };
+    grants.read(Grant::Control, failing, None, Page::Current);
+    assert_eq!(
+        face(&display(&grants)[1]).buttons,
+        [(Button::OpenSettings, true), (Button::CheckAgain, false)]
+    );
+
+    grants.end(attempt, End::NotNow);
+    let released = screen_to(&mut core, &post, shown(&display(&grants), (0, None)));
+    assert_eq!(disabled(&released, other), Some(false));
+}
+
 /// Privacy's other parts redraw from every screen, but its rows stay mounted: their visit, its
 /// read on show and their announcement's count outlive a screen that changes something else.
 /// Mutation: draw the rows inside a part that reads the screen.
@@ -684,7 +749,7 @@ fn disabled(items: &[MountItem], label: &str) -> Option<bool> {
 fn a_screen_update_leaves_the_rows_mounted_and_reads_nothing() {
     let States { on, .. } = states();
     let (mut core, _items, post) = privacy(&[keys(on)], (3, Some(Grant::Keys)), 1);
-    assert!(matches!(PREFERRED.take()[..], [(4, GrantPress::Check)]));
+    assert!(matches!(PREFERRED.take()[..], [(4, GrantPress::Check(_))]));
     let mut other = on_view(shown(&[keys(on)], (3, Some(Grant::Keys))), Some(4));
     other.assistant = "Mochi".into();
     screen_to(&mut core, &post, other);
@@ -794,7 +859,7 @@ fn privacy_hands_its_rows_presses_on_under_the_settings_view() {
         matches!(
             preferred[..],
             [
-                (4, GrantPress::Check),
+                (4, GrantPress::Check(_)),
                 (4, GrantPress::Ask { grant: Grant::Keys, how: How::Main, revision, .. }),
             ] if revision == prompt.revision
         ),

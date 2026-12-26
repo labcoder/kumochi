@@ -843,7 +843,7 @@ impl Component for PermissionsPage {
         let handoff = PERMISSION_HANDOFF.take();
         let project = move |access| {
             let mut grants = Grants::new(&[Grant::Keys]);
-            let [Effect::Read(Grant::Keys, id)] = grants.refresh()[..] else {
+            let [Effect::Read(Grant::Keys, id)] = grants.refresh(&[Grant::Keys])[..] else {
                 panic!("one requested grant");
             };
             let seen = Some(Seen {
@@ -900,7 +900,7 @@ impl Component for PermissionsPage {
             |_| {},
             |window, generation, step, input| {
                 assert_eq!((window, generation, step), (0, 1, Welcome::Permissions));
-                assert!(matches!(input, WelcomeInput::Grant(GrantPress::Check)));
+                assert!(matches!(input, WelcomeInput::Grant(GrantPress::Check(_))));
                 PERMISSION_CHECKS.set(PERMISSION_CHECKS.get() + 1);
             },
             |_| {},
@@ -1109,6 +1109,7 @@ impl Component for WelcomeArtPage {
                         witness: Witness::None,
                         prompt: false,
                         open: None,
+                        busy: false,
                         revision: 1,
                     },
                     reopen: false,
@@ -3090,6 +3091,7 @@ impl Component for MountedScrollForm {
                     revision: 1,
                     prompt: false,
                     open: None,
+                    busy: false,
                 },
                 reopen: false,
             }],

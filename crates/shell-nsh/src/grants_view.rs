@@ -35,17 +35,16 @@ pub(crate) struct GrantsDisplay {
     pub(crate) pane: ControlPane,
 }
 
-/// Which page draws the rows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Place {
-    Settings,
-    Welcome,
-}
+/// The rows Settings › Privacy draws, in their order.
+pub(crate) const SETTINGS: &[Grant] = &[
+    Grant::Microphone,
+    Grant::Keys,
+    Grant::Screen,
+    Grant::Control,
+];
 
-/// Whether Welcome draws `grant`'s row: never the other apps', which nothing uses yet.
-pub(crate) fn in_welcome(grant: Grant) -> bool {
-    grant != Grant::Control
-}
+/// The rows Welcome draws: never the other apps', which nothing uses yet.
+pub(crate) const WELCOME: &[Grant] = &[Grant::Microphone, Grant::Keys, Grant::Screen];
 
 /// One row, with the feature's own fact its words need.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,11 +80,15 @@ struct Face {
 
 fn face(row: &GrantRow) -> Face {
     let state = row.state;
+    // While another row holds the one attempt, a press here would ask nothing; a read still works.
     let face = |line, path, buttons: &[(Button, bool)]| Face {
         line,
         path,
         waiting: false,
-        buttons: buttons.to_vec(),
+        buttons: buttons
+            .iter()
+            .map(|&(button, off)| (button, off || (state.busy && button != Button::CheckAgain)))
+            .collect(),
     };
     match state.open {
         Some((_, Open::Checking | Open::Launching)) => face(
@@ -201,7 +204,7 @@ impl Button {
         }
     }
 
-    fn press(self, row: &GrantRow, visit: &Visit) -> Option<GrantPress> {
+    fn press(self, row: &GrantRow, visit: &Visit, drawn: &'static [Grant]) -> Option<GrantPress> {
         let ask = |how| GrantPress::Ask {
             grant: row.grant,
             revision: row.state.revision,
@@ -212,7 +215,7 @@ impl Button {
             Self::Allow => ask(How::Main),
             Self::OpenSettings | Self::ShowSettings => ask(How::Settings),
             Self::AskMacos => ask(How::Request),
-            Self::CheckAgain => GrantPress::Check,
+            Self::CheckAgain => GrantPress::Check(drawn),
             Self::NotNow => GrantPress::NotNow(row.state.open?.0),
         })
     }
@@ -228,8 +231,12 @@ pub(crate) fn opening() -> u64 {
 /// The visit of a section mounted now under `opening`, and the route of its rows' presses, which
 /// reach `ask` only from a focused window. The section's unmount or its window's lost focus
 /// revokes the visit here, whatever the host does with the `Left` that follows; its showing, and
-/// its window's focus coming back, read the rows again.
-pub(crate) fn visit(opening: u64, ask: Rc<dyn Fn(GrantPress)>) -> (Visit, Rc<dyn Fn(GrantPress)>) {
+/// its window's focus coming back, read the rows it draws, `drawn`, again.
+pub(crate) fn visit(
+    opening: u64,
+    ask: Rc<dyn Fn(GrantPress)>,
+    drawn: &'static [Grant],
+) -> (Visit, Rc<dyn Fn(GrantPress)>) {
     let visit = Visit::new(opening);
     let window = current_window();
     let (left, ended) = (Rc::clone(&ask), visit.clone());
@@ -240,7 +247,7 @@ pub(crate) fn visit(opening: u64, ask: Rc<dyn Fn(GrantPress)>) -> (Visit, Rc<dyn
     let (told, ended) = (Rc::clone(&ask), visit.clone());
     window.on_focus_change(move |now| {
         if now {
-            told(GrantPress::Check);
+            told(GrantPress::Check(drawn));
         } else {
             ended.revoke();
             told(GrantPress::Left(opening));
@@ -251,23 +258,24 @@ pub(crate) fn visit(opening: u64, ask: Rc<dyn Fn(GrantPress)>) -> (Visit, Rc<dyn
             ask(press);
         }
     });
-    untracked(|| focused(GrantPress::Check));
+    untracked(|| focused(GrantPress::Check(drawn)));
     (visit, focused)
 }
 
-/// Every row the screen shows that `place` draws, read again when they show. Their buttons send through `ask`, and
-/// are disabled while there's none. An attempt that ends allowed while they show is announced
-/// once, by whichever view sharing `announced` sees it first from a window that's shown.
+/// Every row the screen shows among `drawn`, read again when they show. Their buttons send
+/// through `ask`, and are disabled while there's none. An attempt that ends allowed while they
+/// show is announced once, by whichever view sharing `announced` sees it first from a window
+/// that's shown.
 pub(crate) fn rows(
     screen: Signal<Screen>,
     ask: Option<Rc<dyn Fn(GrantPress)>>,
     announced: Stored<u64>,
-    place: Place,
+    drawn: &'static [Grant],
 ) -> impl IntoElement {
     let strings = catalog();
     let shown = computed(move || screen.with(|screen| Arc::clone(&screen.grants)));
     let live = ask.is_some();
-    let (visit, ask) = visit(opening(), ask.unwrap_or_else(|| Rc::new(|_| {})));
+    let (visit, ask) = visit(opening(), ask.unwrap_or_else(|| Rc::new(|_| {})), drawn);
     let window = current_window();
     let heard = Rc::new(Cell::new(untracked(|| shown.get().allowed.0)));
     let spoken = Rc::clone(&strings);
@@ -295,13 +303,14 @@ pub(crate) fn rows(
             display
                 .rows
                 .iter()
-                .filter(|row| place == Place::Settings || in_welcome(row.grant))
+                .filter(|row| drawn.contains(&row.grant))
                 .filter_map(|row| {
                     Some(row_view(
                         &strings,
                         *row,
                         words(row.grant, display.pane)?,
                         (&visit, &ask, live),
+                        drawn,
                     ))
                 })
                 .collect::<Vec<_>>(),
@@ -314,6 +323,7 @@ fn row_view(
     row: GrantRow,
     words: Words,
     (visit, ask, live): (&Visit, &Rc<dyn Fn(GrantPress)>, bool),
+    drawn: &'static [Grant],
 ) -> nsh_core::element::AnyElement {
     let face = face(&row);
     let name = strings.get(words.name);
@@ -352,7 +362,7 @@ fn row_view(
                 kind,
                 move || disabled || !live,
                 move || {
-                    if let Some(press) = button.press(&row, &visit) {
+                    if let Some(press) = button.press(&row, &visit, drawn) {
                         ask(press);
                     }
                 },

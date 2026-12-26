@@ -388,7 +388,7 @@ pub(super) fn content(
                                         screen,
                                         ask.clone(),
                                         announced,
-                                        grants_view::Place::Settings,
+                                        grants_view::SETTINGS,
                                     )
                                 }),
                                 rows.show_screen,

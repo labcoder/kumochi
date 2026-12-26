@@ -332,11 +332,14 @@ pub(crate) fn section(
         .child(allow(model, &strings, visit, ask))
 }
 
+/// The one permission row this section draws, which its showing reads.
+pub(crate) const ROW: &[Grant] = &[Grant::Keys];
+
 /// Input Monitoring's row for keys lost for want of it, shown only then and drawn afresh from each
 /// row: Allow while unread or while a prompt may still be possible. A failed read offers
 /// Open Settings and Check again, even when the last good read said access was on.
-/// Checking and launching disable the action; a handoff offers Show System Settings and the
-/// system's prompt while it is still available.
+/// Checking and launching disable the action, as does another row's open attempt; a handoff
+/// offers Show System Settings and the system's prompt while it is still available.
 /// Not now is offered throughout the attempt. Each press carries the revision and attempt it was
 /// drawn with, and its section's claim.
 fn allow(
@@ -396,11 +399,12 @@ fn allow(
             .flex_wrap()
             .gap(px(8.0))
             .children(primary.map(|(label, how, disabled)| {
-                action_button(label, Kind::Primary, move || disabled).on_press(pressed(how))
+                action_button(label, Kind::Primary, move || disabled || row.busy)
+                    .on_press(pressed(how))
             }))
             .children((open.is_none() && row.failed).then(|| {
                 action_button(check, Kind::Secondary, || false)
-                    .on_press(move || retry(GrantPress::Check))
+                    .on_press(move || retry(GrantPress::Check(ROW)))
             }))
             .children(in_settings.then(|| {
                 action_button(show, Kind::Primary, || false).on_press(pressed(How::Settings))
@@ -1081,7 +1085,7 @@ pub(super) mod tests {
         };
         let row = |grants: &Grants| grants.row(Grant::Keys).expect("the row");
         let mut grants = Grants::new(&[Grant::Keys]);
-        let effects = grants.refresh();
+        let effects = grants.refresh(ROW);
         read(&mut grants, effects, Access::Off);
         let idle = row(&grants);
         grants.press(Grant::Keys, idle.revision, How::Main);
@@ -1097,7 +1101,7 @@ pub(super) mod tests {
         grants.asked(attempt, Ok(GrantRoute::Settings(Guide::List)));
         let opened = row(&grants);
         let mut on = Grants::new(&[Grant::Keys]);
-        let effects = on.refresh();
+        let effects = on.refresh(ROW);
         read(&mut on, effects, Access::On);
         Rows {
             idle,
@@ -1229,7 +1233,7 @@ pub(super) mod tests {
             buttons(&mount(lost(unread)).1),
             [("Allow Input Monitoring…", false)]
         );
-        let [Effect::Read(Grant::Keys, first)] = grants.refresh()[..] else {
+        let [Effect::Read(Grant::Keys, first)] = grants.refresh(ROW)[..] else {
             panic!("the first read");
         };
         grants.read(
@@ -1241,7 +1245,7 @@ pub(super) mod tests {
             }),
             Page::Current,
         );
-        let [Effect::Read(Grant::Keys, second)] = grants.refresh()[..] else {
+        let [Effect::Read(Grant::Keys, second)] = grants.refresh(ROW)[..] else {
             panic!("the next read");
         };
         grants.read(Grant::Keys, second, None, Page::Current);
@@ -1259,22 +1263,29 @@ pub(super) mod tests {
         assert_eq!(ASKS.take(), []);
         let button = control(&items, "Check again");
         assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
-        assert_eq!(ASKS.take(), [GrantPress::Check]);
+        assert_eq!(ASKS.take(), [GrantPress::Check(ROW)]);
     }
 
     /// Each state draws its own buttons: none once the read is on, a disabled Allow with Not now
     /// while the check is out, and Show System Settings, Ask macOS instead and Not now once Settings was
-    /// opened. Mutations: offer Allow when on; drop Not now before System Settings opens; keep
-    /// Allow after.
+    /// opened. Allow is disabled too while another row holds the one attempt. Mutations: offer
+    /// Allow when on; drop Not now before System Settings opens; keep Allow after; leave Allow
+    /// enabled while a press on it asks nothing.
     #[test]
     fn each_row_state_draws_its_own_buttons() {
         let Rows {
+            idle,
             on,
             checking,
             opened,
             ..
         } = rows();
         assert_eq!(buttons(&mount(lost(on)).1), []);
+        let busy = RowState { busy: true, ..idle };
+        assert_eq!(
+            buttons(&mount(lost(busy)).1),
+            [("Allow Input Monitoring…", true)]
+        );
         assert_eq!(
             buttons(&mount(lost(checking)).1),
             [("Allow Input Monitoring…", true), ("Not now", false)]

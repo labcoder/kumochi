@@ -231,6 +231,7 @@ fn settings() -> Settings {
                     revision: 1,
                     prompt: false,
                     open: None,
+                    busy: false,
                 },
                 reopen: false,
             }],
