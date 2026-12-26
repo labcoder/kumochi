@@ -19,6 +19,7 @@ use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
 use crate::drawing::Anchor;
+use crate::platform::screen_watch::Display;
 use crate::platform::shell::peek::{DockPicture, sized};
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
@@ -37,6 +38,8 @@ thread_local! {
     static WANTED: Cell<Option<Position>> = const { Cell::new(None) };
     /// The displays changed inside a Place's resize or a preview's move, which handles it as it ends.
     static DISPLAYS_CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// The display the dock is placed on, as the pump watches it.
+    static DISPLAY: Display = const { Display::new(binding::tell) };
     /// The placed dock's window number.
     static NUMBER: Cell<Option<isize>> = const { Cell::new(None) };
     /// The number of this app's key window, as its notices last told.
@@ -55,6 +58,9 @@ pub(super) fn place(
 ) -> Outcome {
     SURFACE.set(Some(surface));
     WANTED.set(Some(position));
+    // As on Windows, a Place ends the display's marker, and the dock it leaves placed makes
+    // the next: that is how a display change, which places the dock again, replaces it.
+    DISPLAY.with(Display::end);
     let Some((mut geometry, mut frame)) = geometry(position, mtm) else {
         withdraw(|| window.orderOut(None));
         return Outcome::Failed(Failure::Os);
@@ -160,6 +166,8 @@ fn hide_with(order_out: impl FnOnce()) {
 pub(super) fn displays_changed() {
     if busy() {
         DISPLAYS_CHANGED.set(true);
+        // A preview's move may end without a Place, so the marker is replaced now.
+        DISPLAY.with(Display::changed);
         return;
     }
     let (Some(surface), Some(position), Some(mtm)) =
@@ -462,8 +470,13 @@ fn current(turn: u64) -> bool {
     TURN.get() == turn
 }
 
-/// Tells the pump where the dock shows now, if that isn't what it was told `before`.
+/// Tells the pump where the dock shows now, if that isn't what it was told `before`, after the
+/// display's marker, which lives while the dock is placed.
 fn told(before: Option<DockGeometry>, now: Option<DockGeometry>) {
+    DISPLAY.with(|display| match now {
+        Some(_) => display.ensure_placed(),
+        None => display.end(),
+    });
     if let Some(event) = placed(before, now) {
         binding::tell(event);
     }
@@ -605,11 +618,49 @@ mod tests {
 
     fn heard_placements(heard: &Receiver<NativeEvent>) -> Vec<Option<DockGeometry>> {
         std::iter::from_fn(|| heard.try_recv().ok())
-            .map(|event| match event {
-                NativeEvent::DockPlaced(geometry) => geometry,
+            .filter_map(|event| match event {
+                NativeEvent::DockPlaced(geometry) => Some(geometry),
+                // The display's marker follows each placement; its own test reads it.
+                NativeEvent::Display(_) | NativeEvent::ScreenWoke => None,
                 _ => panic!("only placements are told"),
             })
             .collect()
+    }
+
+    /// The pump refuses a capture until it has a display marker, so one comes as the dock is
+    /// drawn in place, and it is set as the dock hides. Mutations: tell none at the placement;
+    /// make another at each draw; leave it unset at the hide.
+    #[test]
+    fn the_display_s_marker_lives_while_the_dock_is_placed() {
+        let (_placed, heard) = a_placed_dock();
+        present(OPEN);
+        present(Presentation {
+            panel: None,
+            peek: Some(Visibility::Rest),
+        });
+        let told = |heard: &Receiver<NativeEvent>| {
+            let events: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+            let woken = events
+                .iter()
+                .filter(|event| matches!(event, NativeEvent::ScreenWoke))
+                .count();
+            let markers: Vec<_> = events
+                .into_iter()
+                .filter_map(|event| match event {
+                    NativeEvent::Display(marker) => Some(marker),
+                    _ => None,
+                })
+                .collect();
+            (markers, woken)
+        };
+        let (markers, woken) = told(&heard);
+        let [marker] = &markers[..] else {
+            panic!("one marker for the placed dock: {}", markers.len());
+        };
+        assert!(!marker.is_set() && woken == 0);
+        hidden();
+        let (later, woken) = told(&heard);
+        assert!(marker.is_set() && later.is_empty() && woken == 1);
     }
 
     /// On the top-centre bar, and on the left side, halfway down.
@@ -885,7 +936,8 @@ mod tests {
         });
         pointer::drag(BAR, SIDE);
         pointer::let_go(SIDE);
-        assert_eq!(std::iter::from_fn(|| heard.try_recv().ok()).count(), 3);
+        // The display's marker, then the three placements.
+        assert_eq!(std::iter::from_fn(|| heard.try_recv().ok()).count(), 4);
         let left = placing(Position::MiddleLeft, placed.area, placed.scale).expect("a geometry");
         assert_eq!((left.position, left.preview), (Position::MiddleLeft, None));
         assert_eq!(pointer::preview(), None);
@@ -1275,8 +1327,11 @@ mod tests {
         assert!(
             matches!(
                 told.as_slice(),
-                [NativeEvent::DockPlaced(Some(g)), NativeEvent::Pointer(PeekEvent::HoverEntered)]
-                    if *g == opened(placed, 1)
+                [
+                    NativeEvent::Display(_),
+                    NativeEvent::DockPlaced(Some(g)),
+                    NativeEvent::Pointer(PeekEvent::HoverEntered)
+                ] if *g == opened(placed, 1)
             ),
             "{} told",
             told.len()
@@ -1288,6 +1343,7 @@ mod tests {
                 told.as_slice(),
                 [
                     NativeEvent::Pointer(PeekEvent::HoverLeft),
+                    NativeEvent::ScreenWoke,
                     NativeEvent::DockPlaced(None)
                 ]
             ),

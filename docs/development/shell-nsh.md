@@ -3897,8 +3897,13 @@ The acknowledgement names the lease it started, and is made by `platform/screen_
 `answer`, which every system's adapter shares: it starts nothing when the bit is already set or
 no sources are ready, and stops them again when the pump is gone. Release readiness also requires an open
 matching session and input, unexpired cover, and unchanged watch and display generations.
-The proxy invalidates its old display bit on a display or DPI change or destruction, before
-notifying the pump. Without the drawing owner reading these bits never clears them, so a queued wake or
+The display's bit is a marker that each system's dock keeps in `platform/screen_watch.rs`'s
+`Display`. The pump is told of one when the dock is first placed, and refuses a capture until
+then or once it is set. A Place sets the old marker, and the dock it leaves placed gets the
+next; a dock that hides has none. On Windows the proxy also sets and replaces it on a display or
+DPI change, and sets it at its destruction, before notifying the pump. On the Mac a display
+change places the dock again, which replaces the marker; one that comes inside a bar preview's
+move replaces it at once. Without the drawing owner reading these bits never clears them, so a queued wake or
 late acknowledgement can't hide a change, and revocation stops the sources and restores the
 covered windows. With the drawing owner the release watch reads the presenter's watch instead, and
 revocation restores the windows and leaves the sources to it ([Screen marks](#screen-marks)). A
