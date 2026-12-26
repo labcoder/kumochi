@@ -637,7 +637,11 @@ pub(super) fn offer(id: Option<u64>) -> Option<bool> {
 }
 
 /// Arms the dock's tray menu for `ticket`. `None` while a turn holds the dock, to ask again.
-pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2], escape: Option<Escape>) -> Option<bool> {
+pub(super) fn tray_menu(
+    ticket: TrayTicket,
+    at: [i32; 2],
+    escape: Option<(Escape, u64)>,
+) -> Option<bool> {
     if busy() {
         return None;
     }
@@ -784,7 +788,7 @@ impl crate::platform::Dock for super::Windows {
     fn tray_menu(
         ticket: TrayTicket,
         at: [i32; 2],
-        escape: Option<Escape>,
+        escape: Option<(Escape, u64)>,
         root: nsh_core::element::Owner,
         natives: &Sender<NativeEvent>,
     ) {

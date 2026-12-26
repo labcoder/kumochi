@@ -3700,7 +3700,7 @@ fn esc_s_control_keeps_its_line_over_the_skipped_answer_s() {
     run_ended(&mut shell, Phase::Done);
     let Some((
         second,
-        Some(kumochi_shell_core::presence::geometry::peek::Action::Escape(control)),
+        Some(kumochi_shell_core::presence::geometry::peek::Action::Escape(control, _)),
         false,
     )) = peek_second(&mut shell)
     else {
