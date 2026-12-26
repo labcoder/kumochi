@@ -29,6 +29,8 @@ const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) enum LeafRole {
     /// The speech worker.
     Speech,
+    /// The screen worker.
+    Screen,
 }
 
 impl LeafRole {
@@ -37,13 +39,16 @@ impl LeafRole {
     pub(crate) const fn arg(self) -> &'static str {
         match self {
             Self::Speech => crate::SPEECH_WORKER,
+            Self::Screen => crate::SCREEN_WORKER,
         }
     }
 
     /// The role `arg` names, if any.
     #[must_use]
     pub(crate) fn named(arg: &str) -> Option<Self> {
-        [Self::Speech].into_iter().find(|role| role.arg() == arg)
+        [Self::Speech, Self::Screen]
+            .into_iter()
+            .find(|role| role.arg() == arg)
     }
 }
 

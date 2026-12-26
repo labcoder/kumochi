@@ -129,6 +129,25 @@ impl HoldClient {
         )?))
     }
 
+    /// Starts the screen worker in the helpers' job once `gate` holds the edition's helpers lock,
+    /// and hands its client to `seat`. A busy lock leaves screen holds without a worker until it
+    /// frees; a worker that can't start leaves them `Unsupported` for the session.
+    pub(crate) fn start_when_open(
+        gate: &crate::startup::parent_bound::HelpersGate,
+        exe: PathBuf,
+        seat: tokio::sync::mpsc::Sender<Arc<Self>>,
+    ) {
+        let start = move |jobs| Self::start(exe, crate::platform::helpers_job(jobs));
+        gate.when_open(Box::new(move |jobs| match start(jobs) {
+            Ok(client) => {
+                if seat.try_send(Arc::new(client)).is_err() {
+                    tracing::debug!("the screen worker started after its brain closed");
+                }
+            }
+            Err(error) => tracing::warn!(kind = ?error.kind(), "the screen worker can't start"),
+        }));
+    }
+
     pub(crate) fn new(inner: Handle<Holds>) -> Self {
         Self {
             inner,

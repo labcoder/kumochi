@@ -127,12 +127,14 @@ refusal or lost custody cannot become a clean exit. That is not proof the group 
 does not promise cleanup of descendants after the leader exits or after the owner crashes, and
 cannot contain descendants that leave the group. Other modes without an adapter remain unsupported.
 
-The macOS `Job` keeps custody of leaf workers, the speech workers, which start no
+The macOS `Job` keeps custody of leaf workers, the speech and screen workers, which start no
 descendants. It isn't a kernel tier. Outside test builds the only job is the helpers' job, made
 under the edition's helpers lock (below), and it starts only the brain's own image with one
 argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. Worker assembly
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
-holds Group, Group holds only Group, and speech still asks for Kernel, so no leaf starts yet. A
+holds Group, Group holds only Group, and speech still asks for Kernel, so it doesn't start. The
+screen worker needs only Group and starts through the helpers' gate (below), once the build
+captures displays (`platform::DISPLAY_CAPTURE`), which no Mac build does yet. A
 spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refuses workers or
 unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
@@ -179,8 +181,14 @@ only a confirmed exit permits a replacement, and retirement can end a child duri
 When Darwin refuses a receive-timeout change after the peer closes, a nonblocking read can still
 take the queued ACK or observe EOF without extending the deadline.
 The admission socket closes before the first request, so the framing pipes keep their EOF
-behavior. Windows continues to admit workers through its Job Object. No shipping Mac route
-uses the seat. A stopped leaf still cannot run its watch.
+behavior. Windows continues to admit workers through its Job Object. A stopped leaf still
+cannot run its watch.
+
+The screen worker (`--screen`) is the one shipping route that earns a seat. The executable takes
+descriptor 3 before anything else in the process can own it, `platform::serve_screen_leaf`
+admits it as `LeafRole::Screen` (role tag 2 in the grant; speech is 1), and only then does the
+worker serve its pipes, holding the seat until it exits. It opens no log: a leaf has no
+environment to find one in.
 
 The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) watches its
 actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
@@ -230,7 +238,10 @@ unavailable, not that a leaf is alive.
   claiming one at a time. A busy lock doesn't stop the brain: chat works, helpers are
   unavailable, and the log says the lock is held. Only a busy lock is retried: any other failure
   to take or keep it closes the file, which frees the lock, leaves helpers unavailable for this
-  start, and drops every registered start unrun. No shipping feature registers a start yet.
+  start, and drops every registered start unrun. The screen worker's start is the one a
+  shipping build registers (`HoldClient::start_when_open`, behind `DISPLAY_CAPTURE`). It hands
+  the worker's client to the brain's seat (`Brain::screen_seat`); the connection's loop attaches
+  it and sends the screen offer again, since the first offer can go out before the gate opens.
 - **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: the job
   refuses new workers, so a start already running can start none, and no new start is claimed.
   Those not yet claimed are dropped unrun on the gate's thread, never on the dispatcher. It then retires the leaves off the dispatcher beside the runtime's drains, until

@@ -327,8 +327,10 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   first, then ScreenCaptureKit, loaded at runtime with a handle kept for the process's life, then
   the classes and selectors its captures use. Anything missing refuses `Unsupported`. The brain
   doesn't link ScreenCaptureKit, so it still launches on older systems. Opening reads no grant and
-  captures nothing. Display capture is built but not active, because the Mac worker route stays
-  unavailable. Other platforms refuse every capture as `Unsupported`.
+  captures nothing. Display capture is built but not active: the worker's route and its start
+  through the helpers' gate are in place ([processes.md](processes.md#the-helpers-lock)), and
+  no Mac build turns `DISPLAY_CAPTURE` on yet, so none starts. Other platforms refuse every
+  capture as `Unsupported`.
 - **macOS display capture.** It maps each active display onto physical pixels at its own whole
   scale, so a display's DPI is 96 times its own scale, whatever sits beside it. The mapping is
   `kumochi_protocol::geometry::quartz::displays`, the one the shell places with

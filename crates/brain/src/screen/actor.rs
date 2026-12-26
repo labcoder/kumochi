@@ -215,7 +215,7 @@ pub fn serve_marks() -> Result<(), frame::FrameError> {
 }
 
 fn serve_with(open: fn() -> Result<Box<dyn Capturer>, Failure>) -> Result<(), frame::FrameError> {
-    crate::platform::require_mode(crate::platform::Mode::Detached)?;
+    crate::platform::require_screen_worker()?;
     serve_on(
         std::io::stdin(),
         &mut crate::platform::raw_stdout()?,

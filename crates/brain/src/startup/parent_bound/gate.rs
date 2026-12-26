@@ -82,13 +82,6 @@ impl HelpersGate {
 
     /// Runs `start` with the job on the gate's thread: at once if the gate is open, when it
     /// opens if the lock is busy. Dropped unrun once teardown has begun or the job couldn't be made.
-    #[cfg_attr(
-        not(any(test, speech_leaf_fixture)),
-        expect(
-            dead_code,
-            reason = "no leaf route opens until the speech worker's row"
-        )
-    )]
     pub(crate) fn when_open(&self, start: Start) {
         let mut state = lock(&self.0.state);
         if !state.stopped {

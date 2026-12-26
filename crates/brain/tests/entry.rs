@@ -129,7 +129,8 @@ fn native_executable_modes_refuse_without_touching_app_data() {
     use kumochi_protocol::constants::ProductIdentity;
 
     // Only the macOS Dev build is admitted, and it gets as far as its missing descriptors 3 and
-    // 4, and no further; Gate, Release and every other build are unsupported.
+    // 4, or a screen leaf's missing 3, and no further; Gate, Release and every other build are
+    // unsupported.
     let bare = if std::env::consts::OS == "macos" && ProductIdentity::ACTIVE == ProductIdentity::DEV
     {
         76
@@ -142,7 +143,7 @@ fn native_executable_modes_refuse_without_touching_app_data() {
     for (args, code) in [
         (&[][..], 69),
         (&[MCP_BRIDGE, "0123456789abcdef0123456789abcdef"], 69),
-        (&[SCREEN_WORKER], 69),
+        (&[SCREEN_WORKER], bare),
         (&[SPEECH_WORKER], speech),
         (&[SPEECH_WORKER, "extra"], extra),
         (&[VOICE_WORKER], 69),

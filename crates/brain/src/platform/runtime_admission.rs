@@ -36,6 +36,16 @@ pub(crate) fn require_mode(mode: Mode) -> io::Result<()> {
     }
 }
 
+/// Whether this process may serve the screen worker: a detached brain's, or on a Mac a leaf
+/// that has earned its seat.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn require_screen_worker() -> io::Result<()> {
+    require_mode(Mode::Detached)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use super::macos::require_screen_seat as require_screen_worker;
+
 #[cfg(windows)]
 pub(crate) use crate::speech::staged::serve as serve_speech;
 

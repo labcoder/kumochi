@@ -62,9 +62,25 @@ impl LeafLaunch {
     }
 }
 
+/// The helpers' job as the job a supervisor starts its worker in.
+#[cfg(target_os = "macos")]
+pub(crate) fn helpers_job(job: std::sync::Arc<HelpersJob>) -> std::sync::Arc<Job> {
+    job
+}
+
 /// The helpers' job, which only macOS makes.
 #[cfg(not(target_os = "macos"))]
 pub(crate) enum HelpersJob {}
+
+/// No helpers' job exists here to start a worker in.
+#[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the macOS helpers_job's signature, which hands the job on"
+)]
+pub(crate) fn helpers_job(job: std::sync::Arc<HelpersJob>) -> std::sync::Arc<Job> {
+    match *job {}
+}
 
 #[cfg(not(target_os = "macos"))]
 impl HelpersJob {
