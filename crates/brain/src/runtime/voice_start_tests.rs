@@ -1,5 +1,5 @@
 use super::*;
-use crate::platform::{create_model_dir, create_model_write, hold_model_creation, publish_model};
+use crate::platform::create_model_dir;
 use crate::voice::gpu::Gpu;
 use crate::voice::supertonic::Supertonic;
 use kumochi_protocol::voice::VoicePart::SpeechInput;
@@ -105,14 +105,7 @@ async fn a_failed_input_load_survives_reconnect_and_cannot_be_replayed_after_res
     let scratch = Scratch::trusted("voice-start-stt");
     let models = scratch.dir().join("models");
     let dir = models.join(SpeechInput.dir());
-    drop(create_model_dir(&dir).unwrap());
-    let parent = hold_model_creation(&dir).unwrap();
-    for pin in SpeechInput.files() {
-        let partial = create_model_write(&dir.join(format!("{}.part", pin.name))).unwrap();
-        partial.set_len(pin.bytes).unwrap();
-        drop(publish_model(partial, &parent, &dir.join(pin.name)).unwrap());
-    }
-    drop(parent);
+    seed_part(&models, SpeechInput, 0);
     seed_voice_settings(&scratch, "installed = [\"speech-input\"]");
     let mut brain = test_support::brain(&scratch, "");
     let (speech, mut requests) = SpeechHandle::detached();

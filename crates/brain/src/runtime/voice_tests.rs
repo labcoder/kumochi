@@ -794,20 +794,30 @@ pub(super) fn seed_voice_settings(scratch: &Scratch, voice: &str) {
 #[cfg(windows)]
 fn seeded_at(scratch: &Scratch, models: PathBuf, voice: &str, short: u64) -> PathBuf {
     seed_voice_settings(scratch, voice);
-    let dir = models.join(VoicePart::SpokenReplies.dir());
+    seed_part(&models, VoicePart::SpokenReplies, short);
+    models
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn seed_part(models: &Path, part: VoicePart, short: u64) {
+    let dir = models.join(part.dir());
+    #[cfg(windows)]
     std::fs::create_dir_all(&dir).expect("the part's folder");
-    let files: Vec<_> = VoicePart::SpokenReplies.files().collect();
-    for (at, file) in files.iter().enumerate() {
-        let size = if at + 1 == files.len() {
+    #[cfg(unix)]
+    drop(crate::platform::create_model_dir(&dir).expect("private model folders"));
+    let last = part.files().count() - 1;
+    for (index, file) in part.files().enumerate() {
+        let size = if index == last {
             file.bytes - short
         } else {
             file.bytes
         };
-        std::fs::File::create(dir.join(file.name))
-            .and_then(|made| made.set_len(size))
-            .expect("a model file at its size");
+        let made = std::fs::File::create(dir.join(file.name)).expect("a model file");
+        made.set_len(size).expect("a model file at its size");
+        #[cfg(unix)]
+        made.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o400))
+            .expect("sealed model file");
     }
-    models
 }
 
 /// The connection's opening frames up to `Scenes`: the voice view, after checking it comes once,
