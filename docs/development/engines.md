@@ -564,6 +564,15 @@ sizes the body first and serialises it into one zeroing buffer of that size. The
 zeroes each image URL in the JSON value and drops it before anything is sent. A text-only body
 is pinned byte for byte by a test.
 
+**The fixed opening.** For `gpt-6-luna` with tools, the same instructions go once in the first
+`input` message, as developer text instead of top-level `instructions`. Its `input_text` block
+has one [explicit cache breakpoint](https://developers.openai.com/api/docs/guides/prompt-caching#how-prefix-matching-works)
+so the model can reuse the tools and instructions even when the previous user message no longer
+matches. That breakpoint doesn't cover the conversation: only the current turn includes its
+time and drawing state. There is no cache key or retention override. If the extra wrapper won't
+fit, the request keeps top-level instructions rather than losing history. Other models and
+tool-free jobs keep their original bodies. A breakpoint doesn't guarantee a cache hit.
+
 **One round's stream** maps to `TurnEvent`s in arrival order:
 
 | Responses event | Turn event |

@@ -85,7 +85,15 @@ fn the_body_is_the_request_as_data() {
         "store": false,
         "stream": true,
     });
-    assert_eq!(body(&request("Be brief.", input)), Ok(expected));
+    let mut request = request("Be brief.", input);
+    assert_eq!(body(&request), Ok(expected.clone()));
+    for model in ["gpt-6.1-sol", "gpt-6-luna-next"] {
+        request.choice.as_mut().expect("choice").model = ModelSlug::new(model).expect("slug");
+        assert_eq!(
+            body(&request).expect("body").to_string(),
+            expected.to_string().replace("gpt-fixture", model)
+        );
+    }
 }
 
 /// A text-only body is pinned byte for byte, so image input can't change what text turns send.
@@ -124,6 +132,11 @@ fn a_text_only_body_keeps_its_exact_bytes() {
         )
     };
     assert_eq!(body(&request).expect("small").to_string(), expected);
+    request.choice.as_mut().expect("choice").model = ModelSlug::new("gpt-6-luna").unwrap();
+    assert_eq!(
+        body(&request).expect("tool-free Luna").to_string(),
+        expected.replace("gpt-fixture", "gpt-6-luna")
+    );
 }
 
 #[test]
@@ -195,6 +208,32 @@ fn asked_with(image: Jpeg) -> Vec<InputItem> {
         },
         InputItem::Image(image),
     ]
+}
+
+#[test]
+fn luna_keeps_the_picture_and_omits_only_the_breakpoint_when_space_runs_out() {
+    for image_len in [6, (BODY_CEILING - 4096) / 4 * 3] {
+        let image = jpeg(image_len);
+        let limit = BODY_CEILING.min(BOUND + image.item_len() + 1);
+        let mut req = request("a", asked_with(image));
+        req.choice.as_mut().expect("choice").model = ModelSlug::new("gpt-6-luna").unwrap();
+        let mut marked = body(&req).expect("small");
+        assert_eq!(marked["input"][1]["role"], "user");
+        assert_eq!(marked["input"][2]["content"][0]["type"], "input_image");
+        let room = limit - crate::connections::model::serialized_len(&marked);
+        wipe_images(&mut marked);
+        assert_eq!(marked["input"][2]["content"][0]["image_url"], "");
+        req.instructions.push_str(&"a".repeat(room));
+        let mut exact = body(&req).expect("marked at the limit");
+        assert!(exact.get("instructions").is_none());
+        assert_eq!(crate::connections::model::serialized_len(&exact), limit);
+        wipe_images(&mut exact);
+        req.instructions.push('a');
+        let mut plain = body(&req).expect("still fits without the marker");
+        assert!(plain["instructions"].eq(&req.instructions));
+        assert_eq!(plain["input"][1]["content"][0]["type"], "input_image");
+        wipe_images(&mut plain);
+    }
 }
 
 #[test]

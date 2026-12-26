@@ -15,7 +15,7 @@ pub(crate) use engine::{Access, AccessAsk, AccessHandle, Bearer, Responses};
 
 use std::fmt;
 
-use kumochi_protocol::message::Effort;
+use kumochi_protocol::message::{ConnectionKind, Effort};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroize as _;
 
@@ -48,11 +48,14 @@ pub(crate) enum BodyError {
     TooLarge,
 }
 
-/// The Responses body for `request`: nothing is stored on the provider's side, the answer
+/// The Responses body for `request`: conversation storage is off, the answer
 /// streams, and reasoning comes back encrypted so it can be replayed.
 pub(crate) fn body(request: &ModelRequest) -> Result<Value, BodyError> {
     let choice = request.choice.as_ref().ok_or(BodyError::NoModel)?;
-    let mut input = Vec::with_capacity(request.input.len());
+    let mark = choice.connection == ConnectionKind::ChatGpt
+        && choice.model.as_str() == "gpt-6-luna"
+        && !request.tools.is_empty();
+    let mut input = Vec::with_capacity(request.input.len() + usize::from(mark));
     for item in &request.input {
         match input_item(item) {
             Ok(item) => input.push(item),
@@ -99,10 +102,28 @@ pub(crate) fn body(request: &ModelRequest) -> Result<Value, BodyError> {
             _ => 0,
         })
         .sum();
-    let size = serialized_len(&body);
-    if size - images > BOUND || size > BODY_CEILING {
+    let limit = BODY_CEILING.min(BOUND + images);
+    let Some(room) = limit.checked_sub(serialized_len(&body)) else {
         wipe_images(&mut body);
         return Err(BodyError::TooLarge);
+    };
+    if mark {
+        let mut opening = json!({
+            "type": "message", "role": "developer",
+            "content": [{"type": "input_text", "text": null,
+                "prompt_cache_breakpoint": {"mode": "explicit"}}]
+        });
+        let extra = serialized_len(&opening) - r#""instructions":null"#.len();
+        if extra <= room {
+            opening["content"][0]["text"] = body["instructions"].take();
+            body.as_object_mut()
+                .expect("body object")
+                .retain(|key, _| key != "instructions");
+            body["input"]
+                .as_array_mut()
+                .expect("input list")
+                .insert(0, opening);
+        }
     }
     Ok(body)
 }

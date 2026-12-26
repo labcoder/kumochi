@@ -1915,7 +1915,77 @@ fn first_round_input() -> Vec<Value> {
     ]
 }
 
-/// The next run's whole request input on `connection`, as the Responses body sends it.
+fn cached_instructions(text: &str) -> Value {
+    json!({
+        "type": "message", "role": "developer",
+        "content": [{"type": "input_text", "text": text,
+            "prompt_cache_breakpoint": {"mode": "explicit"}}]
+    })
+}
+
+#[test]
+fn luna_marks_the_same_fixed_opening_before_each_turn_in_a_chat() {
+    for drawings in ["[]", r#"[{"begin":{"scene":"boxes"}}]"#] {
+        let mut world = world("ctx-luna-prefix");
+        let run = snapshot(Origin::Kumo, None);
+        let send = |world: &World, id, line| {
+            let supplied = Supplied {
+                drawings: crate::drawing::Digest::of(line),
+                ..Supplied::default()
+            };
+            let built = world
+                .build(&run, (world.main, id), supplied, BOUND)
+                .expect("built");
+            let body = crate::engines::responses::body(&built.request).expect("body");
+            assert!(body["input"][0].eq(&cached_instructions(&built.request.instructions)));
+            assert!(body.get("instructions").is_none());
+            assert!(body.get("prompt_cache_key").is_none());
+            assert_eq!(
+                body.to_string()
+                    .matches("\"prompt_cache_breakpoint\":")
+                    .count(),
+                1
+            );
+            body
+        };
+        let id = world.start("first ask");
+        let first = send(&world, id, "[]");
+        if drawings == "[]" {
+            world.reply(id, "answer");
+        } else {
+            finish_draw(&mut world, id);
+        }
+        let next = world.start("second ask");
+        let second = send(&world, next, drawings);
+        for field in ["model", "reasoning", "tools"] {
+            assert!(
+                first[field]
+                    .to_string()
+                    .bytes()
+                    .eq(second[field].to_string().bytes()),
+                "{field}"
+            );
+        }
+        let wire = first.to_string();
+        let shared = wire
+            .bytes()
+            .zip(second.to_string().bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        assert_eq!(shared, wire.find(r"\n\nLocal time:").expect("current ask"));
+        let input = second["input"].as_array().expect("input");
+        assert_eq!(input[1], said("user", "first ask"));
+        assert_eq!(
+            input.last().expect("turn"),
+            &said(
+                "user",
+                &format!("second ask\n\nLocal time: {TIME}\nDrawings on screen: {drawings}")
+            )
+        );
+    }
+}
+
+/// The next run's conversation on `connection`, after the fixed instructions.
 fn next_input(world: &World, run: RunId, connection: u64) -> Vec<Value> {
     let mut snapshot = snapshot(Origin::Kumo, None);
     snapshot.connection = ConnectionTag(connection);
@@ -1923,7 +1993,13 @@ fn next_input(world: &World, run: RunId, connection: u64) -> Vec<Value> {
         .build(&snapshot, (world.main, run), Supplied::default(), BOUND)
         .expect("built");
     let body = crate::engines::responses::body(&built.request).expect("body");
-    body["input"].as_array().expect("a list").clone()
+    let (opening, conversation) = body["input"]
+        .as_array()
+        .expect("a list")
+        .split_first()
+        .expect("instructions");
+    assert!(opening.eq(&cached_instructions(&built.request.instructions)));
+    conversation.to_vec()
 }
 
 fn next_ask() -> Value {
@@ -2110,7 +2186,11 @@ fn screen_scene_context_requires_the_selected_chatgpt_model_to_take_images() {
         let body = crate::engines::responses::body(&built.request).expect("body");
         let input = body["input"].as_array().expect("a list");
         let (turn, history) = input.split_last().expect("a turn");
-        let mut expected = vec![said("user", "ask"), reply.clone()];
+        let mut expected = Vec::new();
+        if model == "gpt-6-luna" {
+            expected.push(cached_instructions(&built.request.instructions));
+        }
+        expected.extend([said("user", "ask"), reply.clone()]);
         let kept = || {
             pairs
                 .iter()
@@ -2207,15 +2287,8 @@ fn a_private_or_legacy_overlay_is_not_sent_to_a_text_model() {
     );
 }
 
-#[test]
-fn a_done_run_ending_on_a_draw_result_replays_the_result_then_the_next_ask() {
-    let mut world = world("ctx-draw-result-final");
-    let (_, high) = world.store.high_water().expect("ids");
-    let at = (world.main, RunId(high.0 + 1));
-    world
-        .store
-        .begin_turn(world.main, None, at.1, "ask")
-        .expect("turn");
+fn finish_draw(world: &mut World, run: RunId) -> Value {
+    let at = (world.main, run);
     let args = r#"{"records":[{"begin":{"scene":"boxes","surface":"overlay","alt":"a"}},{"step":{"id":"a","say":"Box A.","put":[]}},{"end":{}}]}"#;
     let drawn = json!({ "type": "function_call", "id": "fc_d1", "call_id": "d1", "name": "draw", "arguments": args });
     let items: Vec<Opaque> = [said("assistant", "I'll draw."), drawn.clone()]
@@ -2242,6 +2315,14 @@ fn a_done_run_ending_on_a_draw_result_replays_the_result_then_the_next_ask() {
         .store
         .end_run(at.0, at.1, &[], RunEnd::Done)
         .expect("ended");
+    drawn
+}
+
+#[test]
+fn a_done_run_ending_on_a_draw_result_replays_the_result_then_the_next_ask() {
+    let mut world = world("ctx-draw-result-final");
+    let run = world.start("ask");
+    let drawn = finish_draw(&mut world, run);
     let (_, next) = world.run(Some(world.main), "next", None);
     assert_eq!(
         next_input(&world, next, 7),
