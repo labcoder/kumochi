@@ -1655,9 +1655,45 @@ fn scrolling_up_to_a_shorter_picture_keeps_the_passage_below_it() {
     });
     assert!(settled);
     assert_eq!(m.images.len(), 1);
-    a_row_comes(&mut m);
-    m.settle();
-    assert_eq!(m.top("And a small lab:"), before + 96.0);
+}
+
+#[test]
+fn a_new_answer_and_a_late_picture_keep_the_place_reached_by_paging() {
+    let source = format!("flowchart LR\n{}", "A --> B\n".repeat(10));
+    let answer = [lines(0, 20), charted(source.trim()), lines(20, 30)].join("\n\n");
+    let publish = |m: &mut Mounted| {
+        a_row_comes(m);
+        m.tell(|conversation, _| conversation.changed());
+    };
+    for height in [69, 410] {
+        for order in ["row first", "picture first", "together"] {
+            let mut m = Mounted::new(&[&answer]);
+            m.scroll_to(0.0);
+            bring(&mut m, 0.0, "Line 20 ", 280.0);
+            let drawing = m.next();
+            m.key("PageDown");
+            let before = m.top("Line 20 ");
+            if order == "row first" {
+                publish(&mut m);
+            }
+            m.deliver(drawing, picture([410, height], None));
+            if order != "together" {
+                m.settle();
+            }
+            if order != "row first" {
+                publish(&mut m);
+            }
+            assert_eq!(m.images.len(), 1);
+            assert_eq!(m.top("Line 20 "), before, "{order}");
+            let Reading::At(anchor) = m.ask(|c| c.reading.get_untracked()) else {
+                panic!("the list remembers the passage");
+            };
+            assert_eq!(
+                anchor.offset,
+                m.core.list_scroll_position(m.list()).unwrap().offset.0
+            );
+        }
+    }
 }
 
 #[test]

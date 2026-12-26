@@ -733,6 +733,7 @@ impl List {
             && !matches!(self.serial.get().2, Some(Press::Waits((at, _))) if at == place)
         {
             self.element.keep_below(card);
+            self.track_viewport(Viewport::NeedsMeasurement);
             self.remeasure();
         }
     }
