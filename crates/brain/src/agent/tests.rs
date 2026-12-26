@@ -2,6 +2,7 @@
 
 #[path = "mod.rs"]
 mod agent;
+mod errand_tests;
 
 use agent::ability::{ABILITIES, Ability, Contract, Effect, Menu, Offer};
 use agent::check::{Decision, Folder, Grant, Reader, Rights, Slot, Step, Value, View, check};

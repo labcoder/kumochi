@@ -28,6 +28,21 @@ pub(crate) struct Rights<'a> {
     pub(crate) reader: Option<&'a Reader>,
 }
 
+impl Rights<'_> {
+    pub(crate) fn admits(
+        &self,
+        offer: Offer,
+        folder: Option<Folder>,
+        recipient: Option<&Reader>,
+    ) -> bool {
+        self.offered.contains(&offer)
+            && folder.is_some() == offer.tool.needs_folder
+            && recipient.is_some() == offer.tool.needs_reader
+            && folder.is_none_or(|id| self.folders.contains(&id))
+            && (recipient.is_none() || recipient == self.reader)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Value<'a> {
     Nothing,
@@ -94,6 +109,10 @@ impl Slot {
 pub(crate) struct Question<'a>(Suggestion<'a>);
 
 impl<'a> Question<'a> {
+    pub(crate) fn view(&self) -> View {
+        self.0.view
+    }
+
     pub(crate) fn step(&self) -> &Step<'a> {
         &self.0.step
     }
@@ -121,6 +140,10 @@ pub(crate) struct Permit<'a> {
 }
 
 impl<'a> Permit<'a> {
+    pub(crate) fn step(&self) -> &Step<'_> {
+        &self.step
+    }
+
     pub(crate) fn take(self) -> (View, Step<'a>, Option<Grant>) {
         (self.view, self.step, self.remember)
     }
@@ -145,12 +168,8 @@ pub(crate) fn check<'a>(
     } = suggestion;
     let tool = step.offer.tool;
     if view != rights.current
-        || !rights.offered.contains(&step.offer)
+        || !rights.admits(step.offer, step.folder, step.recipient)
         || !step.value.fits(tool.short)
-        || step.folder.is_some() != tool.needs_folder
-        || step.recipient.is_some() != tool.needs_reader
-        || step.folder.is_some_and(|id| !rights.folders.contains(&id))
-        || step.recipient.is_some() && step.recipient != rights.reader
     {
         return Decision::No;
     }

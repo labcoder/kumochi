@@ -37,6 +37,76 @@ There is no input for who suggested it or how confident they were.
 The host owns approval UI, storage, path checks and execution. None is wired to
 these rules yet.
 
+## One job
+
+`errand.rs` takes one event at a time. The host supplies current rights, exact
+tool arguments and observations. Never decode a model reply as a host event:
+the model may propose a step or claim it finished, not approve it, acknowledge
+a save, report evidence or reopen a job.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Working
+    Working --> NeedsYou: question
+    NeedsYou --> Working: answer
+    Working --> Paused: Stop, crash, offline, revoked, uncertain or stuck
+    Paused --> Working: resume after inspection
+    Working --> Done: verified or unable
+    NeedsYou --> Done: dismiss
+    Paused --> Done: dismiss
+    Done --> Working: new request
+```
+
+One job has one outstanding decision. A `View` names the job, step and revision.
+Keep these numbers across restarts. A correction replaces the unstarted work
+and invalidates old replies and cards. A list counts as one decision. Pause
+after 20, before repeating an action on the same view, after three changes
+with no effect, or on the third failure of the same read. Resume starts a new
+allowance, not a new history.
+
+`Finish` requests a fresh check. The verifier, not the suggester, supplies
+the parts it saw proved and the steps that prove them. Use stable part IDs
+bound to the person's words. A missing part, a foreign step or an incomplete
+list cannot establish success. `Unable` and `Dismissed` are not success.
+
+### Changes and recovery
+
+1. A `Review` holds the exact question and list. Confirming spends it. A
+   `Save` includes the checked step; save the attempt, ordered items, approval
+   and way back together. Use host-resolved identities for files and other
+   effects, never a tool name, model-supplied key or display path. The same
+   effect must have the same key under every alias.
+2. Only the matching `Saved` can start preparation. Check scope again before
+   each `Send`. For files, supply the current identity and version at the
+   expected source. The gate must match the approved list, check again at the
+   point of use, never overwrite, and admit at most one item at a time.
+3. On interruption close the gate first. After the helper exits, inspect the
+   whole saved list. A known unsent suffix stays unsent, even if someone else
+   moved a file. Count a move only if the file is at the destination and
+   gone from its source. Both, neither or a different identity is uncertain.
+   A delayed service needs a bounded lookup before reporting uncertainty.
+4. Recover **from the committed record**, not a queued save. An open list
+   loses its volatile progress; inspect, never resend. Without a surviving
+   gate receipt the disk can establish location, not who moved a file.
+   Commit `Record` before accepting another step. Unknown effects stay blocked
+   across corrections and resumes. Guard against duplicates across jobs in
+   the store too.
+   Undo is a newly approved attempt naming its original. Reverse only known
+   successes; skip files changed since, including edits that kept the same ID.
+
+### Countdown
+
+An exact, single-part timer takes seconds. Save one deadline per job; a
+correction replaces it, even before acknowledgement. Supply `At` in seconds:
+wall time and a sleep-inclusive monotonic counter with its boot identity.
+Compare ticks on the same boot, wall time after reboot. Check again after
+save, wake and recovery. Stop cancels the countdown. A committed countdown
+can expire during recovery without replaying its creation.
+
+`Ring` is one logical transition with the timer's ID and lateness. Commit the
+consumed state before publishing it. The rules do not guarantee audible
+delivery across a crash between that commit and playback.
+
 ## Sums
 
 `sums.rs` translates a complete question into arithmetic for `fend-core`.

@@ -42,6 +42,22 @@ pub(crate) struct Ability {
     audience: Audience,
 }
 
+pub(crate) const TIMER: Offer = Offer {
+    tool: &Ability {
+        name: "timer",
+        says: "Set or replace the countdown in seconds.",
+        fields: &["seconds"],
+        short: Short::Number("seconds"),
+        effect: Effect::Small,
+        needs_folder: false,
+        needs_reader: false,
+        proof: "saved deadline for this timer",
+        undo: Some("cancel"),
+        audience: Audience::Exact,
+    },
+    contract: Contract::Standard,
+};
+
 pub(crate) const ABILITIES: &[Ability] = &[
     Ability {
         name: "draw",
@@ -139,6 +155,7 @@ pub(crate) const ABILITIES: &[Ability] = &[
         undo: None,
         audience: Audience::Exact,
     },
+    *TIMER.tool,
 ];
 
 /// The brain provides the schemas from the parsers; only these contracts differ by route.

@@ -2,4 +2,5 @@
 
 pub(crate) mod ability;
 pub(crate) mod check;
+pub(crate) mod errand;
 mod sums;
