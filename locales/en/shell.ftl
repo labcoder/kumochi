@@ -1082,8 +1082,21 @@ grant-keys-purpose = Lets { $app } hear the talk shortcut while you're in anothe
 grant-keys-path = It's in System Settings › Privacy & Security › Input Monitoring.
 # What a screen reader hears when the permission turns on while its row shows.
 grant-keys-allowed = Input Monitoring allowed
+# The permission to read and use other apps. Nothing uses it yet, so its row has its own name, and
+# its path names the pane as this version of macOS does.
+grant-control = Other apps
+grant-control-purpose = macOS asks before an app may read and use other apps. { $app } doesn't do that yet, so this can stay off.
+grant-control-path-accessibility = It's in System Settings › Privacy & Security › Accessibility.
+grant-control-path-device = It's in System Settings › Privacy & Security › Device Control and Data Access.
+grant-control-path-override = It's in System Settings › Privacy & Security › System & App Protection Override.
+grant-control-allowed = Access to other apps allowed
 grant-unchecked = { $app } couldn't check this.
 grant-off = Off
+# Off, after it was asked for since { $app } opened; off, after it was on since then; and on for
+# some apps only, which a screen reader also hears when it turns on that way.
+grant-asked = Requested. It's still off in System Settings.
+grant-lost = Turned off while { $app } was open.
+grant-limited = Limited to the apps you chose in System Settings.
 grant-question = Answer macOS's question.
 grant-finish = Finish in System Settings.
 grant-allowed = Allowed
@@ -1098,6 +1111,8 @@ grant-helper-list = Turn on { $app } in the list. If it isn't there, add it with
 grant-helper-tile = Turn on { $app } in the list. If it isn't there, drag it in or add it with +.
 grant-drag-app = Drag { $app }
 grant-helper-switch = Turn on { $app } in the list.
+# For a pane where macOS has the person add the app and then choose what it may use.
+grant-helper-choose = Press +, pick { $app }, then choose which apps it may use.
 grant-helper-password = macOS may ask for Touch ID or your password.
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.

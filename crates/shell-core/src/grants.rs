@@ -9,6 +9,8 @@ pub enum Grant {
     Microphone,
     Keys,
     Screen,
+    /// Reading and using other apps. Nothing uses it yet: its row only asks and shows.
+    Control,
 }
 
 /// What the system says for this process now, read without prompting.
@@ -18,8 +20,37 @@ pub enum Access {
     Unknown,
     /// Not authorized here now: refused, switched off, never asked or not listed.
     Off,
+    /// Authorized here now for the apps the person chose, not for all of them.
+    Limited,
     /// Authorized here now.
     On,
+}
+
+impl Access {
+    /// The system authorizes something here now, in full or in part.
+    pub fn granted(self) -> bool {
+        matches!(self, Self::Limited | Self::On)
+    }
+}
+
+/// What the machine saw of a row that reads off, this launch: the system itself only says off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Witness {
+    /// Nothing asked and nothing lost.
+    None,
+    /// An ask went out, and the row hasn't read granted since.
+    Asked,
+    /// The row read granted, and then off.
+    Lost,
+}
+
+/// What this system calls the pane that holds [`Grant::Control`]; it picks the row's path in words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControlPane {
+    #[default]
+    Accessibility,
+    DeviceControl,
+    Override,
 }
 
 /// What a press could still do, as the backend last saw it. It picks the button; it proves nothing.
@@ -59,6 +90,8 @@ pub enum Guide {
     List,
     /// Turn on the entry in the list, or drag the app into it.
     Tile,
+    /// Add the app with the pane's button, then choose what it may use.
+    Choose,
 }
 
 /// What an ask led to, as the backend reports it.
@@ -163,6 +196,8 @@ pub struct RowState {
     pub seen: Seen,
     /// The last read gave no answer; `seen` keeps the one before.
     pub failed: bool,
+    /// What the machine saw while the row was off.
+    pub witness: Witness,
     /// The system can still ask this launch: the read offers its prompt and none went out yet.
     pub prompt: bool,
     /// This row's open attempt, with the ticket its Not now ends.
@@ -206,8 +241,22 @@ struct Row {
     reading: Option<ReadId>,
     again: ReadAgain,
     failed: bool,
+    witness: Witness,
     spent: bool,
     revision: u64,
+}
+
+impl Row {
+    /// Takes `seen` as the row's truth. Off after granted is a loss; granted forgets what was seen.
+    fn accept(&mut self, seen: Seen) {
+        self.witness = match (self.seen.access.granted(), seen.access.granted()) {
+            (_, true) => Witness::None,
+            (true, false) => Witness::Lost,
+            (false, false) => self.witness,
+        };
+        self.seen = seen;
+        self.failed = false;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -241,6 +290,7 @@ impl Grants {
                     reading: None,
                     again: ReadAgain::No,
                     failed: false,
+                    witness: Witness::None,
                     spent: false,
                     revision: 0,
                 });
@@ -287,13 +337,10 @@ impl Grants {
                 return;
             }
             match seen {
-                Some(seen) => {
-                    row.seen = seen;
-                    row.failed = false;
-                }
+                Some(seen) => row.accept(seen),
                 None => row.failed = true,
             }
-            let on = seen.is_some_and(|seen| seen.access == Access::On);
+            let on = seen.is_some_and(|seen| seen.access.granted());
             if let Some(attempt) = grants.attempt.filter(|a| a.grant == grant) {
                 match attempt.phase {
                     Phase::Checking(checked) if checked == id => {
@@ -371,6 +418,9 @@ impl Grants {
             let Some(index) = grants.index(attempt.grant) else {
                 return;
             };
+            if route.is_ok() {
+                grants.rows[index].witness = Witness::Asked;
+            }
             if matches!(
                 route,
                 Ok(Route::Prompt | Route::Handed) | Err(Refused::Spent)
@@ -424,15 +474,17 @@ impl Grants {
                 return;
             };
             let row = &mut grants.rows[index];
-            row.seen = Seen {
+            row.accept(Seen {
                 access,
                 offer: Offer::Settings,
-            };
-            row.failed = false;
+            });
+            if !access.granted() {
+                row.witness = Witness::Asked;
+            }
             row.spent = true;
             row.reading = None;
             row.again = ReadAgain::No;
-            if access == Access::On {
+            if access.granted() {
                 grants.finish(End::Allowed, effects);
             } else if !matches!(route, Some(Route::Settings(_))) {
                 grants.finish(End::Answered, effects);
@@ -510,11 +562,6 @@ impl Grants {
         self.attempt.map(|attempt| attempt.id)
     }
 
-    /// Whether this build has permission rows, before or after any reads.
-    pub fn has_rows(&self) -> bool {
-        !self.rows.is_empty()
-    }
-
     /// What a view draws for `grant`'s row; none for a grant this build has no row for.
     pub fn row(&self, grant: Grant) -> Option<RowState> {
         self.index(grant).map(|index| self.state(index))
@@ -534,6 +581,7 @@ impl Grants {
         RowState {
             seen: row.seen,
             failed: row.failed,
+            witness: row.witness,
             prompt: prompts(row),
             open,
             revision: row.revision,
@@ -596,7 +644,8 @@ impl Grants {
             return;
         };
         // The attempt's reads die with it: nothing it started may change the row or read again.
-        if let Some(index) = self.index(attempt.grant) {
+        let index = self.index(attempt.grant);
+        if let Some(index) = index {
             self.rows[index].reading = None;
             self.rows[index].again = ReadAgain::No;
         }
@@ -604,8 +653,10 @@ impl Grants {
             effects.push(Effect::Helper(None));
         }
         effects.push(Effect::Release(attempt.id, why));
-        if why == End::Allowed {
-            effects.push(Effect::Say(attempt.grant, Access::On));
+        if why == End::Allowed
+            && let Some(index) = index
+        {
+            effects.push(Effect::Say(attempt.grant, self.rows[index].seen.access));
         }
     }
 

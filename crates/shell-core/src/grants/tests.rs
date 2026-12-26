@@ -12,6 +12,10 @@ const ON: Seen = Seen {
     access: Access::On,
     offer: Offer::Settings,
 };
+const LIMITED: Seen = Seen {
+    access: Access::Limited,
+    offer: Offer::Settings,
+};
 
 fn state(grants: &Grants, grant: Grant) -> RowState {
     grants.row(grant).expect("a row")
@@ -108,6 +112,7 @@ fn rows_are_the_usable_grants_once_each_and_start_unread() {
                 offer: Offer::Settings
             },
             failed: false,
+            witness: Witness::None,
             prompt: false,
             open: None,
             revision: 0,
@@ -850,4 +855,98 @@ fn a_due_read_never_queues_another_and_an_unread_one_changes_nothing() {
     let (mut ended, id) = following();
     ended.end(id, End::NotNow);
     assert_eq!(ended.due(id), []);
+}
+
+/// Choosing some apps is what the person came to do, so the handoff is over, and a screen reader
+/// hears what the row now says. Mutations: end a handoff only on a full grant; say a limited one
+/// as allowed.
+#[test]
+fn a_limited_read_ends_a_handoff_and_is_said_as_limited() {
+    let mut grants = read_as(Grant::Control, OFF);
+    let id = launch(
+        &mut grants,
+        Grant::Control,
+        How::Settings,
+        OFF,
+        How::Settings,
+    );
+    assert_eq!(
+        grants.asked(id, Ok(Route::Settings(Guide::Choose))),
+        [
+            Effect::Follow(id),
+            Effect::Helper(Some((id, Grant::Control, Guide::Choose)))
+        ]
+    );
+    let [Effect::Read(Grant::Control, due)] = grants.due(id)[..] else {
+        panic!("one read");
+    };
+    assert_eq!(
+        grants.read(Grant::Control, due, Some(LIMITED), Page::Current),
+        [
+            Effect::Helper(None),
+            Effect::Release(id, End::Allowed),
+            Effect::Say(Grant::Control, Access::Limited)
+        ]
+    );
+    let row = state(&grants, Grant::Control);
+    assert_eq!(
+        (row.seen, row.open, row.witness),
+        (LIMITED, None, Witness::None)
+    );
+}
+
+/// The system only says off, so refused and taken away are what the machine saw this launch.
+/// Mutations: call a row lost that was never granted; keep a loss once it's granted again; let a
+/// failed read, or an ask that never went out, change what was seen.
+#[test]
+fn an_off_row_keeps_whether_it_was_asked_for_or_lost() {
+    let control = Grant::Control;
+    let mut grants = read_as(control, OFF_ASKABLE);
+    let read = |grants: &mut Grants, seen| {
+        let id = refresh_one(grants, control);
+        grants.read(control, id, seen, Page::Current);
+        state(grants, control).witness
+    };
+    assert_eq!(state(&grants, control).witness, Witness::None);
+
+    let id = launch(
+        &mut grants,
+        control,
+        How::Settings,
+        OFF_ASKABLE,
+        How::Settings,
+    );
+    grants.asked(id, Err(Refused::Unopened));
+    assert_eq!(
+        state(&grants, control).witness,
+        Witness::None,
+        "nothing opened, so nothing was asked"
+    );
+
+    let id = launch(&mut grants, control, How::Main, OFF_ASKABLE, How::Main);
+    assert_eq!(
+        grants.asked(id, Ok(Route::Handed)),
+        [Effect::Release(id, End::Handed)]
+    );
+    for (seen, witness, why) in [
+        (Some(OFF), Witness::Asked, "asked, and still off"),
+        (None, Witness::Asked, "a failed read says nothing"),
+        (Some(LIMITED), Witness::None, "granted"),
+        (None, Witness::None, "a failed read says nothing"),
+        (Some(OFF), Witness::Lost, "off after granted"),
+        (Some(OFF), Witness::Lost, "still lost"),
+        (Some(ON), Witness::None, "granted again"),
+        (Some(OFF), Witness::Lost, "off after granted"),
+    ] {
+        assert_eq!(read(&mut grants, seen), witness, "{why}");
+    }
+
+    let id = launch(&mut grants, control, How::Settings, OFF, How::Settings);
+    grants.asked(id, Ok(Route::Settings(Guide::List)));
+    grants.end(id, End::NotNow);
+    assert_eq!(
+        state(&grants, control).witness,
+        Witness::Asked,
+        "a new ask replaces the loss"
+    );
 }

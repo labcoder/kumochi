@@ -197,7 +197,71 @@ fn each_row_state_draws_its_line_and_buttons() {
     }
 }
 
+/// What the machine saw of a row that reads off decides its line, and every such line comes with
+/// the path and Open Settings. The keys' read can lag a grant until Kumochi reopens, so a row
+/// whose keys were lost for want of it never says it's still off: it keeps the plain line.
+/// Mutations: say "still off" for a row that needs a reopen; show Allow on a lost row; draw
+/// limited as allowed.
+#[test]
+fn an_off_row_says_what_was_seen_and_a_limited_one_says_so() {
+    let States { prompt, on, .. } = states();
+    let read_again = |grants: &mut Grants, access| {
+        let effects = grants.refresh();
+        read(grants, &effects, Some(seen(access, Offer::Settings)));
+        row(grants)
+    };
+    let mut grants = Grants::new(&[Grant::Keys]);
+    assert_eq!(
+        read_again(&mut grants, Access::Limited).seen.access,
+        Access::Limited
+    );
+    let limited = row(&grants);
+    let lost = read_again(&mut grants, Access::Off);
+    let effects = grants.press(Grant::Keys, lost.revision, How::Settings);
+    let [Effect::Ask(attempt, ..)] = read(
+        &mut grants,
+        &effects,
+        Some(seen(Access::Off, Offer::Prompt)),
+    )[..] else {
+        panic!("one ask");
+    };
+    grants.asked(attempt, Ok(Route::Settings(Guide::List)));
+    grants.end(attempt, kumochi_shell_core::grants::End::NotNow);
+    let asked_askable = row(&grants);
+    let asked = RowState {
+        prompt: false,
+        ..asked_askable
+    };
+    let settings = |line| Face {
+        line: Some(line),
+        path: true,
+        waiting: false,
+        buttons: vec![(Button::OpenSettings, false)],
+    };
+    for (state, reopen, drawn) in [
+        (limited, false, settings(Text::GrantLimited)),
+        (lost, false, settings(Text::GrantLost)),
+        (lost, true, settings(Text::GrantLost)),
+        (asked, false, settings(Text::GrantAsked)),
+        (asked_askable, false, settings(Text::GrantAsked)),
+        (asked, true, settings(Text::GrantOff)),
+        (asked_askable, true, face(&keys(prompt))),
+        (on, false, face(&keys(on))),
+    ] {
+        assert_eq!(
+            face(&GrantRow {
+                grant: Grant::Keys,
+                state,
+                reopen,
+            }),
+            drawn,
+            "{state:?} reopen {reopen}"
+        );
+    }
+}
+
 thread_local! {
+    static PLACE: std::cell::Cell<Place> = const { std::cell::Cell::new(Place::Settings) };
     static ASKED: RefCell<Vec<GrantPress>> = const { RefCell::new(Vec::new()) };
     static SCREENS: RefCell<Option<async_channel::Receiver<Screen>>> = const { RefCell::new(None) };
     static FIRST: RefCell<Option<Screen>> = const { RefCell::new(None) };
@@ -208,6 +272,7 @@ fn shown(rows: &[GrantRow], allowed: (u64, Option<Grant>)) -> Screen {
         grants: Arc::new(GrantsDisplay {
             rows: rows.to_vec(),
             allowed,
+            pane: ControlPane::default(),
         }),
         ..Screen::default()
     }
@@ -234,8 +299,63 @@ impl Component for Rows {
                 ASKED.with_borrow_mut(|asked| asked.push(press));
             })),
             nsh_core::element::stored(0),
+            PLACE.get(),
         )
     }
+}
+
+fn texts(items: &[MountItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { text, .. } => Some(text.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The other apps' row shows in Settings, with the pane named as this macOS names it, and never in
+/// Welcome, where the keys' row still shows. Mutations: draw it in Welcome; name one pane for
+/// every macOS.
+#[test]
+fn the_other_apps_row_names_its_pane_and_stays_out_of_welcome() {
+    let States { spent, .. } = states();
+    let control = GrantRow {
+        grant: Grant::Control,
+        state: spent,
+        reopen: false,
+    };
+    for (pane, path) in [
+        (ControlPane::Accessibility, "Accessibility."),
+        (
+            ControlPane::DeviceControl,
+            "Device Control and Data Access.",
+        ),
+        (ControlPane::Override, "System & App Protection Override."),
+    ] {
+        let mut screen = shown(&[keys(spent), control], (0, None));
+        Arc::make_mut(&mut screen.grants).pane = pane;
+        let (_core, items, _post) = mount(screen);
+        let texts = texts(&items);
+        assert!(texts.iter().any(|text| text == "Other apps"), "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|text| text
+                    == &format!("It's in System Settings › Privacy & Security › {path}")),
+            "{pane:?}: {texts:?}"
+        );
+    }
+    PLACE.set(Place::Welcome);
+    let (_core, items, _post) = mount(shown(&[keys(spent), control], (0, None)));
+    PLACE.set(Place::Settings);
+    let texts = texts(&items);
+    assert!(
+        texts.iter().any(|text| text == "Input Monitoring"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "Other apps"), "{texts:?}");
+    assert!(in_welcome(Grant::Keys) && !in_welcome(Grant::Control));
 }
 
 /// Mounts the rows in a focused window, as `first` shows them, with a route for later screens.
@@ -413,6 +533,27 @@ fn an_allowed_attempt_is_announced_once_while_its_row_shows() {
     assert_eq!(
         show(shown(&[reopen], (4, Some(Grant::Keys)))),
         Vec::<String>::new()
+    );
+    let control = |access| {
+        let mut state = on;
+        state.seen.access = access;
+        GrantRow {
+            grant: Grant::Control,
+            state,
+            reopen: false,
+        }
+    };
+    assert_eq!(
+        show(shown(&[control(Access::On)], (5, Some(Grant::Control)))),
+        ["Access to other apps allowed"]
+    );
+    assert_eq!(
+        show(shown(
+            &[control(Access::Limited)],
+            (6, Some(Grant::Control))
+        )),
+        ["Limited to the apps you chose in System Settings."],
+        "an attempt that ended on some apps is said as limited"
     );
 }
 

@@ -16,7 +16,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
-use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen, Witness};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{
@@ -227,6 +227,7 @@ fn settings() -> Settings {
                         offer: Offer::Settings,
                     },
                     failed: false,
+                    witness: Witness::None,
                     revision: 1,
                     prompt: false,
                     open: None,

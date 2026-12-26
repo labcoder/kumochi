@@ -5,16 +5,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kumochi_shell_core::grants::{Access, AttemptId, Effect, End, Grant, Grants, How, Open, Page};
+use kumochi_shell_core::grants::{AttemptId, Effect, End, Grant, Grants, How, Open, Page};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::role::Report;
 
 use super::voice_settings::{Admission, SettingsHost};
 use super::{KeysLoss, KeysState, Next, Owed, Shell};
-use crate::platform::GrantReport;
 use crate::platform::erase::Page as Shown;
-use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+use crate::platform::grants_view::{GrantRow, GrantsDisplay, in_welcome};
 use crate::platform::shortcut::keys_wired_for;
+use crate::platform::{GrantReport, Grants as _, Os};
 
 /// A mounted shortcut section's lease on the presses it sends: the section revokes it when it
 /// unmounts or its window loses focus, on the UI thread, whatever its host still passes on.
@@ -123,6 +123,8 @@ impl Shell {
             .copied()
             .filter(|grant| match grant {
                 Grant::Keys => keys_wired_for(report),
+                // Nothing uses it yet: the row is the feature.
+                Grant::Control => true,
                 Grant::Microphone | Grant::Screen => false,
             })
             .collect();
@@ -340,7 +342,7 @@ impl Shell {
             self.pressed = None;
         }
         for effect in effects {
-            if let Effect::Say(grant, Access::On) = effect {
+            if let Effect::Say(grant, _) = effect {
                 self.allowed = (self.allowed.0 + 1, Some(grant));
             } else {
                 self.owed.push(Owed::Next(Next::Grant(effect)));
@@ -353,18 +355,32 @@ impl Shell {
     pub(super) fn grants_display(&self) -> GrantsDisplay {
         let reopen = self.keys.state == KeysState::Lost(KeysLoss::NotGranted);
         GrantsDisplay {
-            rows: [Grant::Microphone, Grant::Keys, Grant::Screen]
-                .into_iter()
-                .filter_map(|grant| {
-                    Some(GrantRow {
-                        grant,
-                        state: self.grants.row(grant)?,
-                        reopen: grant == Grant::Keys && reopen,
-                    })
+            rows: [
+                Grant::Microphone,
+                Grant::Keys,
+                Grant::Screen,
+                Grant::Control,
+            ]
+            .into_iter()
+            .filter_map(|grant| {
+                Some(GrantRow {
+                    grant,
+                    state: self.grants.row(grant)?,
+                    reopen: grant == Grant::Keys && reopen,
                 })
-                .collect(),
+            })
+            .collect(),
             allowed: self.allowed,
+            pane: Os::control_pane(),
         }
+    }
+
+    /// Whether Welcome has a permission row to draw.
+    pub(super) fn grants_for_welcome(&self) -> bool {
+        self.grants_display()
+            .rows
+            .iter()
+            .any(|row| in_welcome(row.grant))
     }
 }
 
@@ -524,17 +540,40 @@ mod tests {
     fn only_gated_grants_with_wired_features_have_rows() {
         use kumochi_shell_core::presence::role::Role;
 
-        let gated = [Grant::Microphone, Grant::Keys, Grant::Screen];
+        let gated = [
+            Grant::Microphone,
+            Grant::Keys,
+            Grant::Screen,
+            Grant::Control,
+        ];
         let rows = |gated_by_platform: &[Grant], report| {
             let grants = Shell::usable_grants(gated_by_platform, report);
             gated.map(|grant| grants.row(grant).is_some())
         };
         assert_eq!(
             rows(&gated, Report::wired(&[Role::Keys])),
-            [false, true, false]
+            [false, true, false, true]
         );
-        assert_eq!(rows(&gated, Report::wired(&[])), [false; 3]);
-        assert_eq!(rows(&[], Report::wired(&[Role::Keys])), [false; 3]);
+        assert_eq!(
+            rows(&gated, Report::wired(&[])),
+            [false, false, false, true],
+            "the other apps' row waits on no feature"
+        );
+        assert_eq!(rows(&[], Report::wired(&[Role::Keys])), [false; 4]);
+    }
+
+    /// Mutation: open Welcome's Permissions page for a row Welcome doesn't draw.
+    #[test]
+    fn welcome_has_a_permissions_page_only_for_a_row_it_draws() {
+        let (mut shell, _) = shell();
+        assert!(shell.grants_for_welcome());
+        shell.grants = Grants::new(&[Grant::Control]);
+        assert!(!shell.grants_for_welcome());
+        assert_eq!(
+            shell.grants_display().rows.len(),
+            1,
+            "Settings still draws it"
+        );
     }
 
     /// An attempt handed to System Settings, with the helper it opened.
