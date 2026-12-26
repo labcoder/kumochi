@@ -3292,6 +3292,15 @@ fn an_open_task_keeps_its_conversation_and_box_at_every_dock_height() {
     }
 }
 
+/// Whether the host's icon had to take a second row of the header.
+fn header_wrapped(items: &[MountItem]) -> bool {
+    items.iter().any(|item| {
+        matches!(item, MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref() == Some("Open as window")
+                && frame_of(items, *id).top() >= px(60.0))
+    })
+}
+
 fn assert_task_shares_its_dock(
     (title, card): (&'static str, bool),
     extent: Size<Points>,
@@ -3340,12 +3349,7 @@ fn assert_task_shares_its_dock(
         assert_eq!(view.top(), kept, "{case}: Dismiss one… keeps its place");
     }
     if end > px(0.0) && extent.height >= px(240.0) {
-        // The header has a second row only where the host's icon had to take it.
-        let wrapped = items.iter().any(|item| {
-            matches!(item, MountItem::ViewProps { id, props }
-                if props.accessibility.label.as_deref() == Some("Open as window")
-                    && frame_of(&items, *id).top() >= px(60.0))
-        });
+        let wrapped = header_wrapped(&items);
         let may_wrap = scale > 1.0 && extent.height >= px(240.0 * scale);
         assert!(may_wrap || !wrapped, "{case}: a short dock keeps one row");
         let header = px(if wrapped { 104.0 } else { 60.0 });
