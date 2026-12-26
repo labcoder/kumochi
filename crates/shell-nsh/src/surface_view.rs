@@ -729,12 +729,19 @@ fn host_controls(
     });
     let shows = move |what| move || end.shows.get() == what;
     let (label, pressed) = (name.clone(), Rc::clone(&press));
-    let in_words = when(shows(EndShows::Words), move || {
-        let pressed = Rc::clone(&pressed);
-        compact(label.clone(), Kind::Secondary, off).on_press(move || pressed())
-    });
+    // Only the pop-out's button keeps its words; the panel's is the icon at every height.
+    let in_words = when(
+        move || floating && end.shows.get() == EndShows::Words,
+        move || {
+            let pressed = Rc::clone(&pressed);
+            compact(label.clone(), Kind::Secondary, off).on_press(move || pressed())
+        },
+    );
     let as_icon = when(
-        move || matches!(end.shows.get(), EndShows::BothIcons | EndShows::WindowIcon),
+        move || match end.shows.get() {
+            EndShows::Words => !floating,
+            shows => matches!(shows, EndShows::BothIcons | EndShows::WindowIcon),
+        },
         move || {
             let pressed = Rc::clone(&press);
             view()

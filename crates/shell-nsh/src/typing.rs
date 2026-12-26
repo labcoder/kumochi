@@ -254,7 +254,8 @@ pub(crate) const ICON_GAP: f32 = 8.0;
 /// What stands at the end of a host's header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndShows {
-    /// The host's button in words. The panel's Dismiss one… has a row of its own.
+    /// A tall host: the pop-out's button in words, the panel's as its icon. The panel's Dismiss
+    /// one… has a row of its own.
     Words,
     /// Icons in a short panel: Dismiss one…, then the host's button.
     BothIcons,

@@ -454,7 +454,7 @@ mod tests {
         AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PressEvent,
     };
 
-    use super::super::tests::{activate_tab, frame_of, path_from_root, tab_node};
+    use super::super::tests::{activate_tab, frame_of, labelled, path_from_root, tab_node};
     use super::{
         DismissChoice, DismissOffer, DismissTarget, NativeEvent, Panel, PhysicalPoint, State, Text,
         catalog,
@@ -1273,6 +1273,27 @@ mod tests {
         }
     }
 
+    /// OSC-1775: the panel's own button is the pop-out icon in a tall panel too, inside the header's
+    /// sides at every text size. Mutation: keep its words where Dismiss one… has its row.
+    #[test]
+    fn open_as_window_is_an_icon_in_a_tall_panel_too() {
+        let host = catalog().get(Text::OpenAsWindow);
+        for rtl in [false, true] {
+            for scale in [1.0, 1.5, 2.25] {
+                let panel = Opened::new([520, 600], scale, rtl);
+                let [(_, button)] = panel
+                    .buttons(&[&host])
+                    .try_into()
+                    .expect("the host's button");
+                let [left, right] = panel.sides(button);
+                let at = format!("{scale}× rtl={rtl}: {left}..{right}");
+                assert!((right - left - 28.0).abs() < 0.5, "{at}: an icon");
+                assert!(panel.draws(button), "{at}: it draws its icon");
+                assert!(left >= 20.0 - 0.5 && right <= 500.0 + 0.5, "{at}: inside");
+            }
+        }
+    }
+
     #[test]
     fn a_numbered_target_wraps_inside_the_list_at_any_text_size() {
         use super::super::tests::mount_scaled;
@@ -1314,8 +1335,8 @@ mod tests {
         for scale in [1.0, 1.5, 2.25] {
             for rtl in [false, true] {
                 let items = mount_scaled::<WholePanel>(scale, rtl).1;
-                let frame = |label| frame_of(&items, button(&items, &words.get(label)));
-                let (dismiss, window) = (frame(Text::DismissOne), frame(Text::OpenAsWindow));
+                let dismiss = frame_of(&items, button(&items, &words.get(Text::DismissOne)));
+                let window = frame_of(&items, labelled(&items, &words.get(Text::OpenAsWindow)));
                 let tab = items.iter().find_map(|item| match item {
                     MountItem::Text { id, text, .. } if text.text == words.get(Text::PanelChat) => {
                         Some(frame_of(&items, *id))

@@ -1366,7 +1366,7 @@ impl<const OFFLINE: bool, const DEBT: u8> Component for OfferedPrivacy<OFFLINE, 
     }
 }
 
-fn labelled(items: &[MountItem], label: &str) -> NodeId {
+pub(super) fn labelled(items: &[MountItem], label: &str) -> NodeId {
     items
         .iter()
         .rev()

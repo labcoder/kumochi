@@ -6,7 +6,8 @@ the tray menu, or the menu bar item on a Mac. Enter sends your message to Kumo, 
 reopening keeps your draft.
 
 The conversation sits above the message box, in the panel and in the window that **Open as window**
-opens. Both show the same history, and a reply appears
+opens. In the panel that is the icon at the end of the header; point at it to read its name. Both
+show the same history, and a reply appears
 as it streams. Shift+Tab from the message box moves into the conversation. Up and Down move
 between messages, and Page Up and Page Down move a page at a time, loading earlier messages at
 the top. End, or **Latest ↓**, returns to the newest message. You can select and copy message

@@ -617,8 +617,9 @@ fn a_waiting_card_shows_two_lines_in_a_short_dock_until_it_is_pressed() {
 }
 
 /// A dock with room for default text keeps the layout it had before short docks had rules. Mutation:
-/// raise the height under which the header folds, a card is cut, Search scrolls or a draft comes
-/// first past that dock's.
+/// raise the height under which a card is cut, Search scrolls or a draft comes first past that
+/// dock's. The header's fold shows only with a drawing up (`dismiss`'s tests): the panel's own
+/// button is an icon at every height.
 #[test]
 fn nothing_gives_way_at_default_text_from_1366_by_768() {
     for display in [[1366, 768], [1920, 1080], [2560, 1440]] {
@@ -626,7 +627,6 @@ fn nothing_gives_way_at_default_text_from_1366_by_768() {
         let mut dock = Dock::open(display, 1, 1.0, None);
         dock.step(Redock::ShowRecovery);
         dock.step(Redock::NotSent);
-        items_text(&dock.items, "Open as window");
         dock.type_in(FIVE);
         let parts = dock.parts();
         assert!(dock.card_shows(&case), "{case}: the card stays by a draft");
