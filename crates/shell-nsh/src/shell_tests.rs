@@ -696,7 +696,8 @@ fn graphics_cannot_rescue_a_retry_whose_placement_already_failed() {
                 .native(NativeEvent::PlaceReady(waiting.request), due)
                 .is_none()
         );
-        assert_eq!(owed(&mut shell), [] as [&str; 0]);
+        let none: [&str; 0] = [];
+        assert_eq!(owed(&mut shell), none);
     }
 }
 
