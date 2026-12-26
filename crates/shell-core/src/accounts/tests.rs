@@ -199,7 +199,7 @@ fn assert_missing_guidance(copy: &str) {
     );
     assert!(
         copy.contains(
-            "If another account you've already connected has an available model, choose it in Settings → General"
+            "If another account you've already connected has an available model, choose it in Settings → Models"
         ),
         "continuing must depend on another connected account having a model available: {copy}"
     );

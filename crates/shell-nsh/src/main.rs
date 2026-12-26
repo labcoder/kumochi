@@ -1,16 +1,9 @@
-//! `kumochi-nsh`, Kumochi's `NativeShell` shell. It has no console window. It starts like the GPUI
-//! shell, holds the same single-instance lock and log, links to its brain and follows the link's
-//! state, showing the dock and its tray menu, until the link ends, a quit or its `--quit-after-ms`
-//! deadline.
+//! `kumochi-nsh`, Kumochi's `NativeShell` shell, installed on Windows as `kumochi.exe`. It has no
+//! console window. It holds the single-instance lock and log, links to its brain and follows the
+//! link's state, showing the dock and its tray menu, until the link ends, a quit or its
+//! `--quit-after-ms` deadline.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "nothing builds the drawing owner until the shell switches to it"
-    )
-)]
 mod drawing;
 mod launch;
 mod platform;
@@ -30,34 +23,17 @@ mod words;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use kumochi_protocol::constants::{self, ProductIdentity};
+use kumochi_protocol::constants;
 
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Ending, GRACE, Limit, START_LIMIT};
 use crate::platform::{Host as _, Os};
 
-/// The exit code for a build or system this shell doesn't run on, as the brain's.
-const UNSUPPORTED: u8 = 69;
-
 /// The exit code when the backstop ends the shell, as the `timeout` command's. Nothing else here
 /// or in `run_app` exits with it, so it shows the backstop fired without a log write.
 const OVERDUE: u8 = 124;
 
-/// The process exit code for `identity`: 0 for Dev and Gate, else the brain's 69 for unsupported.
-fn exit_code(identity: ProductIdentity) -> u8 {
-    // The refusal goes away when this shell replaces the GPUI one.
-    if identity == ProductIdentity::DEV || identity == ProductIdentity::GATE {
-        0
-    } else {
-        UNSUPPORTED
-    }
-}
-
 fn main() -> ExitCode {
-    let refused = exit_code(ProductIdentity::ACTIVE);
-    if refused != 0 {
-        return ExitCode::from(refused);
-    }
     let launch = Launch::parse(std::env::args_os().skip(1));
     // Windows' start takes the session lock; the Mac's takes it later, in the link's first touch.
     let (launch, held) = match Os::start(launch) {
@@ -96,20 +72,4 @@ fn main() -> ExitCode {
     // NativeShell usually ends the process itself, so what the start took is held until it does.
     let _held = held;
     platform::app::run(&launch, deadline, backstop)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_dev_and_gate_identities_exit_successfully() {
-        assert_eq!(
-            exit_code(ProductIdentity::RELEASE),
-            69,
-            "release is refused"
-        );
-        assert_eq!(exit_code(ProductIdentity::DEV), 0, "dev is admitted");
-        assert_eq!(exit_code(ProductIdentity::GATE), 0, "gate is admitted");
-    }
 }

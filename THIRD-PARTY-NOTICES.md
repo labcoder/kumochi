@@ -1,8 +1,8 @@
 # Third-party source notices
 
-## NativeShell (development shell)
+## NativeShell
 
-The unshipped `kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)
+`kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)
 under [Apache-2.0](https://github.com/longbridge/nsh/blob/v0.9.0/LICENSE-APACHE). Its layout dependency
 [Taffy 0.16.1](https://crates.io/crates/taffy/0.16.1) is available under MIT.
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` 0.9.0 are vendored under `vendor/`, each with

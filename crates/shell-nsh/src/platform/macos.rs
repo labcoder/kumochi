@@ -406,7 +406,7 @@ fn admit(
     launch: Result<Launch, LaunchError>,
 ) -> Result<Launch, ExitCode> {
     if identity != ProductIdentity::DEV {
-        return Err(ExitCode::from(crate::UNSUPPORTED));
+        return Err(ExitCode::from(super::UNSUPPORTED));
     }
     launch.map_err(|_| ExitCode::FAILURE)
 }

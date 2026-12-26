@@ -36,10 +36,10 @@ Kumochi** from the menu bar item.
   **No account is ready to answer. Open Settings → Connections to check or connect one.**
   If Kumochi only notices the hold as you release it, nothing was recorded and it says
   **Speech input failed. Try again.** Once the reply starts, Esc no longer cancels speech input.
-- **Double tap** them, two short presses with their releases less than 300 ms apart. A small
-  typing box opens under the dock and takes focus. [Esc](escape.md) hides it after stopping
+- **Double tap** them, two short presses with their releases less than 300 ms apart. The
+  panel opens by the dock, on Chat, and takes focus. [Esc](escape.md) hides it after stopping
   work and clearing any drawing. Whatever you typed is kept for next time, and the app you
-  were using gets focus back. Input goes to Kumo unless you explicitly [switch tasks](tasks.md).
+  were using gets focus back. Input goes to Kumo unless you open [a task](tasks.md).
 
 Pressing any other key while holding the shortcut cancels it, and that key still reaches your
 app. AltGr, used for characters like @ or € on many keyboard layouts, never triggers the shortcut.
@@ -50,7 +50,7 @@ Locking the screen, Ctrl+Alt+Del, sleep and unplugging the keyboard cancel a pre
 
 ## Your own shortcut
 
-In NativeShell on Windows and on a Mac, open Settings → Shortcut (Welcome has it too), choose
+Open Settings → Shortcut (Welcome has it too), choose
 **Press to set**, and press two to four keys that don't type anything: left or right Ctrl, Shift
 and Win (Control, Shift and Command on a Mac), left Alt (Option), and at most one function key,
 pressed last. If a combination isn't supported, the section says so. **Try it here** lets you

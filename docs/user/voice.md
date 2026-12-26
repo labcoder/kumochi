@@ -19,25 +19,24 @@ each time its process starts. The other parts' native runtime ships with the app
 
 Downloads need space for the remaining bytes plus 10%. Cancelled or interrupted downloads
 keep their partial files for a later explicit attempt; they never resume just because the app
-starts. In **Settings → Voice**, use **Install model** for speech input or **Install spoken replies**
-for the Juniper voice (**Install** on each part's row in NativeShell). Either button explicitly
-starts setup for that part. A retry may verify or fetch files again, even when the status says
+starts. In **Settings → Voice**, press **Install** on a part's row to
+start setup for that part. A retry may verify or fetch files again, even when the status says
 installed. **Load model** reloads installed, idle-unloaded speech input without another download.
 There is no model picker.
 
-In NativeShell, the tab shows each part on one line: what it does, its installation and load
+The page shows each part on one line: what it does, its installation and load
 status, and its size, such as **Speech to text · Installed · 670 MB**. Its buttons say
 **Install** and **Remove**. Screen readers also hear the model's name, and each part's buttons
 say which model they act on. Removing a voice while it's speaking stops the sound and keeps the
 answer's text.
 **Speak answers aloud** saves a preference and never downloads a model. The first spoken replies
-install turns the preference on only if you haven't already set it. **Installed · ready**
-(**Installed** in NativeShell) describes the voice model. Spoken replies also need an available
+install turns the preference on only if you haven't already set it. **Installed**
+describes the voice model. Spoken replies also need an available
 audio output and **Speak answers aloud** turned on. After the first install, answers are
-spoken without a restart if nothing was under way when it finished. If the tab says
-**Restart Kumochi to hear answers**, restart Kumochi before expecting spoken replies.
+spoken without a restart if nothing was under way when it finished. If the page says to
+restart Kumochi to hear answers, restart Kumochi before expecting spoken replies.
 
-In NativeShell, open **Settings → Voice** from either the tray or the panel. Each setting is a row:
+Each setting is a row:
 **Use voice** and **Speak answers aloud** are switches, and **Microphone** and **Free memory
 when idle** are dropdowns, each with a line under it saying what it does. Under **Kumo's voice**,
 **Play** uses the installed voice when Talking back is ready and the speaker isn't busy. It doesn't
@@ -45,10 +44,10 @@ download anything or add to your chat. Choose **Stop** or press Escape in Settin
 
 The **Microphone** choice is saved to your profile, not applied to the Windows default.
 **System default** removes the saved override. Reopen Voice to refresh the device list. If
-Windows reports a privacy block, the page links to Windows microphone settings. NativeShell
-will use the saved device for speech input once its capture owner is available.
+Windows reports a privacy block, the page links to Windows microphone settings. For now the choice is
+only saved: holding to talk still uses the microphone Windows has as its default for communications.
 
-For speech input, the tab lets you keep its model warm or unload it after 15 idle minutes or
+For speech input, **Free memory when idle** lets you keep its model warm or unload it after 15 idle minutes or
 an idle hour. The policy takes effect only after
 its setting is saved and speech input is ready. Active decoding finishes before idle unloading;
 the status changes to unloaded only after the background owner reports release. This does not
@@ -58,19 +57,19 @@ certify how much native memory returned to Windows.
 It also drops setup waiting for a removal to finish, without stopping the removal.
 Some loading or finishing work cannot be stopped, including a model loading at startup.
 Installed files and reusable partial downloads are kept. A request answer is not a cancellation
-or release receipt: the current status can stay loading or later become ready. The tab shows
+or release receipt: the current status can stay loading or later become ready. The page shows
 request-pending, send-failure and refusal feedback separately from the brain's model status.
 Only that status establishes whether a model is ready or unloaded.
 
 Tab and Shift+Tab reach the labeled controls; Enter or Space activates a focused model button.
-These are explicit Settings actions; opening the tab or reconnecting does not start setup.
-**Remove** deletes only the model on its own row. The tab does not open the microphone.
+These are explicit Settings actions; opening the page or reconnecting does not start setup.
+**Remove** deletes only the model on its own row. The page does not open the microphone.
 
 A newly saved drawing step's narration goes to Chat if it isn't queued for speech.
 
 ## Other languages
 
-In NativeShell on Windows (x64), Kumo can speak its answers in Spanish, French or Brazilian Portuguese
+On Windows (x64), Kumo can speak its answers in Spanish, French or Brazilian Portuguese
 too:
 
 1. In **Settings → Voice**, choose the language under **Voice language**.
@@ -88,7 +87,7 @@ someone without their consent. Read it under **Settings → About → Licenses a
 
 ## Graphics card voice
 
-In NativeShell on Windows (x64), Kumo can answer in a more natural voice that runs on your graphics
+On Windows (x64), Kumo can answer in a more natural voice that runs on your graphics
 card. It speaks all four languages and needs a card with at least 2.25 GiB of its own memory. It works
 beside the installed voice for your **Voice language**, so install that first: **Settings → Voice** then
 shows a **Graphics card voice** row if your card is big enough. **Install** downloads about 1.4 GB.
@@ -118,7 +117,7 @@ Licenses and notices**.
 
 ## Hold to speak
 
-**Hold to talk** starts on. Turn it off in **Settings → Voice** to disable this gesture and
+**Use voice** starts on. Turn it off in **Settings → Voice** to disable holding to talk and
 its key-down model reloads; changing the idle-unload preference does not turn it back on.
 
 Hold the [shortcut](shortcut.md) and wait for **Listening** before speaking. Preparing or loading
@@ -130,23 +129,23 @@ Missing models, an unavailable connection or an already-busy turn are refused be
 If normal turn capacity closes while speech is being transcribed, the hold ends as Busy
 without saving the words or calling a model; it is not queued for a later retry.
 
-The dock/status panel shows preparing, listening, stopping, transcribing and thinking.
+The peek shows preparing, listening, stopping, transcribing and thinking.
 While it listens, Kumo's light follows how loudly you speak, so you can see the microphone
 hearing you. While Kumo reads an answer aloud, its light follows its own voice the same way.
 With reduced motion on, Kumo stays still. Welcome's **Check microphone** shows the same light
 before your first hold, and records and sends nothing.
-The answer opens in the existing chat panel without taking focus from your app. Empty speech
+The answer goes to Chat without opening it or taking focus from your app. Empty speech
 creates no message. Recognized words become ordinary deletable chat history; raw audio is not
 saved.
 
-In NativeShell Chat, if you press Enter in the message box while Kumo is still **Thinking…**
+In Chat, if you press Enter in the message box while Kumo is still **Thinking…**
 about what you said, Chat asks you to try again. It keeps your draft and doesn't cancel your
 voice request. Press Enter again once Kumo starts answering or after you cancel the request.
 If Kumo is already reading an answer aloud, sending a message can interrupt the speech.
 
 ### When the answer isn't read aloud
 
-In NativeShell, when Kumo doesn't read an answer aloud and Chat is closed, the peek writes the
+When Kumo doesn't read an answer aloud and Chat is closed, the peek writes the
 answer out. It shows the newest two lines, or one with large text, and rolls up as each line
 fills. If your system reduces motion, whole lines appear without rolling. After the last word, the
 peek stays for 6 to 12 seconds, by the answer's length, and as long as the pointer is on it. Click
@@ -161,7 +160,7 @@ doesn't if you opened Chat, a task or the window first.
 
 ## Showing your screen
 
-While **Kumo can see what you see** is on in **Settings → Privacy** (the checkbox carries your
+While **Kumo can see what you see** is on in **Settings → Privacy** (the switch carries your
 assistant's name), a hold to talk also sends your model one screenshot: the screen your pointer
 is on, as it is at the moment you let go of the shortcut, shrunk to fit 1280 by 720 before it
 goes. Everything visible on that screen is in the screenshot, including passwords,
@@ -201,7 +200,7 @@ anything in yet, leaves no line. A switch made with the setting off, or in a tas
 own model, is noticed later and may leave no line.
 
 A hold says nothing more about the screenshot while you hold, unless the model doesn't support
-screenshots: then the dock's panel says so from the start. If the screenshot couldn't be included, the dock's panel says why: the screen wasn't ready, the display changed, the
+screenshots: then the peek says so from the start. If the screenshot couldn't be included, the peek says why: the screen wasn't ready, the display changed, the
 display is mirrored and can't be captured yet, the screenshot was too large, the model doesn't support screenshots, or you turned the setting off
 during the hold. Turning the setting off while a screenshot is waiting to be sent withdraws it.
 
@@ -225,8 +224,7 @@ next. Asked what's wrong with something, it names the cause, marks what shows it
 time and ends with the fix. Asked only what something is or says, or to explain or rewrite it,
 it answers in words: asked what you are pointing at, it names the thing where your line gathers
 most, without marking it. The marks do not take clicks: a click reaches the app underneath.
-In NativeShell, shown marks stay up on same-window clicks (a click before marks arrive still
-skips them); in the legacy GPUI shell, a click clears them. A wheel scroll or key in another
+Shown marks stay up on clicks in the same window, though a click before they arrive skips them. A wheel scroll or key in another
 app, switching apps, another hold, turning screen sharing off, locking the session or losing the
 connection clears the marks.
 They also expire 60 seconds after the answer ends. That deadline applies only to desktop
@@ -237,17 +235,16 @@ so look at what a mark is on before you click.
 The watch notices selected input, not changing pixels. A late page load, moving video,
 touch or a touchpad's two-finger gesture can leave marks over content that has changed until
 another recognized event or the deadline. Moving the pointer alone does not clear them.
-If marks are skipped, the dock says "Marks skipped: your screen changed"; separate pipe
+If marks are skipped, the peek says "Marks skipped: your screen changed"; separate pipe
 ordering can also cause that skip before a run is named. A lock cannot retract a picture
 already sent to the model. Other platforms without these sources skip desktop marks.
 
 Not checked yet: displays at different scales, multiple monitors, HDR and exclusive fullscreen.
 
-Esc, a target/model/connection change or deletion cancels pending voice input. The GPUI app
-also cancels it before trying to send a typed message. Another key cancels while the shortcut
+Esc, a target/model/connection change or deletion cancels pending voice input. Another key cancels while the shortcut
 is held, not arbitrary typing after release.
 Changing foreground apps alone does not cancel a global hold. Release
-before Listening cancels rather than submitting startup audio. The status panel
+before Listening cancels rather than submitting startup audio. The peek
 warns after 55 seconds if you're still holding; the microphone stops at 60 seconds.
 If microphone cleanup cannot be confirmed, input stays unavailable and another recording is
 refused; a timeout never means the microphone was released. Follow the restart warning if it

@@ -1,36 +1,23 @@
 # The NativeShell shell
 
-`crates/shell-nsh` (package `kumochi-shell-nsh`) is the shell Kumochi is moving to: the same
-job as the GPUI shell in `crates/shell`, built on NativeShell instead of GPUI. For now it starts
-the way the GPUI shell does, holds the same lock and log, links to its brain and follows the link's
-state in a NativeShell app with a hidden window, which it binds by role. It draws nothing and plays
-nothing.
+`crates/shell-nsh` (package `kumochi-shell-nsh`) is Kumochi's shell, built on NativeShell. It holds
+the lock and log, links to its brain and draws the dock, the panel, the window, Welcome and drawings.
 
-It is not the app that ships. Kumochi's shell binary stays `kumochi`, built from the GPUI
-shell. The third-party notices select `-p kumochi-shell -p kumochi-brain`, so they don't include
-this crate; the Mac Dev bundle and the Windows package include it only with `--shell nsh`. This crate builds a
-separate binary, `kumochi-nsh`, so both shells can share one target folder. It is a workspace
-member but not a default member: at the workspace root, a plain `cargo build` or `cargo test`
-leaves it out, and `-p kumochi-shell-nsh` or `--workspace` includes it.
+It is the app that ships on Windows: `cargo xtask package-windows` builds it and installs it as
+`kumochi.exe` ([release builds](release.md#windows-installer)), and the third-party notices start from
+it and the brain. This crate's own binary is `kumochi-nsh`, so it can share a target folder with the
+GPUI shell in `crates/shell`, which no longer ships and stays in the workspace until it is removed.
+This crate is a default member: at the workspace root, a plain `cargo build` or `cargo test` includes it
+and leaves the GPUI shell out.
 
 CI checks this crate in its own steps and leaves it out of the shared gates with
 `--exclude kumochi-shell-nsh`. Cargo unifies features across every package one command
 selects, so the shared gates then resolve without NativeShell's feature requests. A local
 `--workspace` command still selects both shells and unifies their features.
 
-Until it replaces the GPUI shell, it refuses the release identity: a build of `kumochi-nsh`
-with the release identity exits with code 69 (unsupported) before it does anything, so it can
-never touch an installed Kumochi's folders, pipe, lock or credentials. Builds with the Dev or
-Gate identity pass this check, including a release-profile build with
-`kumochi-protocol/gate-identity`; on Windows a build with no flags runs, since the flag is
-optional. On the Mac only a Dev build passes
-([The Mac](#the-mac)); everywhere else off Windows every build exits 69.
-
-The refusal also blocks the Windows package: it compares the active identity with the Dev and
-Gate ones, so a release image carries their names, and `cargo xtask package-windows --shell nsh`
-refuses it ([release builds](release.md#windows-installer)). Cut-over (OSC-931) deletes the
-refusal and its test outright. Rewriting it to compare with the release identity alone doesn't
-help: the compiler then reduces a release build to a bare exit 69.
+On Windows it runs with any identity. On the Mac only a Dev build starts ([The Mac](#the-mac));
+everywhere else, and for a Mac Release or Gate build, it exits with code 69 (unsupported) before it does
+anything.
 
 ## Staging it beside a brain
 

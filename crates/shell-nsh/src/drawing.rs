@@ -580,6 +580,7 @@ impl Drawings {
         self.relay.take_asks()
     }
 
+    #[cfg(test)]
     pub(crate) fn watchdog(&self) -> Option<Watchdog> {
         self.watchdog
     }

@@ -25,31 +25,16 @@ It prints three sizes in bytes, which track how lean Kumochi stays: the Setup do
 installed core (every file Setup copies; its uninstaller and install record come on top), and
 the voice-input add-on Setup doesn't carry, split into its pinned natives (the sherpa-onnx and
 ONNX Runtime pair) and its Parakeet models. Targets for the download are about 15 MB for the beta and, long-term, smaller than comparable desktop
-assistants; no build fails on them yet. Setup is one solid bzip2 block: on the GPUI release at
-the time of writing that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
+assistants; no build fails on them yet. The beta target is missed: the first NativeShell build's download is
+20,727,539 bytes. Its installed core is 52,922,734, and the voice-input natives would add 21,061,632. Setup is one solid bzip2 block: on the last GPUI release
+measured that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
 install on the reference machine took 1.7 to 3.1 s, against about 0.4 s. The
 license files are checked out with LF line endings (`.gitattributes`), so the installed
 count is the same on every checkout.
 
-`--shell nsh` packages the NativeShell shell instead:
-
-```console
-cargo xtask package-windows --shell nsh target/package-nsh
-```
-
-One locked release build selects `kumochi-shell-nsh` and `kumochi-brain`, so the brain's
-dependencies resolve with NativeShell's feature requests, and the task stages `kumochi-nsh.exe`
-as `kumochi.exe`, the name the brain admits. Both installers carry the same file names and
-installer script; the shell image is the file that differs. `third-party.txt` is still the
-GPUI shell's list, since the notices start from `SHIPPED_PACKAGES` (OSC-1204).
-
-Until cut-over (OSC-931) the task refuses the NativeShell image. Its release refusal
-([the NativeShell shell](shell-nsh.md)) compares the active identity with the Dev and Gate
-ones, so a release image carries their names, which the identity check rejects. Cut-over
-deletes the refusal rather than rewriting it as `== RELEASE`: with that comparison the
-compiler reduces a release build to a bare exit 69, which carries no release names either. In
-a local simulation with the refusal removed, the image passed, and Setup installed and removed
-it like the GPUI one.
+One locked release build selects `kumochi-shell-nsh` and `kumochi-brain` (`SHIPPED_PACKAGES`), so the
+brain's dependencies resolve with NativeShell's feature requests, and the task stages `kumochi-nsh.exe`
+as `kumochi.exe`, the name the brain admits.
 
 The NativeShell shell needs nothing beside the installed files: its text, theme and shader
 sources are embedded, and like the brain it loads only Windows and graphics-driver components
@@ -72,7 +57,9 @@ installed copy loses nothing. If that fails, or the brain is missing, the files 
 go, and Uninstall says so and exits with 2. Neither command opens Kumochi, registers a
 shortcut, or changes a user's settings, chats or credentials.
 
-By default this packages the current GPUI release shell.
+**Open when Windows starts** in Settings adds a value to the user's `Run` key. Once the files are gone,
+Uninstall deletes that value only if it names this copy's `kumochi.exe`, so another copy keeps its own.
+
 The installer uses NSIS's [Zlib-licensed core and System plug-in, and its bzip2 compressor](https://nsis.sourceforge.io/License)
 under the bzip2 license; their notice is the `nsis` entry in `third-party.txt`, and `cargo xtask notices`
 fails if Setup's compressor changes without a new license review. NSIS's LZMA compressor is
@@ -95,10 +82,10 @@ or if the generated file is missing or stale. This is a source-package notice, n
 complete audit of the linked product. Before any distribution, packaging must audit
 the actual linked installer and bundled files and close any remaining notice gaps.
 
-The Windows closure starts at `kumochi-shell` and `kumochi-brain` (`SHIPPED_PACKAGES` in `notices.rs`, which
-`package-windows` builds too, so cut-over changes one line), with their shipped
+The Windows closure starts at `kumochi-shell-nsh` and `kumochi-brain` (`SHIPPED_PACKAGES` in `notices.rs`,
+which `package-windows` builds too), with their shipped
 default features. Locked, platform-filtered Cargo metadata supplies package identities
-and license paths. `cargo tree --locked --target x86_64-pc-windows-msvc -p kumochi-shell
+and license paths. `cargo tree --locked --target x86_64-pc-windows-msvc -p kumochi-shell-nsh
 -p kumochi-brain --edges normal` supplies the production-root selection: workspace
 metadata alone unifies development features and otherwise includes test-only optional
 dependencies. Build/dev edges and workspace-owned packages are not included. The
@@ -154,11 +141,8 @@ notice naming the source revision, URL and text hash. Those files are reviewed i
 not a generic-license fallback. The generator never fetches them automatically and
 cannot silently reuse one version's text for a new version.
 
-`assets/licenses/inventory.json` separately pins model files, native libraries and
-embedded Lucide/Feather icons. It records sources, licenses and required notice texts.
-Every current voice-manifest file must be covered exactly once with its hash and source;
-the icon package revision must match. The pinned native GPUI asset bundle contains icons,
-not its web-story fonts. New embedded fonts or a new asset license require review.
+`assets/licenses/inventory.json` separately pins model files and native libraries. It records sources, licenses and required notice texts.
+Every current voice-manifest file must be covered exactly once with its hash and source. New embedded fonts or a new asset license require review.
 
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
 Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant, not
