@@ -960,7 +960,7 @@ fn ready_on(kind: ConnectionKind, tag: u64) -> Input {
             models: vec![ModelInfo {
                 slug: ModelSlug::new("haiku").expect("slug"),
                 display_name: ModelName::new("Haiku").expect("name"),
-                supported_efforts: None,
+                supported_efforts: EffortSet::new([Effort::Low]).filter(|_| kind == CLAUDE),
             }],
             trusted_draw: false,
             images: Some(Vec::new()),
@@ -1199,6 +1199,26 @@ fn chatgpt_choice(effort: Effort) -> ModelChoice {
         model: ModelSlug::new("sparse").unwrap(),
         effort,
     }
+}
+
+#[test]
+fn a_job_cannot_send_after_its_pinned_level_is_withdrawn() {
+    let mut core = reading();
+    let catalog = |level| chatgpt_catalog(0, "sparse", EffortSet::new([level]));
+    core.handle(catalog(Effort::Medium)).unwrap();
+    let job = key(2);
+    let effects = core
+        .handle(job_built_on(job, Some(chatgpt_choice(Effort::High))))
+        .unwrap();
+    assert!(matches!(effects.as_slice(), [Effect::StartJob { .. }]));
+    core.handle(catalog(Effort::Low)).unwrap();
+    assert_eq!(
+        core.handle(ready(job)),
+        Ok(vec![
+            Effect::Rebuild(SendKey::Job(job)),
+            Effect::CancelJob(job)
+        ])
+    );
 }
 
 #[test]

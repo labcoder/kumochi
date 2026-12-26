@@ -2,7 +2,7 @@
 //! the next round is built from the store, and the run's call and round budgets are charged
 //! before anything over them is kept or sent (D13-M2).
 
-use kumochi_protocol::message::{Deleted, Phase, ThreadId};
+use kumochi_protocol::message::{Deleted, EffortSet, Phase, ThreadId};
 
 use super::{
     R, T, ack, committed, draw_call, end_run, ends_failed, engine, fresh, request, run_end,
@@ -1308,6 +1308,13 @@ fn a_key_round_ends_the_run_when_a_source_it_carries_on_has_gone() {
 }
 
 fn admitted_key_round(sources: Vec<ThreadId>) -> Coordinator {
+    admitted_key_round_with_effort(sources, None)
+}
+
+fn admitted_key_round_with_effort(
+    sources: Vec<ThreadId>,
+    levels: Option<EffortSet>,
+) -> Coordinator {
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         AssistantName, ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
@@ -1324,7 +1331,7 @@ fn admitted_key_round(sources: Vec<ThreadId>) -> Coordinator {
             models: vec![ModelInfo {
                 slug: model.clone(),
                 display_name: ModelName::new("Sonnet").expect("name"),
-                supported_efforts: None,
+                supported_efforts: levels,
             }],
             trusted_draw: false,
             images: Some(Vec::new()),
@@ -1360,6 +1367,53 @@ fn admitted_key_round(sources: Vec<ThreadId>) -> Coordinator {
     });
     assert!(starts_round(&core.handle(first).expect("admitted"), 1));
     core
+}
+
+#[test]
+fn a_key_continuation_keeps_an_omission_but_refuses_a_withdrawn_level_before_building_the_body() {
+    use crate::coordinator::{Availability, SendKey};
+    use kumochi_protocol::message::{ConnectionKind::AnthropicKey, Effort};
+
+    let explicit = EffortSet::new([Effort::Low]);
+    for (initial, after) in [(explicit, None), (None, explicit)] {
+        let mut core = admitted_key_round_with_effort(vec![T], initial);
+        let key = SendKey::Build(super::engine_key(&core, R));
+        let effects = core.handle(Input::SendReady { key, hold: None }).unwrap();
+        let [Effect::Grant(lease), ..] = effects.as_slice() else {
+            panic!("the first send is granted")
+        };
+        core.handle(Input::SendSettled { lease: *lease }).unwrap();
+        play(&mut core, called(1));
+        core.handle(completed(&core)).unwrap();
+        let Availability::Ready(mut refreshed) = core.availability[AnthropicKey].clone() else {
+            unreachable!()
+        };
+        refreshed.models[0].supported_efforts = after;
+        core.handle(Input::Engines(AnthropicKey, Availability::Ready(refreshed)))
+            .unwrap();
+        let effects = next(&mut core, 1);
+        if initial.is_some() {
+            assert_eq!(
+                super::routes::failure(&effects),
+                Some(crate::coordinator::availability::model_unavailable())
+            );
+            assert!(!starts_round(&effects, 2));
+        } else {
+            let [Effect::StartEngine { request }] = effects.as_slice() else {
+                panic!("the default continues")
+            };
+            assert_eq!(core.key_motion(request).unwrap().2, None);
+            assert!(
+                core.handle(Input::SendReady {
+                    key: request.key,
+                    hold: None
+                })
+                .unwrap()
+                .iter()
+                .any(|effect| matches!(effect, Effect::Grant(_)))
+            );
+        }
+    }
 }
 
 #[test]

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use kumochi_protocol::message::{ConnectionKind, Deleted, Effort, HeldScreen, RunId, ThreadId};
+use kumochi_protocol::message::{ConnectionKind, Deleted, HeldScreen, RunId, ThreadId};
 use tokio::time::Instant;
 
 use super::availability::sign_in_needed;
@@ -180,7 +180,6 @@ pub(super) struct PendingScreenGrant {
     pub(super) id: LeaseId,
     hold: Option<Instant>,
     picture: Carried,
-    effort: Option<Effort>,
 }
 
 impl Coordinator {
@@ -477,13 +476,12 @@ impl Coordinator {
         &mut self,
         key: SendKey,
         hold: Option<Duration>,
-        effort: Option<Effort>,
         effects: &mut Vec<Effect>,
     ) {
         let until = hold.map(|hold| Instant::now() + hold.min(MAX_HOLD));
         match key {
-            SendKey::Build(key) => self.send_ready(key, until, effort, None, effects),
-            SendKey::Job(key) => self.job_ready(key, until, effort, effects),
+            SendKey::Build(key) => self.send_ready(key, until, None, effects),
+            SendKey::Job(key) => self.job_ready(key, until, effects),
         }
     }
 
@@ -498,7 +496,6 @@ impl Coordinator {
         &mut self,
         key: BuildKey,
         hold: Option<Instant>,
-        effort: Option<Effort>,
         authorized: Option<Carried>,
         effects: &mut Vec<Effect>,
     ) {
@@ -554,16 +551,7 @@ impl Coordinator {
                 matches!(run.screen(), Some(crate::context::Screen::Withdrawn))
                     .then(|| kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
             })
-            .or_else(|| {
-                // A same-key refresh can drop the model or the body's effort after admission.
-                let model = run
-                    .snapshot
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.choice.as_ref())
-                    .map(|choice| choice.model.as_str());
-                (!self.offered(run.route?, model, effort))
-                    .then(super::availability::model_unavailable)
-            });
+            .or_else(|| self.withdrawn(run));
         if let Some(reason) = refused {
             effects.push(Effect::Rebuild(SendKey::Build(key)));
             self.fail_with(key.run, Failure::Engine, reason, effects)
@@ -645,12 +633,7 @@ impl Coordinator {
                     .live_mut()
                     .expect("the run is current")
                     .progress
-                    .screen_grant = Some(PendingScreenGrant {
-                    id,
-                    hold,
-                    picture,
-                    effort,
-                });
+                    .screen_grant = Some(PendingScreenGrant { id, hold, picture });
                 effects.push(Effect::Store(StoreOp::GrantScreen { lease: id }));
                 self.arm_send(
                     id,
@@ -702,6 +685,9 @@ impl Coordinator {
         if let Some(run) = self.current.live_mut()
             && let Some(route) = run.route
         {
+            if route.kind == ConnectionKind::ChatGpt {
+                run.chatgpt_granted = true;
+            }
             if route.kind == ConnectionKind::AnthropicKey && !inline {
                 run.key_granted = true;
                 if key.round == 1 {
@@ -803,13 +789,7 @@ impl Coordinator {
                 if result == Err(ScreenGrantRefusal::LaunchChanged) && same_build {
                     current.screen_lost.get_or_insert(super::Lost::Generation);
                 }
-                self.send_ready(
-                    key,
-                    waiting.hold,
-                    waiting.effort,
-                    Some(waiting.picture),
-                    effects,
-                );
+                self.send_ready(key, waiting.hold, Some(waiting.picture), effects);
             }
             Err(refusal) => {
                 effects.push(Effect::Rebuild(id.key));

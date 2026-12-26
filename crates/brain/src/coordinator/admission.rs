@@ -5,7 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use kumochi_protocol::message::{ConnectionKind, ErrorKey, ModelSlug, RunId, ThreadId, UserError};
+use kumochi_protocol::message::{
+    ConnectionKind, Effort, ErrorKey, ModelSlug, RunId, ThreadId, UserError,
+};
 
 use super::inline::Inline;
 use super::{Coordinator, Effect, SendKey, Served, Stale, StoreOp};
@@ -254,8 +256,11 @@ impl Build {
 }
 
 impl Coordinator {
-    pub(crate) fn key_motion(&self, request: &RunRequest) -> Option<(ConnectionTag, Motion)> {
-        let (route, motion) = match request.key {
+    pub(crate) fn key_motion(
+        &self,
+        request: &RunRequest,
+    ) -> Option<(ConnectionTag, Motion, Option<Effort>)> {
+        let (route, motion, effort) = match request.key {
             SendKey::Build(key) => {
                 let run = self.current.live()?;
                 let build = run.build.as_ref()?;
@@ -273,12 +278,15 @@ impl Coordinator {
                 } else {
                     Motion::Continue
                 };
-                (run.route?, motion)
+                (run.route?, motion, run.effective_effort)
             }
-            SendKey::Job(key) => (self.key_job_route(key, request)?, Motion::Standalone),
+            SendKey::Job(key) => {
+                let (route, effort) = self.key_job_route(key, request)?;
+                (route, Motion::Standalone, effort)
+            }
         };
         (route.kind == ConnectionKind::AnthropicKey && self.refusal(route).is_none())
-            .then_some((route.tag, motion))
+            .then_some((route.tag, motion, effort))
     }
 
     /// The tag of the local route the current run's admitted build answers on, while that route
@@ -434,7 +442,6 @@ impl Coordinator {
         }) {
             return Err(Stale);
         }
-        let first = current.snapshot.is_none() || (current.hold.is_some() && key.round == 1);
         if let Some(snapshot) = snapshot {
             current.snapshot.get_or_insert(snapshot);
         }
@@ -478,11 +485,7 @@ impl Coordinator {
         };
         let refused = self
             .refusal(route)
-            .or_else(|| {
-                first
-                    .then(|| self.unlisted(route.kind, choice.as_ref()))
-                    .flatten()
-            })
+            .or_else(|| self.withdrawn(self.current.live()?))
             .or_else(|| {
                 let run = self.current.live()?;
                 (!run.screen.as_ref()?.goes_to(route, choice.as_ref()))
@@ -491,20 +494,14 @@ impl Coordinator {
         if let Some(reason) = refused {
             return self.fail_with(key.run, Failure::Engine, reason, effects);
         }
-        let effective =
-            if bound.is_none() && route.kind == ConnectionKind::ChatGpt && !self.trusted_draw() {
-                let Some(effort) = self.resolve_chatgpt_effort(route, choice.as_ref()) else {
-                    return self.fail_with(
-                        key.run,
-                        Failure::Engine,
-                        super::availability::model_unavailable(),
-                        effects,
-                    );
-                };
-                Some(effort)
-            } else {
-                pinned
-            };
+        let effective = if bound.is_some() {
+            pinned
+        } else {
+            match self.resolve_effort(route, choice.as_ref()) {
+                Ok(effort) => effort,
+                Err(reason) => return self.fail_with(key.run, Failure::Engine, reason, effects),
+            }
+        };
         let current = self.current(key.run)?;
         current.effective_effort = effective;
         current.route = Some(route);

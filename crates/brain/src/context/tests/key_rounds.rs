@@ -1,12 +1,11 @@
 //! The key's tool loop through the real Messages transport, reader, mapper, store and build,
 //! offline: a signed round goes on from memory, and only its calls reach the store.
 
-use std::cell::Cell;
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
 use kumochi_protocol::Secret;
-use kumochi_protocol::message::{ConnectionKind, EffortSet};
+use kumochi_protocol::message::{ConnectionKind, EffortSet, admit_effort};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
@@ -133,8 +132,7 @@ struct Peer {
     script: Arc<Mutex<Script>>,
     transport: Transport,
     authority: Verified,
-    efforts: Option<EffortSet>,
-    last_effort: Cell<Option<Effort>>,
+    effort: Option<Effort>,
 }
 
 impl Peer {
@@ -153,8 +151,7 @@ impl Peer {
             transport: Transport::offline(Scripted(Arc::clone(&script)), 0, u32::MAX),
             script,
             authority: Verified::synthetic(key, TAG).expect("nonzero"),
-            efforts: EffortSet::new(Effort::ALL),
-            last_effort: Cell::new(None),
+            effort: on_key(TAG).choice.map(|choice| choice.effort),
         }
     }
 
@@ -191,7 +188,7 @@ impl Peer {
             authority: &self.authority,
             tag: ConnectionTag(TAG),
             motion,
-            efforts: self.efforts,
+            effort: self.effort,
         };
         let finish = {
             let round = live.round(request, sending, &events_tx, &gate);
@@ -199,12 +196,7 @@ impl Peer {
             loop {
                 tokio::select! {
                     finish = &mut round => break finish,
-                    Some(input @ (Input::SendReady { key, .. } | Input::AnthropicSendReady { key, .. })) = inputs.recv() => {
-                        let effort = match input {
-                            Input::AnthropicSendReady { effort, .. } => Some(effort),
-                            _ => None,
-                        };
-                        self.last_effort.set(effort);
+                    Some(Input::SendReady { key, .. }) = inputs.recv() => {
                         let lease = SendLease::new(LeaseId { key, send: 1 }, inputs_tx.clone());
                         answer(&asks, key, answer_with(lease));
                     }
@@ -337,13 +329,13 @@ async fn key_messages_send_only_an_effort_the_chosen_model_advertises() {
         (None, None, None),
     ] {
         let mut peer = Peer::new(vec![answering()]);
-        peer.efforts = levels;
+        peer.effort = admit_effort(ConnectionKind::AnthropicKey, levels, Effort::Max).unwrap();
         let (finish, _) = peer.play(&Live::default(), &request, Answer::Grant).await;
         assert_eq!(finish, Some(Finish::Completed));
         let bodies = peer.bodies();
         assert_eq!(bodies.len(), 1);
         assert_eq!(bodies[0].get("output_config"), output_config.as_ref());
-        assert_eq!(peer.last_effort.get(), sent_effort);
+        assert_eq!(peer.effort, sent_effort);
     }
 }
 
@@ -358,7 +350,7 @@ async fn a_key_continuation_cannot_resend_an_effort_the_catalog_withdrew() {
         .await;
     assert_eq!(finish, Some(Finish::Completed));
     keep_round(&mut world, run);
-    peer.efforts = None;
+    peer.effort = None;
     let (finish, events) = peer
         .play(&live, &request(&world, run, 2), Answer::Grant)
         .await;
@@ -377,19 +369,23 @@ async fn a_key_continuation_keeps_default_effort_when_the_catalog_adds_levels() 
     let mut world = world("key-effort-added");
     let run = world.start("ask");
     let mut peer = Peer::new(vec![calling(), answering()]);
-    peer.efforts = None;
+    peer.effort = None;
     let live = Live::default();
     let (finish, _) = peer
         .play(&live, &request(&world, run, 1), Answer::Grant)
         .await;
     assert_eq!(finish, Some(Finish::Completed));
     keep_round(&mut world, run);
-    peer.efforts = EffortSet::new(Effort::ALL);
+    let choice = on_key(TAG).choice.unwrap();
+    let added = EffortSet::new(Effort::ALL);
+    assert_eq!(
+        admit_effort(choice.connection, added, choice.effort),
+        Ok(Some(choice.effort))
+    );
     let (finish, _) = peer
         .play(&live, &request(&world, run, 2), Answer::Grant)
         .await;
     assert_eq!(finish, Some(Finish::Completed));
-    assert_eq!(peer.last_effort.get(), None);
     let bodies = peer.bodies();
     assert_eq!(bodies.len(), 2);
     assert!(

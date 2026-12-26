@@ -183,12 +183,12 @@ block carries the only `cache_control` breakpoint, so the tools and the instruct
 cached prefix and stay identical across turns. The body has no `thinking` field, so the listed
 models use adaptive thinking. A reply can carry signed thinking blocks before its calls.
 
-The key's checked catalog must still offer the selected model. Its exact advertised effort set
-controls whether the selected level goes on the wire; otherwise the field is omitted and the
-provider chooses its default without rewriting the saved choice. A tool continuation keeps the
-sent prefix, including its effort or absence. The send lease checks the body's explicit effort
-against the current catalog for that exact model, also after picture authorization. A refresh
-that withdraws the effort before the grant drops the body unsent.
+The coordinator admits the selected model and pins the requested effort only if advertised.
+Otherwise it omits the field for the provider default, even if the catalog later adds the
+level. The encoder takes that decision unchanged. A tool continuation keeps the sent prefix,
+including its effort or absence. Withdrawal of the model or explicit level in a ready catalog
+fails with `ModelUnavailable` both before a continuation is built and at the send grant,
+including after picture authorization. The body stays unsent.
 
 The cap is sized from recorded replies, not derived from a bound. At 2,048, Haiku 5.5 spent up to
 1,966 tokens thinking and was cut off before or while writing its `draw` call; the largest drawing

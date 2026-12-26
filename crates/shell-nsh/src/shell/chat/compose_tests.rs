@@ -1642,6 +1642,20 @@ mod picker {
     }
 
     #[test]
+    fn a_key_without_the_wanted_level_shows_provider_default_without_a_write() {
+        let mut opened = offered(choice("sonnet", High, AnthropicKey));
+        let _ = opened
+            .shell
+            .apply(catalog(AnthropicKey, &[("sonnet", "Sonnet", &[Low])]));
+        let shown = opened.step().0.unwrap().chip.model;
+        assert_eq!(
+            crate::ui::picker::chip_text(&shown),
+            "Sonnet · Provider default"
+        );
+        assert_eq!(controls_of(&opened.controls), []);
+    }
+
+    #[test]
     fn the_chip_opens_the_picker_and_each_pick_writes_kumos_default() {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         let composer = opened.step().0.expect("the catalogs name the chip");
@@ -1649,7 +1663,7 @@ mod picker {
             composer.chip.model,
             ModelShown::Model {
                 name: "Luna".into(),
-                effort: Some(High)
+                effort: Some(Text::EffortHigh)
             }
         );
         assert_eq!(composer.chip.picker, None);
@@ -1679,7 +1693,7 @@ mod picker {
             composer.chip.model,
             ModelShown::Model {
                 name: "Opus".into(),
-                effort: Some(High)
+                effort: Some(Text::EffortHigh)
             }
         );
         assert_eq!(
@@ -1699,7 +1713,7 @@ mod picker {
             composer.chip.model,
             ModelShown::Model {
                 name: "Opus".into(),
-                effort: Some(Medium)
+                effort: Some(Text::EffortMedium)
             }
         );
     }
@@ -1896,7 +1910,7 @@ mod picker {
             opened.step().0.map(|c| c.chip.model),
             Some(ModelShown::Model {
                 name: "Luna".into(),
-                effort: Some(High)
+                effort: Some(Text::EffortHigh)
             })
         );
     }
@@ -1934,7 +1948,7 @@ mod picker {
     fn model(name: &str, effort: Effort) -> ModelShown {
         ModelShown::Model {
             name: name.into(),
-            effort: Some(effort),
+            effort: Some(kumochi_shell_core::picker::effort_name(effort)),
         }
     }
 
