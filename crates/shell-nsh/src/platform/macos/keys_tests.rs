@@ -20,7 +20,7 @@ use kumochi_shell_core::voice::gates::CutView;
 use super::{DOCK, Lost, Mac, arm, pull_escape, talk_pressed, watch_with};
 use crate::platform::Host;
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
-use crate::platform::shell::{HoldKey, KeyEffect, KeysLoss, NativeEvent};
+use crate::platform::shell::{HoldEnd, HoldKey, KeyEffect, KeysLoss, NativeEvent};
 use crate::platform::shortcut::{ACTIVE, tests::Ratchet};
 
 /// Keys whose talk Esc is refused while `refuse` says so, and whose give-back is `trusted`.
@@ -275,7 +275,7 @@ fn a_talk_escape_press_ends_the_hold_and_a_loss_drops_the_keys() {
         [NativeEvent::Hold {
             key: HoldKey::End {
                 gesture: GestureId(1),
-                cancelled: true,
+                reason: HoldEnd::Cancelled,
                 ..
             },
             ..
@@ -317,7 +317,7 @@ fn a_claimed_escape_fences_the_tracked_tail_without_a_plain_escape() {
             [NativeEvent::Hold {
                 key: HoldKey::End {
                     gesture: GestureId(1),
-                    cancelled: true,
+                    reason: HoldEnd::Cancelled,
                     continuous: false,
                     pointer: None,
                     ..

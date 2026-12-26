@@ -1403,7 +1403,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_pull_escape_fences_the_released_voice_tail_once_before_the_pump_drains() {
-        use crate::platform::shell::HoldKey;
+        use crate::platform::shell::{HoldEnd, HoldKey};
         use crate::platform::windows::keys::{self, tests as chord};
         use kumochi_protocol::message::GestureId;
         use kumochi_shell_core::voice::gates::CutView;
@@ -1462,14 +1462,14 @@ pub(super) mod tests {
                     key:
                         HoldKey::End {
                             gesture,
-                            cancelled,
+                            reason,
                             pointer: None,
                             display: None,
                             ..
                         },
                     ..
                 } => {
-                    ended.push((gesture, cancelled));
+                    ended.push((gesture, reason == HoldEnd::Cancelled));
                 }
                 NativeEvent::Pull(id, PullInput::Escaped) => escaped.push(id),
                 other => panic!("unexpected extra action: {other:?}"),
