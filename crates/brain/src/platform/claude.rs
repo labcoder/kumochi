@@ -4,24 +4,59 @@ use std::path::Path;
 
 use super::Untrusted;
 
+#[cfg(not(all(test, target_os = "macos")))]
+pub(crate) use super::Helper as Child;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use super::macos::claude_group::{Guard as Child, tests::spawn};
+
+#[cfg(not(all(test, target_os = "macos")))]
+pub(crate) fn spawn(
+    slot: &mut Option<Child>,
+    launch: &super::Launch<'_>,
+    _: &Lock,
+    remaining: &dyn Fn() -> Option<std::time::Duration>,
+) -> io::Result<crate::engines::claude_code::lane::StandardPipes> {
+    let child = super::spawn_if(launch, remaining)?;
+    *slot = Some(child.process);
+    Ok((child.stdin, child.stdout, child.stderr))
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(crate) use super::{SessionLock as Lock, hold_chain};
 #[cfg(target_os = "macos")]
 pub(crate) use kumochi_storage::hold_local_chain as hold_chain;
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn lock(path: &Path) -> Option<Lock> {
+pub(crate) fn lane_lock(path: &Path, _: &std::sync::atomic::AtomicBool) -> Option<Lock> {
     Lock::try_acquire(path).ok()
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) type Lock = File;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn lock(path: &Path) -> Option<Lock> {
     let file = super::hold_or_create_plain(path).ok()?;
     file.try_lock().ok()?;
     Some(file)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn lane_lock(path: &Path, closing: &std::sync::atomic::AtomicBool) -> Option<Lock> {
+    use super::unix::process::{EMPTY_TIMEOUT, POLL};
+    use std::time::Instant;
+
+    let by = Instant::now() + EMPTY_TIMEOUT;
+    while !closing.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < by {
+        let file = super::hold_or_create_plain(path).ok()?;
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(_)) => return None,
+        }
+        std::thread::sleep(POLL.min(by.checked_duration_since(Instant::now())?));
+    }
+    None
 }
 
 pub(crate) fn hold_folders(
