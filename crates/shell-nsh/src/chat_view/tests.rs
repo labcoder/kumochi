@@ -5988,7 +5988,7 @@ fn with_nothing_connected_the_card_asks_for_a_model_and_opens_connections() {
 fn not_sent(screen: Option<HeldScreen>) -> PageEventKind {
     PageEventKind::ConnectionFailed {
         failure: HistoryFailure {
-            cause: HistoryFailureCause::Refused,
+            cause: HistoryFailureCause::AnthropicCredit,
             delivery: DeliveryProof::NotSent,
         },
         screen,

@@ -208,8 +208,6 @@ pub enum ErrorKey {
     ClaudeCodeInvalid,
     /// The provider is overloaded.
     ClaudeCodeOverloaded,
-    /// The API tier or contract reached its spending cap.
-    AnthropicSpendCap,
 }
 
 macro_rules! catalog {
@@ -330,7 +328,6 @@ impl ErrorKey {
         ClaudeCodeRateLimited,
         ClaudeCodeInvalid,
         ClaudeCodeOverloaded,
-        AnthropicSpendCap,
     }
 }
 

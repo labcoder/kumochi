@@ -35,15 +35,15 @@ fn spending_limits_are_not_temporary_throttles_or_ordinary_invalid_requests() {
     ] {
         cap["error"]["details"]["error_code"] = json!(code);
         let refusal = answered(429, &cap);
-        assert_eq!(refusal.kind(), Kind::SpendCap);
+        assert_eq!(refusal.kind(), Kind::SpendLimit);
         assert!(!format!("{refusal:?}").contains("PRIVATE_SPEND_MARKER"));
         check(
             &Failure::Provider(refusal),
-            ErrorKey::AnthropicSpendCap,
+            ErrorKey::AnthropicSpendLimit,
             &[],
             Recovery::FixRequest,
         );
-        assert_ne!(answered(400, &cap).kind(), Kind::SpendCap);
+        assert_ne!(answered(400, &cap).kind(), Kind::SpendLimit);
     }
     cap["error"]["details"]["error_code"] = json!("ramp_limit_exceeded");
     assert_eq!(answered(429, &cap).kind(), Kind::RateLimited);

@@ -74,7 +74,7 @@ pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
         ErrorKey::AnthropicCredit => FallbackReason::OutOfCredit,
         ErrorKey::AnthropicBilling => FallbackReason::AnthropicBilling,
         ErrorKey::AnthropicPermission => FallbackReason::AnthropicPermission,
-        ErrorKey::AnthropicSpendCap => FallbackReason::AnthropicSpendLimit,
+        ErrorKey::AnthropicSpendLimit => FallbackReason::AnthropicSpendLimit,
         ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
         // Each also names a failure before the message went, so only the proof says which it was.
         ErrorKey::AccountOffline
@@ -90,6 +90,12 @@ pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
         | ErrorKey::ClaudeCodeNotFound
         | ErrorKey::ClaudeCodeUnsupported
         | ErrorKey::ClaudeCodeFailed
+        | ErrorKey::ClaudeCodeAuth
+        | ErrorKey::ClaudeCodeAccess
+        | ErrorKey::ClaudeCodeBilling
+        | ErrorKey::ClaudeCodeRateLimited
+        | ErrorKey::ClaudeCodeInvalid
+        | ErrorKey::ClaudeCodeOverloaded
         | ErrorKey::ClaudeCodeUnavailable => FallbackReason::NotWorking,
         _ => return None,
     })

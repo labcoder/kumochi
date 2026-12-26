@@ -594,11 +594,14 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   never came before that grant is `NotSent` too: under `ChatGptUnreachable` when the account's reason
   is that ChatGPT couldn't be reached, and as `Refused` when it has no cause of its own. So is a turn
   whose inline compaction the engine reported as failed before that grant, even if the rewrite itself
-  was sent: under the failure's own cause, or as `Refused`. A rewrite that only ended early
+  was sent. Account failures keep their cause. An invalid, too large or unsupported rewrite
+  reads as `Refused` with a generic notice, since the new message wasn't the request that
+  failed. A rewrite that only ended early
   (`Finish::Truncated`) reports no failure, so its turn is still saved as the generic failure. A dropped
   connection may have carried the turn, so it's still saved as the generic failure. History
-  asks less of a 4xx that names a cause requiring a fix: if it answered the whole upload,
-  it's saved as not accepted even when its body was cut or unreadable. A temporary refusal
+  asks less of some 4xx responses after a complete upload: a 401 or a Messages 402 can
+  name a sign-in, key or billing problem even with a cut body. Messages permission, size
+  and invalid-request causes need a complete error object. A temporary refusal
   needs `Whole` to offer Try again; without that proof its delivery is `Unproven`.
   A 4xx that names no cause is saved as `Refused` with `NotAccepted` only when it's `Whole`.
   A 5xx that names none stays the generic failure, though a `Whole` one lets the turn
@@ -686,7 +689,7 @@ falls back.
 
 | The run's error | Falls back |
 |---|---|
-| Signed out, plan used up or not usable, key refused, permission denied, billing or credit failure, rate limited (including a 429 spend cap), unreachable, an outage, Claude Code not able to start | when the turn was `NotSent`, or `NotAccepted` by a `Whole` refusal ([responses.md](responses.md), "What a refusal proves") |
+| Signed out, plan used up or not usable, key refused, permission denied, billing or credit failure, spending limit (400 or 429), rate limited, unreachable, an outage, Claude Code not able to start or failing a summary rewrite | when the turn was `NotSent`, or `NotAccepted` by a `Whole` refusal ([responses.md](responses.md), "What a refusal proves") |
 | `ModelUnavailable` | only when the kind's models were never listed, for the reason they weren't (`set_unread`, which the runtime reports with each availability). A model that's gone is the person's to replace |
 | Anything else: a wrong request, a missing data-retention setting, a lost connection, a cut or partial answer | never |
 

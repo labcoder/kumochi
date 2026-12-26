@@ -268,9 +268,7 @@ impl<'a> Key<'a> {
                     Some(ErrorKey::ChatGptPlanOffline) => Text::PeekChatGptPlanOffline,
                     Some(ErrorKey::ChatGptUnsupported) => Text::PeekChatGptUnsupported,
                     Some(ErrorKey::ChatGptInvalid) => Text::PeekChatGptInvalid,
-                    Some(ErrorKey::AnthropicSpendLimit | ErrorKey::AnthropicSpendCap) => {
-                        Text::PeekAnthropicSpendLimit
-                    }
+                    Some(ErrorKey::AnthropicSpendLimit) => Text::PeekAnthropicSpendLimit,
                     Some(ErrorKey::AnthropicBilling) => Text::PeekAnthropicBilling,
                     Some(ErrorKey::AnthropicPermission) => Text::PeekAnthropicPermission,
                     Some(ErrorKey::AnthropicTooLarge) => Text::PeekAnthropicTooLarge,
@@ -1089,7 +1087,7 @@ mod tests {
             None,
             true,
         );
-        shell.apply(fail(1, 10, ErrorKey::AnthropicSpendCap));
+        shell.apply(fail(1, 10, ErrorKey::AnthropicSpendLimit));
         assert_eq!(lines(&mut shell), None, "the same words stay on screen");
     }
 

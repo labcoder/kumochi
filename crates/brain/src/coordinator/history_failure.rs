@@ -164,7 +164,7 @@ pub(super) fn cause(failure: &EngineFailure) -> Option<HistoryFailureCause> {
             }
         }
         EngineFailure::Anthropic(Anthropic::Provider(error))
-            if matches!(error.kind(), Kind::SpendLimit | Kind::SpendCap) =>
+            if error.kind() == Kind::SpendLimit =>
         {
             HistoryFailureCause::AnthropicSpendLimit
         }

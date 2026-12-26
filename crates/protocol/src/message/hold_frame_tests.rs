@@ -237,11 +237,10 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::ClaudeCodeRateLimited, 87),
         (ErrorKey::ClaudeCodeInvalid, 88),
         (ErrorKey::ClaudeCodeOverloaded, 89),
-        (ErrorKey::AnthropicSpendCap, 90),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::AnthropicSpendCap));
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::ClaudeCodeOverloaded));
 }
 
 /// The two reasons a hold for the model on this computer is refused are appended: every older reason

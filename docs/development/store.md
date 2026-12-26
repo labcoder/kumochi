@@ -874,9 +874,10 @@ backups and the pagefile.
 - it's the live thread's newest user event;
 - its run failed in a way that allows that repeat, judged from the failure its page shows (a
   NotSent contradicted by a sent picture is dropped first). `RepeatHow::offered` is shared with
-  chat. A provider refusal requiring a change allows neither repeat. Temporary and unnamed
-  failures allow `try_again` for `NotSent` or `NotAccepted`, `ask_again` for `PartialAnswer` or
-  `Unproven`. No recorded failure still allows `ask_again` on a failed run. A done
+  chat. `NotSent` always allows `try_again`. `NotAccepted` allows `try_again` for temporary
+  or unnamed refusals, but not an exhausted ChatGPT plan. `PartialAnswer` and `Unproven`
+  allow `ask_again` for those causes, including an exhausted plan. Other provider refusals
+  requiring a change allow neither. No recorded failure still allows `ask_again` on a failed run. A done
   run and one stopped or replaced after its grant allow neither.
 
 The repeat's own user event is newer than the original, so the newest-turn rule also makes a

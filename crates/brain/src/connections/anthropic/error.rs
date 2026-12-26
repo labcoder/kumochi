@@ -35,10 +35,8 @@ pub enum Kind {
     Billing,
     /// The account is out of API credit.
     Credit,
-    /// A limit set in the console was reached (400).
+    /// A spending limit was reached.
     SpendLimit,
-    /// A tier or contract cap was reached (429).
-    SpendCap,
     /// The request is too large.
     TooLarge,
     /// The model runs only where data is kept for 30 days.
@@ -122,7 +120,6 @@ impl ProviderFailure {
             Kind::Permission => (ErrorKey::AnthropicPermission, None),
             Kind::Credit => (ErrorKey::AnthropicCredit, None),
             Kind::Billing => (ErrorKey::AnthropicBilling, None),
-            Kind::SpendCap => (ErrorKey::AnthropicSpendCap, None),
             Kind::SpendLimit => (ErrorKey::AnthropicSpendLimit, None),
             Kind::TooLarge => (ErrorKey::AnthropicTooLarge, None),
             // No wire action opens the model picker; the saved message's row in Chat does.
@@ -158,7 +155,7 @@ fn classify(status: u16, value: Option<&Value>) -> Kind {
                 Some("enforced_spend_limit_reached" | "contract_spend_limit_reached")
             ) =>
         {
-            Kind::SpendCap
+            Kind::SpendLimit
         }
         (400, Some("invalid_request_error")) => {
             match value.and_then(|v| v["error"]["message"].as_str()) {

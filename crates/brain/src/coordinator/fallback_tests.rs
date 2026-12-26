@@ -60,16 +60,22 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
             ErrorKey::AnthropicPermission,
             FallbackReason::AnthropicPermission,
         ),
-        (
-            ErrorKey::AnthropicSpendCap,
-            FallbackReason::AnthropicSpendLimit,
-        ),
         (ErrorKey::TrustStoreUnavailable, Unreachable),
         (ErrorKey::ClaudeCodeCleanupPending, NotWorking),
         (ErrorKey::ClaudeCodeNotFound, NotWorking),
         (ErrorKey::ClaudeCodeUnsupported, NotWorking),
         (ErrorKey::ClaudeCodeFailed, NotWorking),
         (ErrorKey::ClaudeCodeUnavailable, NotWorking),
+        (ErrorKey::ClaudeCodeAuth, NotWorking),
+        (ErrorKey::ClaudeCodeAccess, NotWorking),
+        (ErrorKey::ClaudeCodeBilling, NotWorking),
+        (ErrorKey::ClaudeCodeRateLimited, NotWorking),
+        (ErrorKey::ClaudeCodeInvalid, NotWorking),
+        (ErrorKey::ClaudeCodeOverloaded, NotWorking),
+        (
+            ErrorKey::AnthropicSpendLimit,
+            FallbackReason::AnthropicSpendLimit,
+        ),
     ];
     let by_proof = [
         (Proof::Unsent, Unavailable),
@@ -271,9 +277,11 @@ fn finish(core: &mut Coordinator, failure: EngineFailure) -> Vec<Effect> {
 }
 
 fn refusal(status: u16, origin: RejectionOrigin) -> EngineFailure {
-    use zeroize::Zeroizing;
+    refusal_with_body(status, origin, &[])
+}
 
-    let body = kumochi_protocol::Secret::new(Zeroizing::new(Vec::new()));
+fn refusal_with_body(status: u16, origin: RejectionOrigin, body: &[u8]) -> EngineFailure {
+    let body = kumochi_protocol::Secret::new(zeroize::Zeroizing::new(body.to_vec()));
     let mut refusal = ProviderFailure::answered(status, body).expect("a refusal");
     refusal.origin = origin;
     EngineFailure::Anthropic(Anthropic::Provider(refusal))
@@ -343,12 +351,28 @@ fn end_of(effects: &[Effect]) -> Option<RunEnd> {
 /// the shell; build before the store answers; keep the cloud's route or choice.
 #[test]
 fn a_refused_or_unsent_message_goes_on_under_the_local_model() {
-    use FallbackReason::{AnthropicBilling, KeyRefused, Outage, Unreachable};
+    use FallbackReason::{AnthropicBilling, AnthropicSpendLimit, KeyRefused, Outage, Unreachable};
 
     let refused = |status| refusal(status, RejectionOrigin::Whole);
     for (failure, why) in [
         (refused(401), KeyRefused),
         (refused(402), AnthropicBilling),
+        (
+            refusal_with_body(
+                400,
+                RejectionOrigin::Whole,
+                br#"{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits."}}"#,
+            ),
+            AnthropicSpendLimit,
+        ),
+        (
+            refusal_with_body(
+                429,
+                RejectionOrigin::Whole,
+                include_bytes!("../../fixtures/anthropic/spend-limit.json"),
+            ),
+            AnthropicSpendLimit,
+        ),
         (refused(429), Outage),
         (refused(500), Outage),
         (refused(503), Outage),
@@ -1310,17 +1334,37 @@ fn a_run_the_local_model_fails_too_ends_there() {
 /// message itself was never sent, so it still moves.
 #[test]
 fn a_message_waiting_on_a_summary_the_cloud_cant_write_still_moves() {
-    for (failure, why) in [
-        (unreachable(), FallbackReason::Unreachable),
+    for (kind, failure, why) in [
+        (KEY, unreachable(), FallbackReason::Unreachable),
         (
+            KEY,
             EngineFailure::Anthropic(Anthropic::Transport),
             FallbackReason::Unavailable,
         ),
+        (
+            ConnectionKind::ClaudeCode,
+            EngineFailure::ClaudeProvider(ErrorKey::ClaudeCodeRateLimited),
+            FallbackReason::NotWorking,
+        ),
+        (
+            ConnectionKind::ClaudeCode,
+            EngineFailure::ClaudeProvider(ErrorKey::ClaudeCodeInvalid),
+            FallbackReason::NotWorking,
+        ),
     ] {
         let mut core = core();
+        core.handle(ready(kind, 5, info("sonnet", "Sonnet")))
+            .unwrap();
         typed(&mut core, Some(MAIN));
-        let built = build(&core, Err(Unbuilt::TooLarge { room: Some(500) }));
-        core.handle(built).expect("current");
+        core.handle(Input::ContextBuilt(ContextBuilt {
+            key: engine_key(&core, R),
+            snapshot: Some(RunSnapshot {
+                choice: Some(choice(kind, "sonnet")),
+                ..defaults()
+            }),
+            result: Err(Unbuilt::TooLarge { room: Some(500) }),
+        }))
+        .expect("current");
         core.handle(Input::CompactBuilt(CompactBuilt {
             key: engine_key(&core, R),
             result: Ok(Some((
@@ -1338,7 +1382,12 @@ fn a_message_waiting_on_a_summary_the_cloud_cant_write_still_moves() {
         }))
         .expect("current");
         grant(&mut core);
-        assert_eq!(finish(&mut core, failure), moves(why));
+        let mut expected = moves(why);
+        let Effect::Store(StoreOp::FallBack { moved, .. }) = &mut expected[1] else {
+            unreachable!()
+        };
+        moved.from = kind;
+        assert_eq!(finish(&mut core, failure), expected);
     }
 }
 

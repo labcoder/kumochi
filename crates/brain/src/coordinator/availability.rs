@@ -621,10 +621,12 @@ impl Coordinator {
                 current.retain_failed_reply(effects);
                 let refused = (key.round == 1 && current.progress.first_grant == Some(key))
                     .then_some(DeliveryProof::NotAccepted);
+                let later = (key.round > 1 && origin == RejectionOrigin::Whole)
+                    .then_some(DeliveryProof::Unproven);
                 let failure = super::history_failure::from_evidence(
                     current,
                     HistoryFailureCause::AnthropicKeyRejected,
-                    refused,
+                    refused.or(later),
                 );
                 let whole = refused.filter(|_| origin == RejectionOrigin::Whole);
                 (failure, whole.map(|_| Proof::Refused))

@@ -528,6 +528,9 @@ impl RepeatHow {
         let Some(HistoryFailure { cause, delivery }) = failure else {
             return Some(Self::AskAgain);
         };
+        if delivery == DeliveryProof::NotSent {
+            return Some(Self::TryAgain);
+        }
         match cause {
             Cause::Refused
             | Cause::Unknown
@@ -538,6 +541,7 @@ impl RepeatHow {
             | Cause::ClaudeCodeOverloaded => {}
             Cause::Replaced
             | Cause::Stopped
+            | Cause::ChatGptUsageLimit
             | Cause::LocalNotAnswering
             | Cause::LocalModelGone
             | Cause::LocalTooLong

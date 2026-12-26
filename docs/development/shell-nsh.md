@@ -2183,7 +2183,8 @@ repeat on its delivery line: Try again for one that was never sent, whatever its
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
 the image), and Ask again for one that may have been read (a broken-off answer, an unproven
 delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`.
-`RepeatHow::offered` withholds both for provider failures that need a change first. Not delivered
+`RepeatHow::offered` always allows Try again for Not sent. Otherwise it withholds both for
+provider failures that need a change first. Not delivered
 offers Try again for temporary refusals and ones with no cause to name (`Refused`), labelled Try
 again without the image when it reads `Image`. A message written for the model on this computer that a cloud model would now get
 (`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
@@ -2218,7 +2219,7 @@ Under the list, right above the box, a card says why Kumo can't answer now
   It reads only the stored cause. A usage-limit refusal that nothing ties to delivery, such as a
   429 that arrives before the turn's upload finishes, is stored as `Unproven`: the turn reads
   "Something went wrong. Kumo may already have started on this." with the plan's sentence under
-  it and the card instead of a repeat, after a reload too.
+  it, offers Ask again, and shows the card, after a reload too.
 
 Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
 another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,

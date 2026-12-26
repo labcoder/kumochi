@@ -1763,9 +1763,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ChatGptPlanOffline => Text::PeekChatGptPlanOffline.id(),
         ErrorKey::ChatGptUnsupported => Text::PeekChatGptUnsupported.id(),
         ErrorKey::ChatGptInvalid => Text::PeekChatGptInvalid.id(),
-        ErrorKey::AnthropicSpendLimit | ErrorKey::AnthropicSpendCap => {
-            Text::PeekAnthropicSpendLimit.id()
-        }
+        ErrorKey::AnthropicSpendLimit => Text::PeekAnthropicSpendLimit.id(),
         ErrorKey::AnthropicBilling => Text::PeekAnthropicBilling.id(),
         ErrorKey::AnthropicPermission => Text::PeekAnthropicPermission.id(),
         ErrorKey::AnthropicTooLarge => Text::PeekAnthropicTooLarge.id(),

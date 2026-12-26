@@ -855,8 +855,9 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
     let failed = |delivery, screen| PageEventKind::ConnectionFailed {
         failure: HistoryFailure {
             cause: match delivery {
-                DeliveryProof::NotAccepted => HistoryFailureCause::AnthropicCredit,
-                DeliveryProof::NotSent => HistoryFailureCause::Refused,
+                DeliveryProof::NotSent | DeliveryProof::NotAccepted => {
+                    HistoryFailureCause::AnthropicCredit
+                }
                 DeliveryProof::PartialAnswer | DeliveryProof::Unproven => {
                     HistoryFailureCause::AnthropicBusy
                 }

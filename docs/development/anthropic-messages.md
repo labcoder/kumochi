@@ -31,8 +31,8 @@ Two [spending limits](https://platform.claude.com/docs/en/api/rate-limits#spend-
 like other failures. On a 400 `invalid_request_error` only the documented organization or
 workspace sentence start, at a word boundary, names a customer-set limit. On a 429
 `rate_limit_error` only `error.details.error_code` of `enforced_spend_limit_reached` or
-`contract_spend_limit_reached` names a tier or contract cap. Neither offers a retry.
-The distinction keeps the 429 eligible for local fallback and the 400 ineligible.
+`contract_spend_limit_reached` names a tier or contract cap. Neither offers a retry of
+a rejected message. Both permit local fallback under the same delivery checks.
 Other rate limits and overload advise retry later.
 
 A 400 `invalid_request_error` with the one sentence Anthropic

@@ -23,8 +23,9 @@ type Case = (fn() -> RunEnd, [Begun; 2]);
 fn failure(delivery: DeliveryProof) -> RunEnd {
     RunEnd::Failed(Failure::Connection(HistoryFailure {
         cause: match delivery {
-            DeliveryProof::NotAccepted => HistoryFailureCause::AnthropicCredit,
-            DeliveryProof::NotSent => HistoryFailureCause::Refused,
+            DeliveryProof::NotSent | DeliveryProof::NotAccepted => {
+                HistoryFailureCause::AnthropicCredit
+            }
             DeliveryProof::PartialAnswer | DeliveryProof::Unproven => {
                 HistoryFailureCause::AnthropicBusy
             }
@@ -185,11 +186,17 @@ fn a_future_refusal_keeps_its_delivery_and_offers_only_an_explicit_retry() {
 #[test]
 fn a_spend_limit_blocks_both_repeats_but_a_temporary_rate_limit_does_not() {
     use Begun::{Stored, Unrepeatable};
-    use DeliveryProof::{NotAccepted, PartialAnswer, Unproven};
-    use HistoryFailureCause::{AnthropicRateLimited, AnthropicSpendLimit};
+    use DeliveryProof::{NotAccepted, NotSent, PartialAnswer, Unproven};
+    use HistoryFailureCause::{
+        AnthropicRateLimited, AnthropicSpendLimit, ChatGptSignIn, ChatGptUsageLimit,
+    };
     let scratch = Scratch::new("repeat-limits");
     let mut store = Store::open(&scratch.db()).unwrap();
     for (cause, delivery, expected) in [
+        (ChatGptSignIn, NotSent, [Stored, Unrepeatable]),
+        (ChatGptUsageLimit, PartialAnswer, [Unrepeatable, Stored]),
+        (ChatGptUsageLimit, Unproven, [Unrepeatable, Stored]),
+        (ChatGptUsageLimit, NotAccepted, [Unrepeatable, Unrepeatable]),
         (
             AnthropicSpendLimit,
             NotAccepted,
@@ -437,7 +444,7 @@ fn a_holds_repeat_carries_its_words_alone_and_its_original_keeps_what_it_was_sto
     let scratch = Scratch::new("repeat-held");
     let mut store = Store::open(&scratch.db()).expect("store");
     let not_sent = HistoryFailure {
-        cause: HistoryFailureCause::Refused,
+        cause: HistoryFailureCause::AnthropicCredit,
         delivery: DeliveryProof::NotSent,
     };
     let (thread, event) = ended(
@@ -836,16 +843,6 @@ fn an_undelivered_message_reads_so_only_until_a_later_turn_may_have_carried_it()
         };
         assert_eq!(kind(&store, thread, event), said, "the newest, reopened");
         let how = RepeatHow::TryAgain;
-        if !matches!(
-            cause,
-            HistoryFailureCause::LiveBudgetSpent
-                | HistoryFailureCause::Refused
-                | HistoryFailureCause::AnthropicRateLimited
-        ) {
-            assert_eq!(repeat(&mut store, thread, event, how), Begun::Unrepeatable);
-            assert_eq!(kind(&store, thread, event), said);
-            continue;
-        }
         assert_eq!(repeat(&mut store, thread, event, how), Begun::Stored);
         assert_eq!(
             kind(&store, thread, event),
