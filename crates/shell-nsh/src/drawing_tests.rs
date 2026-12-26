@@ -537,6 +537,40 @@ fn the_draw_timing_fixture_stamps_a_step_once_on_the_counted_paint_that_showed_i
 use crate::scratch;
 
 #[test]
+fn a_step_that_activates_on_a_narrated_pair_leaves_its_onset_stamp() {
+    let dir = scratch::dir("draw-narrated-pair");
+    let path = dir.join("onsets");
+    let stamps = paint_stamps::Stamps::narrated(std::fs::File::create_new(&path).unwrap());
+    let (events, _wakes) = async_channel::unbounded();
+    let mut rig = Rig::new();
+    rig.session = Some(Session::detached_conducted(
+        &rig.link,
+        1,
+        Incarnation(1),
+        &events,
+    ));
+    rig.driver().connected();
+    rig.driver().described(1, &Bounded::default());
+    paint_stamps::observe(&mut rig.drawings.presenter, || 4242, io::sink(), stamps);
+    rig.show();
+    rig.frame(1, begin(A), 10);
+    let now = step(r#"{"step":{"id":"a","start":"now"}}"#);
+    rig.frame(1, commit_frame(A, 0, now), 20);
+    rig.work();
+    rig.driver().settle();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!(
+            "onset {} {} {} 0 4242 0 0\n",
+            std::process::id(),
+            RUN.0,
+            A.0
+        ),
+        "a step with no speech has no predicted start"
+    );
+}
+
+#[test]
 fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {
     use std::fs::{self, File};
     use std::sync::atomic::{AtomicI64, Ordering};

@@ -1,5 +1,5 @@
 //! The Gate draw-timing fixture's content-free paint and rest stamps, written beside the brain's
-//! receipt for `xtask draw-timing`.
+//! receipt for `xtask draw-timing`, and a narrated one's speech onsets.
 
 use std::cell::Cell;
 use std::fs::File;
@@ -9,9 +9,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use kumochi_protocol::constants::{
-    DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE, LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR,
+    DRAW_NARRATED_ENV, DRAW_ONSET_STAMPS_FILE, DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE,
+    LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR,
 };
-use kumochi_shell_core::presenter::{DrawTiming, Presenter};
+use kumochi_shell_core::presenter::{DrawKey, DrawTiming, Presenter};
 
 /// The drawing driver and timing observer share the current paint answer and activation route.
 pub(super) type Presented = Rc<Stamps>;
@@ -30,9 +31,24 @@ pub(super) struct Stamps {
     pub(super) via: Cell<Via>,
     pub(super) watchdog: Cell<Option<(Instant, Instant)>>,
     rest: Option<File>,
+    /// A narrated replay's only.
+    onsets: Option<File>,
 }
 
 impl Stamps {
+    #[cfg(test)]
+    pub(super) fn narrated(onsets: File) -> Presented {
+        Rc::new(Self {
+            onsets: Some(onsets),
+            ..Self::default()
+        })
+    }
+
+    /// The replay's steps start with their speech.
+    pub(super) fn speaks(&self) -> bool {
+        self.onsets.is_some()
+    }
+
     #[cfg(test)]
     pub(super) fn recording(rest: File) -> Presented {
         Rc::new(Self {
@@ -62,7 +78,8 @@ fn path(exe: &Path) -> Option<PathBuf> {
         .then(|| run.join(DRAW_PAINT_STAMPS_FILE))
 }
 
-/// Opens both new stamp files in the run folder, or logs and returns none on failure.
+/// Opens the new stamp files in the run folder, the onsets' only for a narrated replay, or logs and
+/// returns none on failure.
 pub(super) fn open() -> Option<(File, Presented)> {
     let exe = std::env::current_exe().ok();
     let Some(path) = exe.as_deref().and_then(path) else {
@@ -72,11 +89,20 @@ pub(super) fn open() -> Option<(File, Presented)> {
     let rest = File::create_new(path.with_file_name(DRAW_REST_STAMPS_FILE))
         .inspect_err(|error| tracing::warn!(kind = ?error.kind(), "no rest stamps file"))
         .ok()?;
+    let onsets = if std::env::var_os(DRAW_NARRATED_ENV).is_some_and(|value| value == "1") {
+        let onsets = File::create_new(path.with_file_name(DRAW_ONSET_STAMPS_FILE))
+            .inspect_err(|error| tracing::warn!(kind = ?error.kind(), "no onset stamps file"))
+            .ok()?;
+        Some(onsets)
+    } else {
+        None
+    };
     let paints = File::create_new(path)
         .inspect_err(|error| tracing::warn!(kind = ?error.kind(), "no paint stamps file"))
         .ok()?;
     let stamps = Stamps {
         rest: Some(rest),
+        onsets,
         ..Stamps::default()
     };
     Some((paints, Rc::new(stamps)))
@@ -113,6 +139,7 @@ pub(super) fn observe(
                         .map(|(_, ready)| (key, ready, at, qpc, answered.via.get(), watchdog));
                 }
             }
+            DrawTiming::Onset { key, at } => onset(&answered, pid, key, at, counter),
             _ => {}
         }
         let (DrawTiming::Shown { key, .. }, Some(at)) = (event, answered.get()) else {
@@ -157,9 +184,58 @@ pub(super) fn observe(
     });
 }
 
+/// Stamps when `key`'s speech was predicted to start: the counter now, how long ago that was in
+/// microseconds, and whether it had speech to follow at all.
+fn onset(stamps: &Stamps, pid: u32, key: DrawKey, at: Option<Instant>, counter: fn() -> i64) {
+    let Some(mut out) = stamps.onsets.as_ref() else {
+        return;
+    };
+    let (now, qpc) = (Instant::now(), counter());
+    let ago = at.map_or(0, |at| now.saturating_duration_since(at).as_micros());
+    // shortcut: one unbuffered write per step on the UI thread, Gate fixture only.
+    if let Err(error) = writeln!(
+        out,
+        "onset {pid} {} {} {} {qpc} {ago} {}",
+        key.run.0,
+        key.scene.0,
+        key.index,
+        u8::from(at.is_some())
+    ) {
+        tracing::warn!(kind = ?error.kind(), "an onset stamp wasn't written");
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use kumochi_protocol::message::{RunId, SceneId};
+
     use super::*;
+
+    #[test]
+    fn an_onset_stamp_dates_the_speech_by_its_age_and_says_when_a_step_had_none() {
+        let dir = crate::scratch::dir("draw-onset");
+        let path = dir.join("onsets");
+        let stamps = Stamps::narrated(File::create_new(&path).unwrap());
+        let key = |index| DrawKey {
+            run: RunId(5),
+            scene: SceneId(1),
+            index,
+        };
+        let due = Instant::now().checked_sub(std::time::Duration::from_millis(30));
+        onset(&stamps, 42, key(1), due, || 4242);
+        onset(&stamps, 42, key(2), None, || 4343);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let rows: Vec<_> = text.lines().collect();
+        let ago = rows[0]
+            .strip_prefix("onset 42 5 1 1 4242 ")
+            .and_then(|rest| rest.strip_suffix(" 1"))
+            .and_then(|ago| ago.parse::<u64>().ok());
+        assert!(
+            ago.is_some_and(|us| (30_000..60_000_000).contains(&us)),
+            "{text:?}"
+        );
+        assert_eq!(rows[1..], ["onset 42 5 1 2 4343 0 0"]);
+    }
 
     #[test]
     fn stamps_go_only_beside_a_numbered_run_s_receipt() {

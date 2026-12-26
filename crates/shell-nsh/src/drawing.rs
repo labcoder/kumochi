@@ -373,6 +373,20 @@ impl Drawings {
         self.warmed
     }
 
+    /// The narrated draw-timing fixture, whose onset stamps go to `onsets`.
+    #[cfg(test)]
+    pub(crate) fn narrated(mut self, onsets: std::fs::File) -> Self {
+        self.presented = Some(paint_stamps::Stamps::narrated(onsets));
+        self
+    }
+
+    /// The draw-timing fixture's steps start with their speech, so its question waits for the voice.
+    pub(crate) fn times_speech(&self) -> bool {
+        self.presented
+            .as_ref()
+            .is_some_and(|stamps| stamps.speaks())
+    }
+
     /// The draw-timing fixture stamps each step's accepted paint on the input counter, the brain's
     /// clock, beside the brain's receipt; a platform without that counter stamps nothing.
     pub(crate) fn stamp_paints(&mut self) {

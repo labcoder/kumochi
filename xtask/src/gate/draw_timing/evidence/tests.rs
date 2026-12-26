@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use kumochi_protocol::constants::{
-    DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE, LIVE_CHATGPT_TEXT_STAMPS_FILE,
+    DRAW_ONSET_STAMPS_FILE, DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE,
+    LIVE_CHATGPT_TEXT_STAMPS_FILE,
 };
 
 use super::{BrainStep, DrawKey, Shell, Spoken, paints, parse, report};
@@ -643,6 +644,87 @@ fn shell_paint_stamps_join_each_step_between_its_pipe_queue_and_shown() {
             "{invalid}"
         );
     }
+}
+
+/// Shell 42's onsets for `PAINTS`: the plot on its own clock, step 1's speech due 2 ms before 162,
+/// step 2 fallen back to silence, and none for step 3.
+const ONSETS: &str = concat!(
+    "onset 42 9 11 0 155 0 0\n",
+    "onset 42 9 11 1 162 2000 1\n",
+    "onset 42 9 11 2 171 0 0\n",
+);
+
+#[test]
+fn a_narrated_nativeshell_trial_measures_each_paint_from_its_stamped_onset() {
+    let (input, dir) = (scratch::dir("onset-input"), scratch::dir("onset-output"));
+    let source = input.join("source.stamps");
+    let painted = input.join(DRAW_PAINT_STAMPS_FILE);
+    let onsets = input.join(DRAW_ONSET_STAMPS_FILE);
+    fs::write(&source, SPOKEN_RECEIPT).unwrap();
+    fs::write(&painted, PAINTS).unwrap();
+    fs::write(input.join(DRAW_REST_STAMPS_FILE), REST).unwrap();
+    let shell = Shell::Stamped {
+        paints: &painted,
+        pid: 42,
+        frequency: 1000,
+    };
+    let display = Display {
+        refresh_hz: 60,
+        max_frame_rate: 60,
+    };
+    let run = || report(&dir, &source, 17, shell, Some(display));
+    assert_eq!(run().unwrap_err().to_string(), "missing shell onset stamps");
+    let other = "shell onset stamp names another shell or step";
+    let outside = "shell onset stamp outside its step's pipe queue and paint";
+    for (invalid, expected) in [
+        (ONSETS.replace("42 9 11 1", "43 9 11 1"), other),
+        (ONSETS.replace("9 11 1", "9 12 1"), other),
+        (ONSETS.replace("9 11 1", "9 11 4"), other),
+        (
+            ONSETS.replace("9 11 2", "9 11 1"),
+            "duplicate shell onset stamp",
+        ),
+        (ONSETS.replace("162 2000", "159 2000"), outside),
+        (ONSETS.replace("162 2000", "164 2000"), outside),
+        (
+            ONSETS.replace("2000 1", "2000 2"),
+            "invalid shell onset stamp",
+        ),
+        (ONSETS.trim_end().to_owned(), "truncated shell onset stamps"),
+    ] {
+        fs::write(&onsets, &invalid).unwrap();
+        assert_eq!(run().unwrap_err().to_string(), expected, "{invalid}");
+        assert!(!dir.join(FILE).exists());
+    }
+    fs::write(&onsets, ONSETS).unwrap();
+    run().unwrap();
+    let skew = fs::read_to_string(dir.join(FILE)).unwrap();
+    let rows: Vec<_> = skew
+        .lines()
+        .map(|line| line.split(" refresh_hz=60 max_frame_rate=60 ").collect())
+        .collect::<Vec<Vec<_>>>();
+    assert_eq!(
+        rows[..3],
+        [
+            [
+                "skew run=9 scene=11 index=1 state=measured",
+                "onset_us=60000 paint_us=63000 skew_us=3000 narrate_to_allow_us=NA allow_to_onset_us=NA derived_gap_us=NA",
+            ],
+            [
+                "skew run=9 scene=11 index=2 state=silent",
+                "onset_us=NA paint_us=72000 skew_us=NA narrate_to_allow_us=NA allow_to_onset_us=NA derived_gap_us=NA",
+            ],
+            [
+                "skew run=9 scene=11 index=3 state=missing",
+                "onset_us=NA paint_us=82000 skew_us=NA narrate_to_allow_us=NA allow_to_onset_us=NA derived_gap_us=NA",
+            ],
+        ]
+    );
+    assert!(skew.ends_with(" met=inconclusive\n"));
+    assert_eq!(
+        fs::read_to_string(dir.join(DRAW_ONSET_STAMPS_FILE)).unwrap(),
+        ONSETS
+    );
 }
 
 #[test]

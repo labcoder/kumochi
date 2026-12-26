@@ -7,13 +7,14 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::path::Path;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
-    DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE, LIVE_CHATGPT_TEXT_STAMPS_FILE,
+    DRAW_ONSET_STAMPS_FILE, DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE,
+    LIVE_CHATGPT_TEXT_STAMPS_FILE,
 };
 
 use super::skew::{self, Display, SPOKEN_STEPS, Spoken};
-use crate::gate::observation::{Active, DRAW_STEPS, DrawKey, DrawStep, Observation, number};
+use crate::gate::observation::{Active, DRAW_STEPS, DrawKey, DrawStep, Observation, Onset, number};
 
 const RECEIPT_CAP: u64 = 2048;
 
@@ -218,6 +219,59 @@ fn paints(text: &str, pid: u32, steps: &[BrainStep], frequency: i64) -> Result<V
     Ok(paints)
 }
 
+/// `NativeShell`'s steps for the skew rows: each accepted paint in `joined` beside the predicted
+/// onset stamped for that step, the counter at activation less how long before it the speech was
+/// due. A step the shell stamped no onset for has none.
+fn onsets(
+    text: &str,
+    pid: u32,
+    steps: &[BrainStep],
+    joined: &[(i64, u64)],
+    frequency: i64,
+) -> Result<[DrawStep; DRAW_STEPS]> {
+    ensure!(
+        text.is_empty() || text.ends_with('\n'),
+        "truncated shell onset stamps"
+    );
+    let mut all = [DrawStep::default(); DRAW_STEPS];
+    ensure!(
+        steps.len() == DRAW_STEPS && joined.len() == DRAW_STEPS,
+        "unmatched shell paint stamps"
+    );
+    for (slot, (step, &(paint, _))) in all.iter_mut().zip(steps.iter().zip(joined)) {
+        (slot.key, slot.paint) = (Some(step.key), Some(paint));
+    }
+    for line in text.lines() {
+        let [owner, run, scene, index, qpc, ago, conducted] = fields(Some(line), "onset")?;
+        let key = DrawKey {
+            run: run.parse()?,
+            scene: scene.parse()?,
+            index: index.parse()?,
+        };
+        let step = (all.iter_mut())
+            .find(|step| step.key == Some(key))
+            .filter(|_| owner.parse() == Ok(pid))
+            .context("shell onset stamp names another shell or step")?;
+        ensure!(step.onset.is_none(), "duplicate shell onset stamp");
+        let (qpc, ago): (i64, u64) = (qpc.parse()?, ago.parse()?);
+        let onset = i128::from(qpc) - i128::from(ago) * i128::from(frequency) / 1_000_000;
+        let brain = &steps[key.index];
+        ensure!(
+            brain.pipe <= qpc && step.paint.is_some_and(|paint| qpc <= paint),
+            "shell onset stamp outside its step's pipe queue and paint"
+        );
+        step.onset = Some(Onset {
+            qpc: i64::try_from(onset)?,
+            conducted: match conducted {
+                "0" => false,
+                "1" => true,
+                _ => bail!("invalid shell onset stamp"),
+            },
+        });
+    }
+    Ok(all)
+}
+
 fn validate_rest(text: &str, pid: u32, steps: &[BrainStep], joined: &[(i64, u64)]) -> Result<()> {
     ensure!(text.ends_with('\n'), "truncated shell rest stamps");
     ensure!(steps.len() == joined.len(), "unmatched shell paint stamps");
@@ -303,13 +357,30 @@ struct Stamps {
     paints: String,
     rest: String,
     joined: Vec<(i64, u64)>,
+    /// A narrated trial's onset stamps and the steps they join.
+    speech: Option<(String, [DrawStep; DRAW_STEPS])>,
+}
+
+impl Stamps {
+    /// Copies the shell's rows into the trial's output, the rest rows under their clock's header.
+    fn keep(self, output: &Path, frequency: i64) -> Result<()> {
+        fs::write(
+            output.join(DRAW_REST_STAMPS_FILE),
+            format!("frequency {frequency}\n{}", self.rest),
+        )?;
+        fs::write(output.join(DRAW_PAINT_STAMPS_FILE), self.paints)?;
+        if let Some((onsets, _)) = self.speech {
+            fs::write(output.join(DRAW_ONSET_STAMPS_FILE), onsets)?;
+        }
+        Ok(())
+    }
 }
 
 /// The trial's observation, or its stamps and joins to `samples`, and its clock.
 type Clocked<'a> = (Option<&'a Observation>, Option<Stamps>, i64);
 
 impl<'a> Shell<'a> {
-    fn clock(self, samples: &[BrainStep]) -> Result<Clocked<'a>> {
+    fn clock(self, samples: &[BrainStep], display: Option<Display>) -> Result<Clocked<'a>> {
         match self {
             Shell::Observed(observed) => {
                 let startup = observed.startup.context("missing draw observer startup")?;
@@ -327,10 +398,21 @@ impl<'a> Shell<'a> {
                         .context("missing shell rest stamps")?,
                 )?;
                 validate_rest(&rest, pid, samples, &joined)?;
+                let speech = display
+                    .map(|_| -> Result<_> {
+                        let text = read(
+                            File::open(path.with_file_name(DRAW_ONSET_STAMPS_FILE))
+                                .context("missing shell onset stamps")?,
+                        )?;
+                        let steps = onsets(&text, pid, samples, &joined, frequency)?;
+                        Ok((text, steps))
+                    })
+                    .transpose()?;
                 let stamps = Stamps {
                     paints: text,
                     rest,
                     joined,
+                    speech,
                 };
                 Ok((None, Some(stamps), frequency))
             }
@@ -372,7 +454,7 @@ pub(super) fn report(
 ) -> Result<()> {
     let text = read(File::open(stamps).context("missing brain draw receipt")?)?;
     let (samples, spoken, lost) = parse(&text, brain_pid)?;
-    let (observed, stamped, frequency) = shell.clock(&samples)?;
+    let (observed, stamped, frequency) = shell.clock(&samples, display)?;
     let ms = |ticks| milliseconds(ticks, frequency);
     let mut report = String::from(
         "Offline Responses drawing: step 0 uses the checked-in capture; steps 1–3 are synthetic in the same call and scene.\n\
@@ -450,17 +532,17 @@ pub(super) fn report(
         writeln!(report, "painted={DRAW_STEPS}/{DRAW_STEPS}")?;
     }
     if let Some(display) = display {
-        let observed = observed.context("a narrated trial needs the shell observer")?;
+        let stamped = stamped.as_ref().and_then(|stamps| stamps.speech.as_ref());
+        let steps = observed
+            .map(|observed| &observed.draw_steps)
+            .or(stamped.map(|(_, steps)| steps))
+            .context("a narrated trial needs its speech onsets")?;
         writeln!(report, "speech_rows={} speech_lost={lost}", spoken.len())?;
-        let (call, steps) = (samples[0].call, &observed.draw_steps);
+        let call = samples[0].call;
         report += &skew::trial(output, call, steps, &spoken, frequency, display)?;
     }
     if let Some(stamps) = stamped {
-        fs::write(
-            output.join(DRAW_REST_STAMPS_FILE),
-            format!("frequency {frequency}\n{}", stamps.rest),
-        )?;
-        fs::write(output.join(DRAW_PAINT_STAMPS_FILE), stamps.paints)?;
+        stamps.keep(output, frequency)?;
     }
     fs::write(output.join(LIVE_CHATGPT_TEXT_STAMPS_FILE), text)?;
     fs::write(output.join("draw-timing.txt"), &report)?;
