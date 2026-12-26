@@ -19,10 +19,10 @@ unsafe extern "C" {
 
 #[derive(PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
-pub(super) struct AuditToken(pub(super) [u8; 32]);
+pub(in crate::platform::macos) struct AuditToken(pub(super) [u8; 32]);
 
 impl AuditToken {
-    pub(super) fn pid(&self) -> u32 {
+    pub(in crate::platform::macos) fn pid(&self) -> u32 {
         u32::from_ne_bytes(
             self.0[20..24]
                 .try_into()
@@ -30,12 +30,12 @@ impl AuditToken {
         )
     }
 
-    pub(super) fn same_execution(&self, other: &Self) -> bool {
+    pub(in crate::platform::macos) fn same_execution(&self, other: &Self) -> bool {
         self.pid() == other.pid() && self.0[28..32] == other.0[28..32]
     }
 }
 
-pub(super) fn peer(socket: &UnixStream) -> io::Result<AuditToken> {
+pub(in crate::platform::macos) fn peer(socket: &UnixStream) -> io::Result<AuditToken> {
     let mut token = [0; 32];
     let mut length = 32;
     // SAFETY: socket is open, token has space for the Darwin audit token and length is in/out.
@@ -57,7 +57,7 @@ pub(super) fn peer(socket: &UnixStream) -> io::Result<AuditToken> {
     Ok(AuditToken(token))
 }
 
-pub(super) fn code_matches(token: &AuditToken) -> bool {
+pub(in crate::platform::macos) fn code_matches(token: &AuditToken) -> bool {
     let Ok(own) = SecCode::for_self(Flags::NONE) else {
         return false;
     };
