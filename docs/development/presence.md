@@ -1241,7 +1241,8 @@ between two activations, and the next notice names the app.
   the thread's window and sets the hook, in that order: the arm is queued before the
   registration exists, so no record is handled ahead of it. A step that fails undoes the
   steps before it. Last it arms the UI thread's half with the talk keys the hold still had
-  down.
+  down. NativeShell passes only those still down now (`Keys::still_down`), so one that came up
+  since the release counts at its next press.
 - **`stop`** makes the UI thread's half inert at once, posts the disarm, gives back the
   registration and unhooks. The registration is removed only when it reads as still
   targeting the mouse window. It is forgotten when it reads as gone or as another
@@ -1294,8 +1295,8 @@ and dropped at `stop`, all or none.
   with no notice. It says `NotNow` too off the main thread or when AppKit gives no monitor. It
   never says `Gone`: secure input passes, and keys lost for good already fail the release in
   the pump (`KeysLost`).
-- **No held key is exempt.** Windows arms the rule with the talk keys the release still had
-  down, whose repeats are the hold's. The Mac's tap decodes no repeat, and a key that came up
+- **No held key is exempt.** Windows arms the rule with the release's talk keys that are
+  still down, whose repeats are the hold's. The Mac's tap decodes no repeat, and a key that came up
   between the release and the start was heard by no watch, so the Mac arms with none: the next
   press of any key is a fresh one.
 - **One watch, one route.** `start` makes the closure its sources report to and hands them only a
