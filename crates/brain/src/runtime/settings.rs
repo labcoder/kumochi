@@ -389,15 +389,12 @@ impl Brain {
                 Change::User(op) => Some(op.clone()),
                 _ => None,
             };
-            if model {
-                // A repair leaves the hold to the check below: one that records on the missing
-                // model still gives its words back.
-                if epoch != BRAIN {
-                    self.holds
-                        .invalidate(kumochi_protocol::message::HoldStatus::Failed(
-                            kumochi_protocol::message::HoldFailure::ChoiceChanged,
-                        ));
-                }
+            // A repair ends no hold: one keeps the model it began on, listed or not.
+            if model && epoch != BRAIN {
+                self.holds
+                    .invalidate(kumochi_protocol::message::HoldStatus::Failed(
+                        kumochi_protocol::message::HoldFailure::ChoiceChanged,
+                    ));
                 if let Some(link) = link.as_deref_mut() {
                     self.hold_voice_changed(link)?;
                 }

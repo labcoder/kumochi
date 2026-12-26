@@ -220,6 +220,9 @@ struct Hold {
     snapshot: Option<HoldSnapshot>,
     audio: Option<audio::Audio>,
     ask: Option<u64>,
+    /// It records from before `ChatGPT`'s model list was read, so whatever the list says, only a
+    /// cancel, its thread's delete or a change of sign-in ends it before its words are back.
+    early: bool,
     released: bool,
     deadline: Instant,
     decode: Option<oneshot::Receiver<SttResult>>,
@@ -570,11 +573,13 @@ impl Brain {
                 Some(HoldStatus::Failed(HoldFailure::ChoiceChanged))
             }
             Input::Engines(kind, now)
-                if self.coordinator.hold_availability_changes(
-                    *kind,
-                    now,
-                    hold.snapshot.as_ref(),
-                ) =>
+                if match &hold.snapshot {
+                    Some(snapshot) if hold.early => snapshot.sign_in_moves(*kind, now),
+                    snapshot => {
+                        self.coordinator
+                            .hold_availability_changes(*kind, now, snapshot.as_ref())
+                    }
+                } =>
             {
                 Some(HoldStatus::Failed(HoldFailure::ChoiceChanged))
             }
@@ -900,6 +905,7 @@ impl Brain {
             snapshot: None,
             audio: None,
             ask: None,
+            early: false,
             released: false,
             deadline: Instant::now() + crate::recall::control::READ_TIME,
             decode: None,
@@ -982,11 +988,8 @@ impl Brain {
             return self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link);
         }
         if let Some(snapshot) = &hold.snapshot
-            && !(if hold.ask.is_some() {
-                self.coordinator.keeps_recording(snapshot)
-            } else {
-                self.coordinator.keeps_hold(snapshot)
-            })
+            && !(self.coordinator.keeps_hold(snapshot)
+                || hold.early && self.coordinator.stands(snapshot))
         {
             let choice = snapshot.defaults.choice.as_ref();
             let local = snapshot.kind() == ConnectionKind::LocalChat;
@@ -1068,6 +1071,8 @@ impl Brain {
         }
         let hold = self.holds.pending.as_mut().expect("pending admission");
         hold.ask = Some(ask);
+        hold.early =
+            (hold.snapshot.as_ref()).is_some_and(|hold| !self.coordinator.admits_hold(hold));
         hold.audio = Some(audio);
         hold.deadline = deadline;
         self.holds.debt = Some(hold.key);

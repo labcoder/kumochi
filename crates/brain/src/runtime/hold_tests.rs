@@ -2303,10 +2303,154 @@ impl crate::connections::http_client::Http for AwaitedList {
     }
 }
 
+/// A model list with only `slug`.
+fn only(slug: &str) -> (u16, String) {
+    let models = serde_json::json!({ "models": [{ "slug": slug, "display_name": "Model",
+        "visibility": "list", "supported_reasoning_levels": [{ "effort": "low" }] }] });
+    (200, models.to_string())
+}
+
+/// A brain on `engine` whose default is GPT-6 Luna, with speech input that hears `words` once
+/// told, while its account's model list is being read; and what answers that read.
+async fn awaiting_list(
+    scratch: &Scratch,
+    engine: Box<dyn crate::engines::Engine>,
+    words: &'static str,
+) -> (
+    Brain,
+    tokio::sync::oneshot::Sender<(u16, String)>,
+    std::sync::mpsc::Sender<()>,
+    Arc<super::voice::HeldFetch>,
+) {
+    let (answer, awaited) = tokio::sync::oneshot::channel();
+    let http =
+        crate::connections::http_client::SharedHttp::new(AwaitedList(Mutex::new(Some(awaited))));
+    let accounts = super::accounts::seeded_on(
+        scratch,
+        &crate::connections::vault::fake::FakeStore::default(),
+        Arc::new(move || Ok(http.clone())),
+        4_000_000_000,
+    );
+    let selected = crate::runtime::Selected::Account {
+        engine,
+        asks: mpsc::unbounded_channel().1,
+    };
+    let mut brain = test_support::brain_on(scratch, selected, accounts);
+    crate::runtime::hold::tests::set(
+        &mut brain,
+        kumochi_protocol::message::SettingsOp::SetDefaultModel(ModelChoice {
+            model: ModelSlug::new("gpt-6-luna").unwrap(),
+            effort: Effort::Low,
+            connection: ConnectionKind::ChatGpt,
+        }),
+    );
+    let (release, held) = std::sync::mpsc::channel();
+    let (reports, heard) = Reports::new();
+    let (stt, _policy) = held_for_runtime_checked(reports, held, move |_, _| words.into());
+    let fetch = install_input(&mut brain, scratch, stt, heard);
+    release.send(()).unwrap();
+    let loaded = tokio::time::timeout(super::PATIENCE, voice::next(&mut brain.voice)).await;
+    brain.voice_event(loaded.unwrap(), None).unwrap();
+    while !brain.account.catalog_read_pending() {
+        let next = tokio::time::timeout(super::PATIENCE, brain.account.next()).await;
+        brain.account_input(next.unwrap(), None).unwrap();
+    }
+    (brain, answer, release, fetch)
+}
+
+/// A hold on a task pinned to a model the first list has is answered though the list calls for a
+/// repair of the default, whether the repair comes before its words are submitted or after.
+/// Mutation: let a repair cancel the current hold.
+#[tokio::test]
+async fn a_default_repair_leaves_a_hold_on_a_listed_model_alone() {
+    use crate::runtime::settings::{Change, Gate, Queued};
+    use kumochi_protocol::message::SettingsOp;
+    const WORDS: &str = "words on the pinned task";
+    let pinned = ModelChoice {
+        model: ModelSlug::new("other").unwrap(),
+        effort: Effort::Low,
+        connection: ConnectionKind::ChatGpt,
+    };
+    for late in [false, true] {
+        let scratch = Scratch::new(&format!("hold-default-repair-{late}"));
+        let task = seed_task_for_a_screen_hold(&scratch);
+        let mut store = Store::open(&scratch.db()).unwrap();
+        store.set_model(task, Some(&pinned)).unwrap();
+        drop(store);
+        let (seen, mut requests) = mpsc::unbounded_channel();
+        let (started, _round) = mpsc::unbounded_channel();
+        let go = Arc::new(tokio::sync::Notify::new());
+        let engine = Box::new(Paced {
+            started,
+            go: Arc::clone(&go),
+            seen,
+        });
+        let (mut brain, answer, release, _fetch) = awaiting_list(&scratch, engine, WORDS).await;
+        // Another setting still being written keeps the repair queued.
+        let write = late.then(|| {
+            let write = brain.hold_config_write();
+            brain.settings_ops.push_back(Queued {
+                change: Change::User(SettingsOp::FinishOnboarding),
+                epoch: brain.epoch + 1,
+            });
+            brain.pump_settings(None).unwrap();
+            write
+        });
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            opened(&mut shell).await;
+            shell
+                .send(&ControlToBrain::VoiceHoldRecognized {
+                    gesture: G,
+                    thread: Some(task),
+                    selection: 4,
+                })
+                .await;
+            status(&mut shell, HoldStatus::Admitted).await;
+            packet(&mut shell, 16_000, 0, true, vec![173, -19]).await;
+            release_source(&mut shell, 1).await;
+            status(&mut shell, HoldStatus::Transcribing).await;
+            release.send(()).unwrap();
+            shell.held_words(G, WORDS).await;
+            answer.send(only("other")).unwrap();
+            assert!(matches!(shell.data().await, DataToShell::Models { .. }));
+            let (run, _) = shell.state().await;
+            shell.hold_stored(G).await;
+            if let Some(write) = write {
+                write.send(Gate::Write).unwrap();
+                loop {
+                    let next = shell.next_control().await.expect("readable");
+                    if let ControlToShell::Settings { view, .. } = next.expect("open")
+                        && view.default_model.as_ref() == Some(&pinned)
+                    {
+                        break;
+                    }
+                }
+            }
+            go.notify_one();
+            shell.read_to_end(run).await;
+            drop(shell);
+        };
+        let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
+            tokio::join!(brain.serve(control, data, &mut tap), client)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("late: {late}: in time"));
+        assert_eq!(ended, Ended::Lost);
+        brain.close().await;
+        assert_eq!(users(&scratch), ["earlier words", WORDS]);
+        let asked: Vec<_> = std::iter::from_fn(|| requests.try_recv().ok())
+            .map(|request| request.request.choice)
+            .collect();
+        assert_eq!(asked, [Some(pinned.clone())], "late: {late}");
+    }
+}
+
 /// A hold made while `ChatGPT`'s model list is still being read records, and its words are sent
 /// once, after the list arrives. When the list never says yes, or the hold is cancelled, the shell
 /// has the words and nothing is sent. Mutations: refuse the hold before the list; end it when the
-/// list arrives; submit its words before the list; leave out the wait's deadline.
+/// list or a refusal arrives; submit its words before the list; leave out the wait's deadline.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -2319,63 +2463,28 @@ async fn a_hold_before_the_model_list_keeps_its_words_until_the_list_arrives() {
         ListedWhileRecording,
         MissingAfterWords,
         MissingWhileRecording,
+        PlanRefusedWhileRecording,
         Refused,
         TooLate,
         Cancelled,
     }
     const WORDS: &str = "words before the list";
-    let list = |slug: &str| {
-        let models = serde_json::json!({ "models": [{ "slug": slug, "display_name": "Model",
-            "visibility": "list", "supported_reasoning_levels": [{ "effort": "low" }] }] });
-        (200, models.to_string())
-    };
     for case in [
         Case::ListedAfterWords,
         Case::ListedWhileRecording,
         Case::MissingAfterWords,
         Case::MissingWhileRecording,
+        Case::PlanRefusedWhileRecording,
         Case::Refused,
         Case::TooLate,
         Case::Cancelled,
     ] {
         let scratch = Scratch::new(&format!("hold-before-list-{case:?}"));
-        let (answer, awaited) = tokio::sync::oneshot::channel();
-        let http = crate::connections::http_client::SharedHttp::new(AwaitedList(Mutex::new(Some(
-            awaited,
-        ))));
-        let accounts = super::accounts::seeded_on(
-            &scratch,
-            &crate::connections::vault::fake::FakeStore::default(),
-            Arc::new(move || Ok(http.clone())),
-            4_000_000_000,
-        );
         let (sent, mut requests) = mpsc::unbounded_channel();
-        let selected = crate::runtime::Selected::Account {
-            engine: Box::new(Requested(sent)),
-            asks: mpsc::unbounded_channel().1,
-        };
-        let mut brain = test_support::brain_on(&scratch, selected, accounts);
-        crate::runtime::hold::tests::set(
-            &mut brain,
-            kumochi_protocol::message::SettingsOp::SetDefaultModel(ModelChoice {
-                model: ModelSlug::new("gpt-6-luna").unwrap(),
-                effort: Effort::Low,
-                connection: ConnectionKind::ChatGpt,
-            }),
-        );
+        let engine = Box::new(Requested(sent));
+        let (mut brain, answer, release, _fetch) = awaiting_list(&scratch, engine, WORDS).await;
         if case == Case::TooLate {
             brain.coordinator.tuning.finding_wait = std::time::Duration::from_millis(1);
-        }
-        let (release, held) = std::sync::mpsc::channel();
-        let (reports, heard) = Reports::new();
-        let (stt, _policy) = held_for_runtime_checked(reports, held, |_, _| WORDS.into());
-        let _fetch = install_input(&mut brain, &scratch, stt, heard);
-        release.send(()).unwrap();
-        let loaded = tokio::time::timeout(super::PATIENCE, voice::next(&mut brain.voice)).await;
-        brain.voice_event(loaded.unwrap(), None).unwrap();
-        while !brain.account.catalog_read_pending() {
-            let next = tokio::time::timeout(super::PATIENCE, brain.account.next()).await;
-            brain.account_input(next.unwrap(), None).unwrap();
         }
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
@@ -2384,9 +2493,14 @@ async fn a_hold_before_the_model_list_keeps_its_words_until_the_list_arrives() {
             recognize(&mut shell).await;
             let listed = match case {
                 Case::ListedAfterWords | Case::ListedWhileRecording | Case::Cancelled => {
-                    list("gpt-6-luna")
+                    only("gpt-6-luna")
                 }
-                Case::MissingAfterWords | Case::MissingWhileRecording => list("other"),
+                Case::MissingAfterWords | Case::MissingWhileRecording => only("other"),
+                Case::PlanRefusedWhileRecording => {
+                    let code = "subscription_sharing_user_not_eligible";
+                    let body = serde_json::json!({ "error": { "code": code } });
+                    (403, body.to_string())
+                }
                 Case::Refused | Case::TooLate => (503, String::new()),
             };
             let mut answer = Some(answer);
@@ -2396,6 +2510,11 @@ async fn a_hold_before_the_model_list_keeps_its_words_until_the_list_arrives() {
             ) {
                 answer.take().unwrap().send(listed.clone()).unwrap();
                 assert!(matches!(shell.data().await, DataToShell::Models { .. }));
+            }
+            if case == Case::PlanRefusedWhileRecording {
+                answer.take().unwrap().send(listed.clone()).unwrap();
+                let refused = shell.control().await;
+                assert!(matches!(refused, Some(ControlToShell::Error(_))));
             }
             packet(&mut shell, 16_000, 0, true, vec![173, -19]).await;
             release_source(&mut shell, 1).await;
@@ -2423,7 +2542,9 @@ async fn a_hold_before_the_model_list_keeps_its_words_until_the_list_arrives() {
                     shell.hold_stored(G).await;
                     shell.read_to_end(run).await;
                 }
-                Case::Cancelled => {}
+                Case::Cancelled => {
+                    assert!(matches!(shell.data().await, DataToShell::Models { .. }));
+                }
                 _ => {
                     let ended = loop {
                         let next = shell.control().await.expect("open");

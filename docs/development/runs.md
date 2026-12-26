@@ -648,8 +648,9 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **Holds and jobs.** A hold records the same arrival when it's prepared and answers on its
   choice's route, checked when its read returns and again before each send. A change to another
   kind leaves it, a change to its own kind ends it, and while its read is still out a change to
-  any kind ends it. A title or summary job answers on the route of the run that started it: one
-  whose read names another connection ends unsent and frees the slot
+  any kind ends it. `ChatGPT`'s first model list ends neither ([voice](voice.md)). A title or
+  summary job answers on the route of the run that started it: one whose read names another
+  connection ends unsent and frees the slot
   ([engines](engines.md#background-jobs)).
 - **The engine follows the connection.** A request on `ChatGPT`'s choice, or on none, starts the
   `ChatGPT` engine. One on Claude Code's choice takes a one-launch engine from

@@ -1221,11 +1221,15 @@ cancelled or aimed at a thread being deleted during preparation stays `ChoiceCha
 A proved `ChatGPT` sign-in whose model list is still unread is ready for a hold
 (`Coordinator::keeps_hold`): it records and transcribes, the shell gets its words
 (`HoldWords`) as usual, and the brain keeps them in `Hold::words` until the read ends or
-`finding_wait_s` passes. The list's arrival under the same sign-in doesn't end the hold, before or
-after its words. Then the words are submitted once. A list without the hold's model, a failed read
-or the deadline ends the hold as `ChoiceChanged` with nothing stored, and the shell puts the words
-it has back in the box. Meanwhile the shell keeps showing Transcribing, and Esc, a new turn or a
-lost shell end the hold as they end any other.
+`finding_wait_s` passes. Whatever the read says, a refused plan included, a hold that records from
+before it (`Hold::early`) goes on to its words: only a cancel, a new turn, a lost shell, its
+thread's delete or model change, or a change of sign-in or default by the person ends it sooner.
+Then the words are submitted once. A list without the hold's model, a failed read or the deadline
+ends the hold as `ChoiceChanged` with nothing stored, and the shell puts the words it has back in
+the box. After a failed read the [fallback](runs.md) rules come first: words may go to the local
+server that was ready when the hold began. Meanwhile the shell keeps showing Transcribing. The
+brain's own repair of the default model ends no hold, waiting or submitted: each keeps the model
+it began on.
 
 Both owners, speech input's and spoken replies', take `load(models, ask)` and `unload(ask)`, where
 the ask is the caller's own counter, and send one `LoadReport { ask, event }` per outcome:

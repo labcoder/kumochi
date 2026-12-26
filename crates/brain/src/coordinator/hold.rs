@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
     ModelChoice, ModelSlug, RunOrigin, ScreenClass, ThreadId, WorkingTask,
 };
 
-use super::availability::{Arrived, Ready};
+use super::availability::Arrived;
 use super::{Coordinator, Effect, Input, StoreOp, admission};
 use crate::context::{Origin, RunSnapshot, Screen};
 use crate::recall::control::{Control, READ_TIME};
@@ -159,6 +159,12 @@ impl HoldSnapshot {
             .choice
             .as_ref()
             .map_or(ConnectionKind::ChatGpt, |choice| choice.connection)
+    }
+
+    /// Whether `kind` becoming `now` puts the hold's kind on another sign-in than it began on.
+    pub(crate) fn sign_in_moves(&self, kind: ConnectionKind, now: &super::Availability) -> bool {
+        matches!(now, super::Availability::Ready(ready)
+            if kind == self.kind() && self.arrived.get(kind) != Some(ready.connection))
     }
 }
 
@@ -565,32 +571,17 @@ impl Coordinator {
     /// Whether a pending hold may start recording: it can answer, or `ChatGPT`'s model list hasn't
     /// said yet whether it has the hold's model.
     pub(crate) fn keeps_hold(&self, snapshot: &HoldSnapshot) -> bool {
-        self.admits_hold(snapshot)
-            || self.stands(snapshot) && self.hold_sign_in(snapshot).is_some_and(Ready::unread)
-    }
-
-    /// Whether a hold that records goes on. A `ChatGPT` list without its model lets it finish, so
-    /// what was said comes back as words.
-    pub(crate) fn keeps_recording(&self, snapshot: &HoldSnapshot) -> bool {
-        self.admits_hold(snapshot) || self.stands(snapshot) && self.hold_sign_in(snapshot).is_some()
-    }
-
-    /// The `ChatGPT` sign-in `hold` began on, while it's still the one that is ready.
-    fn hold_sign_in(&self, hold: &HoldSnapshot) -> Option<&Ready> {
         let chatgpt = ConnectionKind::ChatGpt;
-        match self.availability_of(chatgpt) {
-            super::Availability::Ready(ready)
-                if hold.kind() == chatgpt
-                    && hold.arrived.get(chatgpt) == Some(ready.connection) =>
-            {
-                Some(ready)
-            }
-            _ => None,
-        }
+        self.stands(snapshot)
+            && (self.answers(snapshot)
+                || matches!(self.availability_of(chatgpt), super::Availability::Ready(ready)
+                    if snapshot.kind() == chatgpt
+                        && snapshot.arrived.get(chatgpt) == Some(ready.connection)
+                        && ready.unread()))
     }
 
     /// Whether nothing ended `snapshot`'s hold: a cancel, its thread's delete or a repeat.
-    fn stands(&self, snapshot: &HoldSnapshot) -> bool {
+    pub(crate) fn stands(&self, snapshot: &HoldSnapshot) -> bool {
         !(snapshot.cancel.load(Ordering::SeqCst)
             || snapshot.thread.is_some() != snapshot.generation.is_some()
             || snapshot
@@ -636,9 +627,10 @@ impl Coordinator {
         hold: Option<&HoldSnapshot>,
     ) -> bool {
         let before = self.availability_of(kind);
-        let listed = matches!((before, now),
-            (super::Availability::Ready(before), super::Availability::Ready(now))
-                if before.unread() && before.connection == now.connection);
+        let listed = kind == ConnectionKind::ChatGpt
+            && matches!((before, now),
+                (super::Availability::Ready(before), super::Availability::Ready(now))
+                    if before.unread() && before.connection == now.connection);
         !listed
             && now.differs_beyond_pictures(before)
             && hold.is_none_or(|hold| hold.kind() == kind && !self.hold_moves(hold, now))
