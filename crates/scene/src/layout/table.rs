@@ -43,6 +43,18 @@ fn number(value: f64) -> String {
     }
 }
 
+/// The band behind a row's words, and the ink they take there: the row's own color where it reads.
+fn row_paint(row: &Row, build: &Build<'_>) -> (Option<Paint>, Paint) {
+    let band = build.color(row.color.as_ref()).faded(0.1);
+    let band = row.emphasis.then_some(band);
+    let ink = row
+        .color
+        .as_ref()
+        .map_or(build.theme.fg, |color| build.theme.resolve(color));
+    let back = band.unwrap_or_else(|| build.theme.surface.into());
+    (band, build.theme.ink_on(back, ink).into())
+}
+
 fn cell(value: Option<&Cell>) -> Result<Text, PrepareError> {
     Ok(match value {
         Some(Cell::Text(text)) => return Ok(text.clone()),
@@ -303,11 +315,12 @@ impl Layout {
             size: Vec2::new(self.size.x, height),
         };
         let mut output = Vec::new();
-        if row.emphasis {
+        let (band, ink) = row_paint(row, build);
+        if band.is_some() {
             output.push(Prim::Rect {
                 rect: bounds,
                 radius: 5.0,
-                fill: Some(build.color(row.color.as_ref()).faded(0.1)),
+                fill: band,
                 border: None,
             });
         }
@@ -320,11 +333,7 @@ impl Layout {
                     size: build.theme.font_size,
                     bold: row.emphasis,
                 },
-                color: row
-                    .color
-                    .as_ref()
-                    .map_or(build.theme.fg, |color| build.theme.resolve(color))
-                    .into(),
+                color: ink,
                 max_width: Some((width - PAD_X * 2.0).max(1.0)),
                 align: self.align[column],
             });
@@ -395,6 +404,7 @@ pub(super) fn place(
                 {
                     let mut output = old.item.primitives.to_vec();
                     output.retain(|primitive| !matches!(primitive, Prim::Rect { .. }));
+                    let (band, ink) = row_paint(row, build);
                     let mut column = 0;
                     // shortcut: detached rows keep their original grid as text grows; rebuild the table to reflow it.
                     let mut bounds = old.item.bounds;
@@ -415,21 +425,17 @@ pub(super) fn place(
                                 origin: *origin,
                                 size,
                             });
-                            *color = row
-                                .color
-                                .as_ref()
-                                .map_or(build.theme.fg, |color| build.theme.resolve(color))
-                                .into();
+                            *color = ink;
                             column += 1;
                         }
                     }
-                    if row.emphasis {
+                    if band.is_some() {
                         output.insert(
                             0,
                             Prim::Rect {
                                 rect: bounds,
                                 radius: 5.0,
-                                fill: Some(build.color(row.color.as_ref()).faded(0.1)),
+                                fill: band,
                                 border: None,
                             },
                         );

@@ -114,12 +114,21 @@ impl Theme {
             Token::Black => rgb(0x0015_141b),
         }
     }
-    pub(crate) fn shape_label(&self, backing: Option<Color>) -> Rgb {
-        match backing {
-            Some(Color::Token(Token::White)) => self.resolve(&Color::Token(Token::Black)),
-            Some(Color::Token(Token::Black)) => self.resolve(&Color::Token(Token::White)),
-            Some(Color::Token(Token::Surface) | Color::Hex(_)) | None => self.fg,
-            Some(Color::Token(_)) => self.surface,
+    /// `ink` where it reads at AA on `back`, painted over the surface; elsewhere the better there
+    /// of the palette's two inks, its foreground and that surface.
+    pub(crate) fn ink_on(&self, back: Paint, ink: Rgb) -> Rgb {
+        let back = over(
+            channels(back.rgb),
+            f64::from(back.opacity),
+            channels(self.surface),
+        );
+        let ratio = |ink| contrast(channels(ink), back);
+        if ratio(ink) >= 4.5 {
+            ink
+        } else if ratio(self.surface) > ratio(self.fg) {
+            self.surface
+        } else {
+            self.fg
         }
     }
     /// The halo under strokes with no backing: the surface, faded so it softens rather than boxes
@@ -168,7 +177,7 @@ pub fn text_halo_rgb(ink: u32, surface: u32, opacity: f32) -> u32 {
 
 /// The two inks words on their item's own fill may take when a color track paints that fill, in the
 /// palette whose surface is `surface`: its foreground and that surface, the pair
-/// `Theme::shape_label` picks from on a static fill.
+/// `Theme::ink_on` picks from on a static fill.
 pub fn label_inks(surface: u32) -> [u32; 2] {
     let light = Theme::light();
     let fg = if surface == light.surface.get() {
@@ -395,6 +404,73 @@ mod tests {
                 );
                 let ratio = label_contrast(&items[0], fill_paint(&items[0]));
                 assert!(ratio >= 4.5, "{name}: label on {fill} is {ratio:.2}");
+            }
+        }
+    }
+
+    /// Mutation: the foreground on every literal fill, where a word on yellow measures 1.0 in Dusk.
+    #[test]
+    fn labels_on_any_literal_fill_stay_readable() {
+        let shapes = [
+            json!({"kind":"rect","box":[0,0,120,40]}),
+            json!({"kind":"circle","box":[0,0,80,80]}),
+            json!({"kind":"polygon","points":[[0,0],[240,0],[120,240]]}),
+        ];
+        let levels = [0x00, 0x33, 0x66, 0x80, 0x99, 0xcc, 0xff];
+        for (name, theme) in [("Dusk", Theme::default()), ("Day", Theme::light())] {
+            for (index, (r, g, b)) in levels
+                .iter()
+                .flat_map(|r| levels.iter().map(move |g| (r, g)))
+                .flat_map(|(r, g)| levels.iter().map(move |b| (r, g, b)))
+                .enumerate()
+            {
+                let mut shape = shapes[index % shapes.len()].clone();
+                shape["id"] = json!("a");
+                shape["label"] = json!("Word");
+                shape["fill"] = json!(format!("#{r:02x}{g:02x}{b:02x}"));
+                let items = prepared_shapes(&theme, &json!([{"shape":shape}]));
+                let ratio = label_contrast(&items[0], fill_paint(&items[0]));
+                assert!(ratio >= 3.8, "{name}: {ratio:.2} on {shape}");
+            }
+        }
+    }
+
+    /// Mutations: a row's own color wherever it fades; the foreground where that color reads.
+    #[test]
+    fn a_row_keeps_its_color_only_where_it_reads() {
+        for (name, theme) in [("Dusk", Theme::default()), ("Day", Theme::light())] {
+            for (color, day, dusk) in [
+                ("red", true, true),
+                ("white", false, true),
+                ("black", true, false),
+                ("#ffff00", false, true),
+                ("#000080", true, false),
+            ] {
+                let keeps = if name == "Day" { day } else { dusk };
+                for emphasis in [false, true] {
+                    let items = prepared_shapes(
+                        &theme,
+                        &json!([
+                            {"table":{"id":"t","cols":["A"]}},
+                            {"row":{"id":"r","in":"t","cells":["B"],"color":color,"emphasis":emphasis}}
+                        ]),
+                    );
+                    let row = items
+                        .iter()
+                        .find(|item| item.parent.is_some())
+                        .expect("row");
+                    let words = row
+                        .primitives
+                        .iter()
+                        .find_map(|prim| match prim {
+                            Prim::Text { color, .. } => Some(color.rgb),
+                            _ => None,
+                        })
+                        .expect("a cell");
+                    let own = theme.resolve(&serde_json::from_value(json!(color)).expect("color"));
+                    let expected = if keeps { own } else { theme.fg };
+                    assert_eq!(words, expected, "{name}: {color}, emphasis {emphasis}");
+                }
             }
         }
     }

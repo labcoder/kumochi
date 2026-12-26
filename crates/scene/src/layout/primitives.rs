@@ -138,31 +138,23 @@ pub(super) fn covers(contour: &[Vec2], label: Rect) -> bool {
     winding != 0
 }
 
-fn label_backing(shape: &Shape, size: Vec2, label: Vec2, width: f32) -> Option<Color> {
-    let fill = shape.fill?;
-    if shape.opacity.is_some_and(|opacity| opacity.get() < 1.0) || matches!(fill, Color::Hex(_)) {
+/// The one opaque color behind all of `label`, which lies inside `contour`: a solid border that
+/// leaves none of the fill, or the fill when the label is clear of the outline.
+fn label_backing(
+    shape: &Shape,
+    size: Vec2,
+    contour: &[Vec2],
+    label: Rect,
+    width: f32,
+) -> Option<Color> {
+    if shape.opacity.is_some_and(|opacity| opacity.get() < 1.0) {
         return None;
     }
-    let gap = (size - label) * 0.5;
-    if gap.x.min(gap.y) < 0.0 {
-        return None;
+    if shape.kind == ShapeKind::Rect && !shape.dash && width >= size.x.min(size.y) * 0.5 {
+        return Some(shape.color.unwrap_or(Color::Token(Token::Accent)));
     }
-    match shape.kind {
-        ShapeKind::Rect => {
-            if gap.x.max(gap.y) < shape_radius(shape, size) {
-                return None;
-            }
-            if !shape.dash && width >= size.x.min(size.y) * 0.5 {
-                return Some(shape.color.unwrap_or(Color::Token(Token::Accent)));
-            }
-            (gap.x.min(gap.y) >= width).then_some(fill)
-        }
-        ShapeKind::Circle | ShapeKind::Ellipse => {
-            let inside_diamond = (label.x + width) / size.x + (label.y + width) / size.y <= 1.0;
-            inside_diamond.then_some(fill)
-        }
-        ShapeKind::Polygon => None,
-    }
+    let clear = Rect::centered(label.center(), label.size + Vec2::new(width, width) * 2.0);
+    shape.fill.filter(|_| covers(contour, clear))
 }
 
 impl Build<'_> {
@@ -419,18 +411,21 @@ impl Build<'_> {
                 if bounds.size.x > MAX_LABEL_WIDTH && reach.x.ceil() >= MAX_LABEL_WIDTH {
                     reach.x = bounds.size.x;
                 }
-                let backing = label_backing(shape, bounds.size, reach, width);
                 let ink = Rect::centered(bounds.center(), measured);
-                grounded = shape.fill.is_some()
-                    && covers(
-                        &shape_contour(shape, rect),
-                        Rect::centered(ink.center(), reach),
-                    );
+                let contour = shape_contour(shape, rect);
+                let reach = Rect::centered(ink.center(), reach);
+                grounded = shape.fill.is_some() && covers(&contour, reach);
+                let fg = self.theme.fg;
+                let color = label_backing(shape, rect.size, &contour, reach, width)
+                    .filter(|_| grounded)
+                    .map_or(fg, |back| {
+                        self.theme.ink_on(self.theme.resolve(&back).into(), fg)
+                    });
                 output.push(Prim::Text {
                     origin: text_origin(ink, Some(bounds.size.x), Align::Center),
                     text: label.clone(),
                     style,
-                    color: self.theme.shape_label(backing).into(),
+                    color: color.into(),
                     max_width: Some(bounds.size.x),
                     align: Align::Center,
                 });
