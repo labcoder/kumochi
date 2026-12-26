@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 
-use kumochi_protocol::constants::{DATA_DIR, ProductIdentity, SESSION_LOCK, StartMode};
+use kumochi_protocol::constants::{ProductIdentity, SESSION_LOCK, StartMode};
 use kumochi_protocol::message::CAPABILITY_LEN;
 use kumochi_storage::{
     AcquisitionError, AdmittedLock, ApplicationSupportError, InstanceWriter, ItemError,
@@ -57,6 +57,7 @@ impl InstanceStore for KeychainItem {
 
 /// Custody's product and edition locks, with the product path their acquisition walked.
 pub(crate) struct InstanceLock {
+    data_dir: &'static str,
     lock: AdmittedLock,
     product: PathBuf,
     _edition: UnlockOnDrop,
@@ -82,7 +83,7 @@ impl InstanceLock {
     /// A chain that no longer passes, as `PermissionDenied`, or an unsafe object at the name.
     pub(crate) fn helpers_lock(&self) -> std::io::Result<std::fs::File> {
         self.lock
-            .open_edition_lock(&format!("{DATA_DIR}.helpers.lock"))
+            .open_edition_lock(&format!("{}.helpers.lock", self.data_dir))
             .map_err(|_| std::io::ErrorKind::PermissionDenied.into())
     }
 
@@ -158,22 +159,30 @@ fn custody_in(
     support: impl FnOnce() -> Result<PathBuf, ApplicationSupportError>,
 ) -> Result<InstanceLock, CustodyError> {
     instance_edition(identity).map_err(|_| CustodyError::NotAdmitted)?;
-    lock_in(&support().map_err(|_| CustodyError::Unavailable)?, mode)
+    lock_in(
+        &support().map_err(|_| CustodyError::Unavailable)?,
+        identity,
+        mode,
+    )
 }
 
 /// `instance_custody` under a test's own Support folder.
 #[cfg(test)]
 pub(crate) fn lock_at(support: &Path) -> Result<InstanceLock, CustodyError> {
-    lock_in(support, StartMode::Normal)
+    lock_in(support, ProductIdentity::ACTIVE, StartMode::Normal)
 }
 
-/// Locks the edition's instance selector before any work on the product folder. Draw sets its
+/// Locks `identity`'s instance selector before any work on its product folder. Draw sets its
 /// own default model, so it must make the folder itself, even if another creator races it.
-fn lock_in(support: &Path, mode: StartMode) -> Result<InstanceLock, CustodyError> {
-    instance_edition(ProductIdentity::ACTIVE).map_err(|_| CustodyError::NotAdmitted)?;
+fn lock_in(
+    support: &Path,
+    identity: ProductIdentity,
+    mode: StartMode,
+) -> Result<InstanceLock, CustodyError> {
+    let data_dir = identity.data_dir;
     let anchor = admit_support(support).map_err(refused)?;
     let edition = anchor
-        .open_edition_lock(&format!("{DATA_DIR}.instance.lock"))
+        .open_edition_lock(&format!("{data_dir}.instance.lock"))
         .map_err(refused)?;
     edition.try_lock().map_err(lock_refused)?;
     let edition = UnlockOnDrop(edition);
@@ -184,24 +193,25 @@ fn lock_in(support: &Path, mode: StartMode) -> Result<InstanceLock, CustodyError
     if metadata.len() != 0 {
         return Err(CustodyError::Untrusted);
     }
-    let folder = anchor.product_folder(DATA_DIR).map_err(refused)?;
+    let folder = anchor.product_folder(data_dir).map_err(refused)?;
     let product = match (mode, folder) {
         (StartMode::Draw, ProductFolder::Held(_)) => {
             return Err(CustodyError::Open(std::io::ErrorKind::AlreadyExists));
         }
         (StartMode::Draw, ProductFolder::Missing(anchor)) => {
-            anchor.create_new_product(DATA_DIR).map_err(refused)?
+            anchor.create_new_product(data_dir).map_err(refused)?
         }
         (StartMode::Normal, ProductFolder::Held(product)) => product,
         (StartMode::Normal, ProductFolder::Missing(anchor)) => {
-            anchor.create_product(DATA_DIR).map_err(refused)?
+            anchor.create_product(data_dir).map_err(refused)?
         }
     };
     let lock = product.into_lock(SESSION_LOCK).map_err(refused)?;
     lock.try_lock().map_err(lock_refused)?;
     Ok(InstanceLock {
+        data_dir,
         lock,
-        product: support.join(DATA_DIR),
+        product: support.join(data_dir),
         _edition: edition,
     })
 }

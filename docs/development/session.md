@@ -210,8 +210,8 @@ provisions their identifiers.
 - **Storage makes every call, only the brain writes.** Storage makes each item call. Its
   `InstanceItem` reads and inspects for either role, and only `InstanceWriter`, which admits the
   brain alone, adds, updates the value and deletes. The
-  shell's `platform/unix/instance.rs` reads through it only after the brain's READY byte and
-  after K-7: `limit_core_dumps` (`platform/unix/core_dumps.rs`) sets `RLIMIT_CORE` to 0/0 for
+  shell's `connect_pair` admits itself before it starts a brain, and reads through that admission
+  only after the brain's READY byte and after K-7: `limit_core_dumps` (`platform/unix/core_dumps.rs`) sets `RLIMIT_CORE` to 0/0 for
   the whole shell and reads it back, so no core dump can hold the capability. It's idempotent; a
   failure, or a readback other than 0/0, is a fixed `Harden` refusal and the item isn't read. A
   written value reaches Security as `wiped_view`'s no-copy CFData, whose backing is wiped when
