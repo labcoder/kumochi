@@ -20,8 +20,9 @@ and failures while it stays open. It doesn't announce task titles. It also annou
 To open Chat from the keyboard, double-tap the [shortcut](shortcut.md). You can
 also press **Windows+B**, use the arrow keys to reach Kumochi in the notification
 area (open the hidden-icons menu first if needed), then press **Shift+F10** or
-the **Menu** key. Use the arrows and **Enter** to choose **Open Kumochi**,
-**Dock position**, **Retry** when available, or **Quit**. None of these steps
+the **Menu** key. Use the arrows and **Enter** to choose **Open Kumochi**, **Open as window**,
+**Settings**, **Dock position** or **Quit Kumochi**. **Stop**, **Clear** and **Retry** are there when
+they apply. None of these steps
 focuses the peek. **Esc**
 closes Chat and returns you to the previous window if you haven't switched away.
 When you opened Chat from the notification area, that window is the taskbar.

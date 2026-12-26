@@ -181,15 +181,19 @@ mod tests {
         let login = include_str!("../../crates/shell-nsh/src/platform/windows/login.rs");
         let key = r"Software\Microsoft\Windows\CurrentVersion\Run";
         assert!(login.contains(&format!("const RUN: &str = r\"{key}\";")));
-        assert!(script.contains(&format!("!define RUN_KEY \"{key}\"\n")));
+        let define = format!("!define RUN_KEY \"{key}\"");
+        assert!(script.lines().any(|line| line == define));
         let steps = [
             "!insertmacro Payload RemoveFile",
             "ReadRegStr $3 HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
-            "StrCmp $3 '\"$INSTDIR\\${SHELL_EXE}\"' 0 kept",
+            "StrCmpS $3 '\"$INSTDIR\\${SHELL_EXE}\"' 0 kept",
             "DeleteRegValue HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
             "kept:",
         ];
-        let found = steps.map(|step| script.find(step).unwrap_or_else(|| panic!("no {step}")));
+        let found = steps.map(|step| {
+            let line = script.lines().position(|line| line.trim() == step);
+            line.unwrap_or_else(|| panic!("no {step}"))
+        });
         assert!(found.is_sorted(), "{found:?}");
         assert_eq!(script.matches("DeleteReg").count(), 1);
     }

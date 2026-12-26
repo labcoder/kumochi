@@ -93,7 +93,7 @@ Section "Uninstall"
   ; Open when Windows starts is this copy's only if it names this copy's shell. Windows skips an
   ; entry whose file is gone, so one that can't be removed is no failure.
   ReadRegStr $3 HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
-  StrCmp $3 '"$INSTDIR\${SHELL_EXE}"' 0 kept
+  StrCmpS $3 '"$INSTDIR\${SHELL_EXE}"' 0 kept
     DeleteRegValue HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
   kept:
   ClearErrors

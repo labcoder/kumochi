@@ -10,7 +10,7 @@ labelled; reading the rest of that one message isn't supported yet.
 
 Kumo's own conversation is on the **Chat** tab and can't be deleted. Input starts there each time you
 launch Kumochi.
-Pressing a task under **Needs you** in the typing panel's Tasks tab opens a reply field; until
+Pressing a task under **Needs you** in the panel's Tasks tab opens a reply field; until
 the task takes a reply sent from it, holding to talk goes to that task, not Kumo. **Open the
 task** under the field, or pressing any other task, opens it in the panel: what you type and say
 goes to it until you choose **All tasks** or another tab. **Next** goes to the following task

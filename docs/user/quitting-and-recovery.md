@@ -5,11 +5,11 @@ Kumochi runs as two processes: the window you see and a background process that 
 - **Quit Kumochi**, in the tray menu or **Settings → General**, closes both. Closing the panel or the
   window leaves Kumochi running.
 - If the window crashes, the background process reopens it, waiting a little longer each time. After four crashes within a minute it stops trying; start Kumochi again yourself.
-- If the background process stops, the window restarts it once. If it stops again within a minute, the window shows **Retry**: press it to start the background process again, or Quit.
+- If the background process stops, the window restarts it once. If it stops again within a minute, Kumo's card opens at the dock with **Retry**. Press it to start the background process again, or choose **Retry** or **Quit Kumochi** in the tray menu.
 - **Credential Manager is full.** Windows keeps a limited number of saved credentials for each
-  user. When it's full, Kumochi can't start its background process, and the dock panel opens with
-  "No room in Credential Manager." Until you choose **Retry**, the shortcut, hold-to-talk and Chat
-  only show that line again. To make room, open Control Panel → Credential Manager → Windows
+  user. When it's full, Kumochi can't start its background process, and Kumo's card opens at the dock with
+  "No room in Credential Manager." Until you choose **Retry**, on the card or in the tray menu, the
+  shortcut, hold-to-talk and Chat only show that line again. To make room, open Control Panel → Credential Manager → Windows
   Credentials, remove entries you no longer need, then choose **Retry**.
 - **Drawings.** Quit clears what Kumochi has drawn, and so does Esc. If the window or the
   background process crashes instead, the drawings that were on screen come back when it

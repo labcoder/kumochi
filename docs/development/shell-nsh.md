@@ -12,7 +12,7 @@ and leaves the GPUI shell out.
 
 CI checks this crate in its own steps and leaves it out of the shared gates with
 `--exclude kumochi-shell-nsh`. Cargo unifies features across every package one command
-selects, so the shared gates then resolve without NativeShell's feature requests. A local
+selects, so the other crates are also checked without NativeShell's feature requests. A local
 `--workspace` command still selects both shells and unifies their features.
 
 On Windows it runs with any identity. On the Mac only a Dev build starts ([The Mac](#the-mac));
@@ -46,22 +46,21 @@ cargo run --release --package xtask --features kumochi-protocol/gate-identity --
 
 On Windows, `main` goes in this order:
 
-1. The release identity exits 69, as above.
-2. It reads the flags and keeps the result.
-3. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
+1. It reads the flags and keeps the result.
+2. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
    start-up. It admits the lock's folder and name, which can create the product folders; a
    refusal exits 1 without opening the daily log or taking the session lock. Then it starts the
    log (a failure exits 1), logs bad flags once as `invalid launch flags` with the parser's fixed
    text (exit 1), and takes the lock. A lock another shell holds logs `another shell is running
    in this session` and exits 0.
-4. It arms the backstop (below), before anything else can block.
-5. It logs `shell started` with the build, the identity and the edition.
-6. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
+3. It arms the backstop (below), before anything else can block.
+4. It logs `shell started` with the build, the identity and the edition.
+5. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
 it only through `Host::start`, and the root through the traits [below](#platform-contract). On
 the Mac, `Os` is `Mac` ([The Mac](#the-mac)). On any other system it's
-`Unsupported`, whose `start` exits 69 (unsupported) at step 3, before anything is admitted,
+`Unsupported`, whose `start` exits 69 (unsupported) at step 2, before anything is admitted,
 opened or logged: there's no NativeShell backend here for other systems yet.
 
 ### The Mac
@@ -765,8 +764,8 @@ its own switch lives.
   lists no entry to turn back on; turning on writes the value, the read-back shows the Startup
   apps line, and Task Manager now lists it. A Run value opening another path reads Off, and
   turning on takes it over for this executable.
-- The installer doesn't remove the Run value yet: uninstalling leaves it pointing at a removed
-  executable, which Windows skips.
+- Uninstalling removes the Run value once this copy's files are gone, and only when it names this
+  copy's executable, letter for letter. If Windows refuses, the value stays and Windows skips it.
 
 Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its

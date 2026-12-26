@@ -142,11 +142,10 @@ not a generic-license fallback. The generator never fetches them automatically a
 cannot silently reuse one version's text for a new version.
 
 `assets/licenses/inventory.json` separately pins model files and native libraries. It records sources, licenses and required notice texts.
-Every current voice-manifest file must be covered exactly once with its hash and source. New embedded fonts or a new asset license require review.
+Every current voice-manifest file must be covered exactly once with its hash and source. New embedded fonts or a new asset license require review; `deny.toml` bans the `nsh-base` features that would embed fonts or emoji data.
 
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
-Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant, not
-GPUI's separately attributed Apache text. The native
+Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant. The native
 runtime's Eigen MPL-2.0 exception, the allowed Boost BSL-1.0 (third-party native binaries only, listed in the notices)
 and the named `nsis` exception for NSIS's bzip2 module (Setup's compressor only) do not broaden crate policy.
 The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section, since Setup doesn't use LZMA.
