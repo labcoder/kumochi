@@ -5,7 +5,7 @@ use nsh_base::theme;
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, Element, ElementRef, FontWeight,
     Interactive, IntoElement, Memo, ParentElement, SharedString, Signal, Styled,
-    TextSelectionEvent, TextUpdate, append_text, computed, dynamic, px, signal, stored, view, when,
+    TextSelectionEvent, TextUpdate, append_text, computed, dynamic, px, signal, stored, when,
 };
 
 use super::answer::Step;
