@@ -472,6 +472,7 @@ pub(super) fn carry(run: &mut Run, out: Vec<Speech>, effects: &mut Vec<Effect>) 
                 ..
             } => segment_hint(run, *segment, effects),
             Speech::Speak { segment, .. } => narration(run, "sentence", Some(*segment)),
+            Speech::Prepare(key, _) => narration(run, "sentence", Some(key.segment)),
             Speech::Revoke { .. } => stop_hints(run, effects),
             #[cfg(draw_replay)]
             Speech::Pcm(pcm) => {
@@ -520,6 +521,8 @@ pub(super) fn speech_effect(
         }),
         Speech::Pcm(pcm) => Effect::Data(DataToShell::SpeechPcm(pcm)),
         Speech::DecisionTaken(key) => Effect::Control(ControlToShell::SpeechDecisionTaken(key)),
+        Speech::Prepare(key, text) => Effect::PrepareSpeech(key, rate, text),
+        Speech::Release(key) => Effect::ReleaseSpeech(key),
         Speech::Speak {
             segment,
             text,

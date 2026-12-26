@@ -11,9 +11,11 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use kumochi_protocol::message::{Content, RunId, SegmentId, SpokenLanguage};
+use kumochi_protocol::message::{
+    Content, MAX_SEGMENT_SECONDS, RunId, SegmentId, SpeechDispatch, SpokenLanguage,
+};
 use kumochi_protocol::voice::VoicePart;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use super::gpu::Resident;
@@ -60,6 +62,52 @@ struct Preview {
     text: Content,
 }
 
+struct Prepared {
+    key: SpeechDispatch,
+    rate: u32,
+    text: Content,
+    until: Instant,
+    allowed: bool,
+    completion: Option<oneshot::Receiver<Option<TtsError>>>,
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared")
+            .field("key", &self.key)
+            .field("bytes", &self.text.len())
+            .field("allowed", &self.allowed)
+            .finish_non_exhaustive()
+    }
+}
+
+enum Admission {
+    Forward,
+    Failed(TtsError),
+    Expired,
+}
+
+impl Prepared {
+    async fn admission(&mut self, credit: u64) -> Admission {
+        loop {
+            tokio::select! {
+                biased;
+                done = async { self.completion.as_mut().expect("enabled").await }, if self.completion.is_some() => {
+                    self.completion = None;
+                    match done {
+                        Ok(Some(error)) => return Admission::Failed(error),
+                        Err(_) => return Admission::Failed(TtsError::Synthesis),
+                        Ok(None) => {}
+                    }
+                }
+                () = future::ready(()), if self.allowed && credit > 0 => return Admission::Forward,
+                () = tokio::time::sleep_until(self.until), if !self.allowed => return Admission::Expired,
+                else => return future::pending().await,
+            }
+        }
+    }
+}
+
 pub(crate) struct Pump {
     tts: TtsHandle,
     output: OutputMode,
@@ -80,8 +128,9 @@ pub(crate) struct Pump {
     /// Samples the pump may still read: granted minus read. A frame may overshoot it.
     credit: u64,
     preview: Option<Preview>,
+    prepared: Option<Prepared>,
     active: Option<Active>,
-    /// The one event read ahead: audio waiting for credit, which nothing passes.
+    /// The one event read ahead: audio waiting for permission or credit.
     held: Option<TtsEvent>,
 }
 
@@ -95,6 +144,7 @@ impl std::fmt::Debug for Pump {
                 &self.active.as_ref().map(|active| active.segment),
             )
             .field("held", &self.held.is_some())
+            .field("prepared", &self.prepared)
             .finish_non_exhaustive()
     }
 }
@@ -112,6 +162,7 @@ impl Pump {
             heard: false,
             credit: 0,
             preview: None,
+            prepared: None,
             active: None,
             held: None,
         }
@@ -151,7 +202,45 @@ impl Pump {
         let available_gpu = available_gpu.filter(|gpu| gpu.usable());
         self.serve(run, language, available_gpu.as_ref());
         self.stop();
-        self.dispatch(segment, rate, text);
+        self.dispatch(segment, rate, text, None);
+    }
+
+    pub(crate) fn prepare(&mut self, key: SpeechDispatch, rate: u32, text: Content) -> bool {
+        if !self.serves(key.run) || !self.heard || self.output != OutputMode::Conducted {
+            return false;
+        }
+        let (tx, rx) = oneshot::channel();
+        self.prepared = Some(Prepared {
+            key,
+            rate,
+            text: text.clone(),
+            until: Instant::now() + Duration::from_secs(u64::from(MAX_SEGMENT_SECONDS)),
+            allowed: false,
+            completion: Some(rx),
+        });
+        self.dispatch(key.segment, rate, text.into_string(), Some(tx));
+        true
+    }
+
+    pub(crate) fn preparing(&self) -> bool {
+        self.active.is_some() && self.prepared.as_ref().is_some_and(|p| !p.allowed)
+    }
+
+    pub(crate) fn release(&mut self, key: SpeechDispatch) {
+        let Some(mut prepared) = self.prepared.take_if(|p| p.key == key) else {
+            return;
+        };
+        if self.active.is_some() {
+            prepared.allowed = true;
+            self.prepared = Some(prepared);
+        } else {
+            self.dispatch(
+                key.segment,
+                prepared.rate,
+                prepared.text.into_string(),
+                None,
+            );
+        }
     }
 
     pub(crate) fn wait_for_gpu(
@@ -183,11 +272,22 @@ impl Pump {
                 .filter(|_| Instant::now() < preview.until)
                 .as_ref()
                 .map(Arc::downgrade);
-            self.dispatch(preview.segment, preview.rate, preview.text.into_string());
+            self.dispatch(
+                preview.segment,
+                preview.rate,
+                preview.text.into_string(),
+                None,
+            );
         }
     }
 
-    fn dispatch(&mut self, segment: SegmentId, rate: u32, text: String) {
+    fn dispatch(
+        &mut self,
+        segment: SegmentId,
+        rate: u32,
+        text: String,
+        completion: Option<oneshot::Sender<Option<TtsError>>>,
+    ) {
         let retry = (self.gpu.is_some() && !self.heard).then(|| (rate, text.clone()));
         let (out, events) = mpsc::channel(CHANNEL);
         let generation = self.tts.generation();
@@ -212,6 +312,7 @@ impl Pump {
                     text,
                     language: self.language,
                     out,
+                    completion,
                     gpu,
                     opening: retry.is_some().then_some(self.opening),
                     supertonic: supertonic.as_ref().and_then(Weak::upgrade),
@@ -284,6 +385,7 @@ impl Pump {
             Poll::Ready(None) => closed(due.segment),
             Poll::Pending => {
                 self.active = None;
+                self.prepared = None;
                 if self.tts.generation() == due.generation {
                     self.tts.cancel();
                 }
@@ -294,8 +396,8 @@ impl Pump {
     }
 
     /// The next TTS event for the run served. Audio waits for credit; `Done`, a failure, or a
-    /// stream that closes without `Done` (a synthesis failure) don't, though they never pass
-    /// audio still waiting. A GPU failure before any of the run's audio was forwarded isn't one of
+    /// stream that closes without `Done` (a synthesis failure) don't. A failure supersedes
+    /// still-private audio. A GPU failure before any of the run's audio was forwarded isn't one of
     /// them: the CPU speaks that segment again, and the rest of the run. Any later one is
     /// [`TtsError::GpuVoice`], which ends the run's speech. Pending while there's nothing to
     /// forward; it's cancel-safe.
@@ -316,6 +418,34 @@ impl Pump {
                     .unwrap_or_else(|| closed(active.segment));
                 active.first_pcm = None;
                 self.held = Some(event);
+            }
+            if let Some(prepared) = &mut self.prepared {
+                if matches!(self.held, Some(TtsEvent::Pcm { .. })) {
+                    let admission =
+                        tokio::task::unconstrained(prepared.admission(self.credit)).await;
+                    let lost = self.tts.generation() != active.generation
+                        || self
+                            .gpu
+                            .as_ref()
+                            .is_some_and(|gpu| gpu.upgrade().is_none_or(|gpu| !gpu.usable()));
+                    match admission {
+                        Admission::Failed(error) => {
+                            self.held = Some(TtsEvent::Failed {
+                                segment: active.segment.0,
+                                error,
+                            });
+                        }
+                        _ if lost => self.held = Some(closed(active.segment)),
+                        Admission::Expired => {
+                            self.active = None;
+                            self.held = None;
+                            self.tts.cancel();
+                            continue;
+                        }
+                        Admission::Forward => {}
+                    }
+                }
+                self.prepared = None;
             }
             if matches!(self.held, Some(TtsEvent::Pcm { .. })) {
                 let retired = |voice: &Weak<supertonic::Resident>| {
@@ -350,7 +480,7 @@ impl Pump {
                     if let Some((rate, text)) = retry {
                         tracing::warn!("the GPU voice failed before any sound; the CPU speaks");
                         self.gpu = None;
-                        self.dispatch(segment, rate, text);
+                        self.dispatch(segment, rate, text, None);
                         continue;
                     }
                     if self.gpu.is_some() {
@@ -394,6 +524,7 @@ impl Pump {
     /// event still coming.
     fn stop(&mut self) {
         self.preview = None;
+        self.prepared = None;
         self.held = None;
         if self.active.take().is_some() {
             self.tts.cancel();

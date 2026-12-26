@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    RunId, SegmentId,
+    OutputGeneration, RunId, SegmentId, SpeechDispatch,
     SpokenLanguage::{self, English, Spanish},
 };
 use kumochi_protocol::voice::VoicePart;
@@ -1313,6 +1313,77 @@ async fn a_gpu_failure_after_sound_ends_the_segment() {
         )
     );
     rig.actor.abort();
+}
+
+#[tokio::test]
+async fn a_failed_or_retired_gpu_never_releases_private_samples_or_reopens_on_cpu() {
+    for retire in [true, false] {
+        let mut rig = fixture::start::<GpuVoice>();
+        let (commands, _) = mpsc::unbounded_channel();
+        let ready = resident(&rig, &commands);
+        let mut pump = pump().await;
+        pump.set_output(OutputMode::Conducted);
+        let run = RunId(1);
+        pump.speak(
+            run,
+            SegmentId(0),
+            24_000,
+            "Hello.".into(),
+            English,
+            Some(Arc::clone(&ready)),
+        );
+        pump.credit(run, u64::MAX);
+        let (first, _) = timeout(WAIT, rig.next()).await.unwrap();
+        rig.reply(first, &tone(0, OPENING_SAMPLES)).await;
+        rig.reply(first, &done(0, End::Spoken)).await;
+        assert_eq!(
+            timeout(WAIT, pump.next()).await.unwrap(),
+            (run, toned(0, OPENING_SAMPLES))
+        );
+        assert!(matches!(
+            timeout(WAIT, pump.next()).await.unwrap().1,
+            TtsEvent::Done { .. }
+        ));
+        let key = SpeechDispatch {
+            run,
+            output: OutputGeneration(1),
+            segment: SegmentId(1),
+        };
+        assert!(pump.prepare(key, 24_000, "Next.".into()));
+        let (second, request) = timeout(WAIT, rig.next()).await.unwrap();
+        assert!(matches!(request, VoiceRequest::Speak { seq: 1, .. }));
+        rig.reply(second, &tone(1, 2)).await;
+        if retire {
+            rig.reply(second, &done(1, End::Spoken)).await;
+            timeout(WAIT, async {
+                while pump.first_pcm_deadline().is_some() {
+                    assert!(
+                        timeout(Duration::from_millis(10), pump.next())
+                            .await
+                            .is_err()
+                    );
+                }
+            })
+            .await
+            .unwrap();
+            ready.lost();
+            pump.release(key);
+        } else {
+            rig.reply(second, &VoiceReply::Refused(SpeakFailure::Native))
+                .await;
+        }
+        assert_eq!(
+            timeout(WAIT, pump.next()).await.unwrap(),
+            (
+                run,
+                TtsEvent::Failed {
+                    segment: 1,
+                    error: TtsError::GpuVoice
+                }
+            )
+        );
+        rig.actor.abort();
+    }
 }
 
 /// Once the reply was heard on the GPU, any failure of that voice ends the reply's speech.

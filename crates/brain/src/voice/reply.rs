@@ -4,7 +4,7 @@
 //!
 //! - **The window.** A Speak goes out only while the unplayed audio is under
 //!   [`MAX_UNPLAYED_SECONDS`] and at most [`MAX_AHEAD_SEGMENTS`] segments lie beyond the playing
-//!   one. The pump reads TTS only on credit, which never lets forwarded audio pass the window;
+//!   one. The pump forwards audio only on permission and credit, inside the window;
 //!   played progress gives credit back.
 //! - **Every queued segment ends once:** with one `SpeechPcm` whose `last` carries the samples
 //!   sent, empty when the audio already went or there was none.
@@ -18,7 +18,7 @@ use std::fmt;
 use std::ops::Range;
 
 use kumochi_protocol::message::{
-    Cursor, MAX_AHEAD_SEGMENTS, MAX_SAY_BYTES, MAX_SEGMENTS_PER_RUN, MAX_UNPLAYED_SECONDS,
+    Content, Cursor, MAX_AHEAD_SEGMENTS, MAX_SAY_BYTES, MAX_SEGMENTS_PER_RUN, MAX_UNPLAYED_SECONDS,
     OutputGeneration, RunId, SceneId, SegmentId, SegmentStart, SpeechDecision, SpeechDispatch,
     SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef,
 };
@@ -42,6 +42,8 @@ pub(crate) enum Speech {
         text: String,
         language: SpokenLanguage,
     },
+    Prepare(SpeechDispatch, Content),
+    Release(SpeechDispatch),
     /// Send the shell audio, or a segment's final chunk.
     Pcm(SpeechPcm),
     DecisionTaken(SpeechDispatch),
@@ -288,13 +290,6 @@ impl Reply {
         reserved
     }
 
-    /// Whether a drawing step may wait for this reply's sentence. The voice for the other
-    /// languages takes about two seconds to start one.
-    // shortcut: English only until the next sentence is made ahead (OSC-2004).
-    pub(crate) fn times_steps(&self) -> bool {
-        self.language == SpokenLanguage::English
-    }
-
     /// Binds a reserved segment to its durable scene before announcing it. A producer that
     /// stopped during the write still owes an empty final, unless the run was revoked.
     pub(crate) fn publish_say(
@@ -351,7 +346,7 @@ impl Reply {
         let Some(at) = self.speaking.filter(|&at| at == index(segment)) else {
             return;
         };
-        if samples.is_empty() {
+        if samples.is_empty() || self.segments[at].decision == Some(Decision::Pending) {
             return;
         }
         let most = usize::try_from(self.rate / 10).map_or(usize::MAX, |most| most.max(1));
@@ -471,6 +466,17 @@ impl Reply {
             return Err(Refused::OutOfOrder);
         }
         self.segments[at].decision = Some(Decision::Latched(decision));
+        if self.speaking == Some(at) {
+            self.take_decision(at, out);
+            match decision {
+                SpeechDecision::Allow => out.push(Speech::Release(key)),
+                SpeechDecision::Discard => {
+                    out.push(Speech::Cancel);
+                    self.segments[at].end = End::Dropped;
+                    self.end_speaking(out);
+                }
+            }
+        }
         self.pump(out);
         Ok(())
     }
@@ -480,12 +486,16 @@ impl Reply {
             return None;
         };
         self.segments[at].decision = Some(Decision::Taken);
-        out.push(Speech::DecisionTaken(SpeechDispatch {
+        out.push(Speech::DecisionTaken(self.dispatch(at)));
+        Some(decision)
+    }
+
+    fn dispatch(&self, at: usize) -> SpeechDispatch {
+        SpeechDispatch {
             run: self.run,
             output: self.generation,
             segment: id(at),
-        }));
-        Some(decision)
+        }
     }
 
     /// The shell played `sample` samples of `segment`, which must be the one playing.
@@ -838,7 +848,10 @@ impl Reply {
     /// Issues the next Speak when the window allows, and tops up the pump's credit.
     fn pump(&mut self, out: &mut Vec<Speech>) {
         let window = u64::from(MAX_UNPLAYED_SECONDS) * u64::from(self.rate);
-        let mut waiting = None;
+        let mut waiting = self
+            .speaking
+            .filter(|&at| self.segments[at].decision == Some(Decision::Pending))
+            .map(id);
         while self.synthesis == Synthesis::Open && self.speaking.is_none() && self.unplayed < window
         {
             let playing = self.playing();
@@ -852,6 +865,20 @@ impl Reply {
             };
             if self.segments[next].decision == Some(Decision::Pending) {
                 waiting = Some(id(next));
+                let current = &self.segments[playing];
+                if next == playing + 1
+                    && current.decision == Some(Decision::Taken)
+                    && current.end == End::Last
+                    && !current.failed
+                    && current.retired < current.sent
+                {
+                    let text = self.segments[next]
+                        .text
+                        .take()
+                        .expect("selected a segment with text");
+                    self.speaking = Some(next);
+                    out.push(Speech::Prepare(self.dispatch(next), text.into()));
+                }
                 break;
             }
             if self.take_decision(next, out) == Some(SpeechDecision::Discard) {
@@ -881,7 +908,7 @@ impl Reply {
             return;
         }
         let room = window.saturating_sub(self.unplayed + self.credit);
-        if self.speaking.is_some() && room > 0 {
+        if self.speaking.is_some() && waiting.is_none() && room > 0 {
             self.credit += room;
             out.push(Speech::Credit(room));
         }
@@ -1023,6 +1050,12 @@ impl fmt::Debug for Speech {
                 .field("language", language)
                 .finish(),
             Self::Pcm(pcm) => f.debug_tuple("Pcm").field(pcm).finish(),
+            Self::Prepare(key, text) => f
+                .debug_tuple("Prepare")
+                .field(key)
+                .field(&text.as_str().len())
+                .finish(),
+            Self::Release(key) => f.debug_tuple("Release").field(key).finish(),
             Self::DecisionTaken(key) => f.debug_tuple("DecisionTaken").field(key).finish(),
             Self::Credit(samples) => f.debug_tuple("Credit").field(samples).finish(),
             Self::Cancel => f.write_str("Cancel"),

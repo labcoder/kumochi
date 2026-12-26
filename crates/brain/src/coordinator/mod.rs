@@ -884,6 +884,10 @@ pub enum Effect {
         /// The language the run was admitted to speak.
         language: SpokenLanguage,
     },
+    /// Make the next committed sentence, without forwarding its samples.
+    PrepareSpeech(SpeechDispatch, u32, Content),
+    /// Let the pump forward that sentence on credit.
+    ReleaseSpeech(SpeechDispatch),
     /// Let the pump forward `samples` more of `run`'s audio.
     Credit {
         /// The run.

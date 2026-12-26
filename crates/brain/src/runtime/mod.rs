@@ -1534,6 +1534,7 @@ impl Brain {
             self.holds.expire_upload();
             let upload_due = self.holds.upload_deadline();
             let take_engine = link.queue.borrow().bytes() < DATA_CAP;
+            let take_tts = take_engine || self.pump.as_ref().is_some_and(Pump::preparing);
             let owes_preview = take_engine && link.queue.borrow().owes_preview();
             let streams_preview = link.queue.borrow().streams_preview();
             let take_turns = self.admits_turn(&link);
@@ -1678,7 +1679,7 @@ impl Brain {
                 }
                 () = sleep_until(send_due) => self.send_deadline_passed(),
                 () = sleep_until(local_slow_at) => Input::LocalSlow,
-                (run, event) = next_tts(&mut self.pump), if take_engine => tts_input(run, event),
+                (run, event) = next_tts(&mut self.pump), if take_tts => tts_input(run, event),
                 ready = self.late_speech.next(&self.config, &self.profile), if take_speech => {
                     if self.accept_speech(ready, Some(&mut link)).is_err() {
                         return Ended::Lost;
@@ -2448,6 +2449,8 @@ impl Brain {
                 Effect::ArmModelReads { at } => self.model_reads_at = Some(at),
                 Effect::Broken(reason) => broken = Some(reason),
                 speech @ (Effect::Speak { .. }
+                | Effect::PrepareSpeech(..)
+                | Effect::ReleaseSpeech(_)
                 | Effect::Credit { .. }
                 | Effect::CancelSpeech { .. }
                 | Effect::RevokeSpeech { .. }
@@ -2502,6 +2505,25 @@ impl Brain {
                     let made = Synthesized::Failed { run: true };
                     let failed = self.inputs_tx.send(Input::Tts { run, segment, made });
                     debug_assert!(failed.is_ok(), "the brain holds its own receiver");
+                }
+            }
+            Effect::PrepareSpeech(key, rate, text) => {
+                if !self
+                    .pump
+                    .as_mut()
+                    .is_some_and(|pump| pump.prepare(key, rate, text))
+                {
+                    let failed = self.inputs_tx.send(Input::Tts {
+                        run: key.run,
+                        segment: key.segment,
+                        made: Synthesized::Failed { run: true },
+                    });
+                    debug_assert!(failed.is_ok(), "the brain holds its own receiver");
+                }
+            }
+            Effect::ReleaseSpeech(key) => {
+                if let Some(pump) = &mut self.pump {
+                    pump.release(key);
                 }
             }
             Effect::Credit { run, samples } => {

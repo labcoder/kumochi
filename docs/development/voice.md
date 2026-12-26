@@ -279,10 +279,10 @@ answer always comes: ending the job waits at most 5 s, and the supervisor gets 1
 
 - **A Speak** still goes through the `voice-tts` thread, whether or not Phonon is loaded. Its numbers
   are spelled out in the reply's language, then it's cut into pieces of at most 160 bytes [guess], at a
-  clause where there is one. Each piece is made whole. The first can begin with half a second
-  of near silence. Before resampling, keep 50 ms before the first sample whose magnitude exceeds
-  98 out of 32,768 and skip anything earlier. Keep the whole piece if none does, and keep later
-  pieces whole so pauses inside a sentence don't change.
+  clause where there is one. Each piece is made whole and can begin with half a second of
+  near silence. Only on the first spoken piece of each Speak, before resampling, keep 50 ms
+  before the first sample whose magnitude exceeds 98 out of 32,768 and skip anything earlier.
+  Keep the whole piece if none does. Later pieces and the ends of all pieces stay intact.
 - **Cancel** lets go of the piece being made at once, but the worker finishes it: the next Speak
   waits for that, up to one piece.
 - **Which voice.** Each Speak carries the voice, taken only once its install is recorded, as the GPU
@@ -321,7 +321,7 @@ stateDiagram-v2
 ```
 
 - **The window.** At most one Speak is out at a time. A new one goes out only while the unplayed audio is under 20 s and at most two segments lie beyond the playing one.
-- **Credit.** The pump reads TTS only on credit, which keeps forwarded audio inside the window. `SpeechProgress` gives credit back as it plays, so a 30 s segment streams through the 20 s window.
+- **Credit.** The pump forwards audio only on credit. `SpeechProgress` gives credit back as it plays, so a 30 s segment streams through the 20 s window.
 - **Queued output.** Ordered retirement
   refunds the synthesis window even for unheard samples. Only the separate heard prefix updates
   history; duplicate retirement and a producer-side drop cannot refund the same samples twice.
@@ -330,8 +330,17 @@ stateDiagram-v2
   the next callback resumes at the same device frame. Stop retains its existing cutoff and
   conservative heard cursor. It fences copying immediately and the callback's fade and physical
   quiet acknowledgement do not depend on presentation-ring space.
-- **Speech-start admission.** The producer holds the next queued Speech-start segment
-  until a keyed Allow or Discard joins it at the normal synthesis window. An early decision sticks
+- **One sentence ahead.** On a Conducted pair a speech-start step waits for its sentence in
+  every spoken language. Once TTS finishes a step successfully, while some of its sound is
+  still unretired, the brain can make the very next committed speech-start sentence. The
+  same voice and window apply. A reservation, plain text, a failed or empty step and an
+  already retired step don't start this work.
+- **Speech-start admission.** Only an Allow for that run, output and segment releases
+  samples. Before it, the pump can hold one event plus the ordinary bounded TTS channel.
+  Nothing is forwarded, charged to the window or counted as heard. A known failure or
+  closed stream takes precedence over held sound. After one maximum segment (30 s)
+  still waiting for permission, the pump cancels the early job and keeps the text for
+  one ordinary Speak on Allow. Discard or cancellation drops both. An early decision sticks
   to its announced segment; a duplicate cannot dispatch it again. Discard still owes the ordered
   final. A closed reply waiting only on eligibility invalidates its drain timer; resolving that
   wait immediately checks completion or resumes ordinary drain. The shell's narration
@@ -341,11 +350,6 @@ stateDiagram-v2
   and a bounded segment. Any other decision for an unknown run stays stale.
   Authoritative whole-scene removal cancels only its queued Speech assignments, settling their
   existing decisions and ordered finals without stopping other narration.
-- **Only English steps wait.** In a Spanish, French or Brazilian Portuguese reply, a drawing step's
-  sentence is a Plain segment (`Reply::times_steps`), so its step keeps the drawing's own timing
-  even on a `Conducted` pair, whichever engine speaks. The next sentence is made only once the
-  previous one ends, and that voice takes about two seconds to start, so waiting doubled the
-  silence between sentences. OSC-2004 makes the next sentence early and removes this.
 - **Chunks.** Audio goes out as it's made, in chunks of at most 100 ms. Every queued segment ends with one empty chunk whose `last` carries the samples sent. TTS reaching `Done`, a failure, a zero-output segment and a failed scene all end a segment that way. Final chunks go out in segment order, so a dropped segment's waits for every earlier one's.
 - **Finality.** The producer must be closed and synthesis idle. Queued output waits for worker finals, even for a scene failure that already refunded synthesis debt. After revoke it waits for confirmed `SpeechStopped`.
 - **Revoke.** A revoke stops the run's speech for good, and nothing more goes out for the run, a later scene failure included. A Stop from the shell isn't told back to it; any revoke from the brain sends `SpeechRevoked`. A new output-device generation mid-run revokes too: the text stays, and nothing is replayed at the new rate.
@@ -469,8 +473,9 @@ sequenceDiagram
   when. `text` is the first reply text sent to the shell and each release of text a drawing
   step held, `closed` is the provider closing a text item (`TextClosed`), and `sentence` is a
   sentence handed to TTS (its Speak). A run without speech logs none.
-- **The pump** is owned by the core loop and read only while the data queue has room. With no
-  pump, a Speak fails as if TTS weren't loaded, and the run's remaining segments end empty.
+- **The pump** is owned by the core loop. With a full data queue it can still settle an
+  unreleased sentence or time out, but never forward samples. With no pump, a Speak fails
+  as if TTS weren't loaded, and the run's remaining segments end empty.
 - **First PCM, conducted output only.** On a pair registered as `Conducted`, the pump times one
   dispatched Speak, including plain text, from dispatch to its first nonempty PCM or terminal.
   The pump reads the registered narration at each Speak, so a pump loaded after the pair

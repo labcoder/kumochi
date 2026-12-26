@@ -65,6 +65,179 @@ fn early_speech_decision_waits_for_the_producer_window() {
     );
 }
 
+fn playing_step(samples: usize) -> Reply {
+    let mut reply = Reply::new(
+        RunId(7),
+        SpokenLanguage::English,
+        RATE,
+        OutputGeneration(1),
+        ReportMode::Queued,
+    );
+    run(&mut reply, |r, out| {
+        r.say(step(8, 0), "A.", out);
+        r.decide(dispatch(0), SpeechDecision::Allow, out).unwrap();
+        r.pcm(seg(0), vec![5; samples], out);
+    });
+    reply
+}
+
+#[test]
+fn the_next_committed_sentence_starts_while_the_previous_one_is_still_playing() {
+    let mut reply = playing_step(240);
+    run(&mut reply, |r, out| {
+        r.say(step(8, 1), "B.", out);
+        r.say(step(8, 2), "C.", out);
+    });
+    let made = run(&mut reply, |r, out| r.done(seg(0), out));
+    assert_eq!(
+        made,
+        [
+            pcm(0, 1, 0, Some(240)),
+            Speech::Prepare(dispatch(1), "B.".into()),
+        ]
+    );
+    assert!(!format!("{made:?}").contains("B."));
+    let pending = run(&mut reply, |r, out| {
+        r.pcm(seg(1), vec![5; 5], out);
+        r.retired(retirement(0, 240, 240), out).unwrap();
+        for key in [
+            SpeechDispatch {
+                run: RunId(6),
+                ..dispatch(1)
+            },
+            SpeechDispatch {
+                output: OutputGeneration(2),
+                ..dispatch(1)
+            },
+        ] {
+            r.decide(key, SpeechDecision::Allow, out).unwrap();
+        }
+    });
+    assert_eq!(pending, []);
+    assert_eq!(reply.heard().unwrap().segment, seg(0));
+    let allowed = run(&mut reply, |r, out| {
+        r.decide(dispatch(1), SpeechDecision::Allow, out).unwrap();
+        r.decide(dispatch(1), SpeechDecision::Allow, out).unwrap();
+    });
+    assert_eq!(
+        allowed,
+        [
+            Speech::DecisionTaken(dispatch(1)),
+            Speech::Release(dispatch(1)),
+            Speech::Credit(240),
+            Speech::DecisionTaken(dispatch(1)),
+        ]
+    );
+    assert_eq!(
+        run(&mut reply, |r, out| {
+            r.pcm(seg(1), vec![5; 3], out);
+            r.done(seg(1), out);
+        }),
+        [
+            pcm(1, 0, 3, None),
+            pcm(1, 1, 0, Some(3)),
+            Speech::Prepare(dispatch(2), "C.".into()),
+        ]
+    );
+}
+
+#[test]
+fn a_reservation_waits_for_both_the_commit_and_room_in_the_window() {
+    for commit_first in [true, false] {
+        let mut reply = playing_step(480_000);
+        let mut out = Vec::new();
+        let id = reply.reserve_say("B.", &mut out).unwrap();
+        reply.done(seg(0), &mut out);
+        assert_eq!(out, [pcm(0, 200, 0, Some(480_000))]);
+        for commit in [commit_first, !commit_first] {
+            out.clear();
+            if commit {
+                reply
+                    .publish_say(id, step(8, 1), SegmentStart::Speech, "B.", &mut out)
+                    .unwrap();
+                assert!(matches!(out.remove(0), Speech::Queued { .. }));
+            } else {
+                reply
+                    .retired(
+                        SpeechRetirement {
+                            final_segment: false,
+                            ..retirement(0, 240, 240)
+                        },
+                        &mut out,
+                    )
+                    .unwrap();
+            }
+            if commit == commit_first {
+                assert_eq!(out, []);
+            } else {
+                assert_eq!(out, [Speech::Prepare(dispatch(1), "B.".into())]);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_failed_or_fully_retired_step_cannot_start_another_early() {
+    for (samples, failed) in [(0, false), (20, true), (20, false)] {
+        let mut reply = playing_step(samples);
+        run(&mut reply, |r, out| {
+            if failed {
+                r.failed(seg(0), Failure::Segment, out);
+            } else {
+                r.done(seg(0), out);
+                if samples != 0 {
+                    r.retired(retirement(0, 20, 20), out).unwrap();
+                }
+            }
+        });
+        let added = run(&mut reply, |r, out| r.say(step(8, 1), "B.", out));
+        assert!(matches!(added.as_slice(), [Speech::Queued { .. }]));
+        assert_eq!(
+            run(&mut reply, |r, out| {
+                r.decide(dispatch(1), SpeechDecision::Allow, out).unwrap();
+            })[..2],
+            [Speech::DecisionTaken(dispatch(1)), speak(1, "B.")]
+        );
+    }
+}
+
+#[test]
+fn a_private_sentence_ends_once_on_discard_removal_or_synthesis_failure() {
+    for reason in ["discard", "removed", "failed", "empty", "voice"] {
+        let mut reply = playing_step(240);
+        run(&mut reply, |r, out| {
+            r.say(step(9, 0), "B.", out);
+            r.say(step(10, 0), "C.", out);
+            r.done(seg(0), out);
+        });
+        let result = run(&mut reply, |r, out| {
+            match reason {
+                "discard" => r.decide(dispatch(1), SpeechDecision::Discard, out).unwrap(),
+                "removed" => r.scenes_removed(&[SceneId(9)], out),
+                "failed" => r.step_failed(SceneId(9), out),
+                "empty" => r.done(seg(1), out),
+                _ => r.failed(seg(1), Failure::Run, out),
+            }
+            r.pcm(seg(1), vec![5; 7], out);
+            r.done(seg(1), out);
+            r.decide(dispatch(1), SpeechDecision::Allow, out).unwrap();
+        });
+        let mut expected = Vec::new();
+        if reason == "discard" {
+            expected.push(Speech::DecisionTaken(dispatch(1)));
+        }
+        if matches!(reason, "discard" | "removed" | "failed") {
+            expected.push(Speech::Cancel);
+        }
+        expected.push(pcm(1, 0, 0, Some(0)));
+        if reason == "voice" {
+            expected.push(pcm(2, 0, 0, Some(0)));
+        }
+        expected.push(Speech::DecisionTaken(dispatch(1)));
+        assert_eq!(result, expected, "{reason}");
+    }
+}
+
 #[test]
 fn two_speech_steps_decide_in_order_and_discard_owes_one_final() {
     let mut reply = Reply::new(
