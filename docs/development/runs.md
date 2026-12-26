@@ -643,7 +643,8 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   that queues deadlines must add a generation. On discovery release, the new first build and
   the runtime timer share one absolute deadline, set from `wall_clock_s` (120 s by default)
   at release. Existing cancellation still applies, and the previous build stays cancelled.
-  Turns from a capture hold don't wait.
+  Turns from a capture hold don't wait for Claude Code. A hold on `ChatGPT` waits for its first
+  model list before it becomes a turn ([voice](voice.md)).
 - **Holds and jobs.** A hold records the same arrival when it's prepared and answers on its
   choice's route, checked when its read returns and again before each send. A change to another
   kind leaves it, a change to its own kind ends it, and while its read is still out a change to

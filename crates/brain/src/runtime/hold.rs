@@ -228,7 +228,7 @@ struct Hold {
     screen_recipient: Option<(ConnectionKind, ModelSlug)>,
     /// The offer revision an armed screen part was armed under; its release must carry it.
     armed_notice: Option<NoticeRevision>,
-    /// The transcript, while it waits for a screen hold's picture.
+    /// The transcript, while it waits for a screen hold's picture or `ChatGPT`'s model list.
     words: Option<String>,
     /// The app named for its new task, which can come before its snapshot does.
     app: Option<AppName>,
@@ -784,7 +784,7 @@ impl Brain {
             }
             ControlToBrain::ExclusionLapsed { lease } => {
                 if self.holds.lease_lapsed(*lease) {
-                    self.hold_screen_settled(link)?;
+                    self.hold_words_settled(link)?;
                     self.hold_publication_due(link)?;
                     return Ok(true);
                 }
@@ -976,13 +976,17 @@ impl Brain {
         }
         // Its words are in, so the voice part no longer matters; the run's admission still does.
         if hold.words.is_some() {
-            return Ok(());
+            return self.hold_words_settled(link);
         }
         if Instant::now() >= hold.deadline {
             return self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link);
         }
         if let Some(snapshot) = &hold.snapshot
-            && !self.coordinator.admits_hold(snapshot)
+            && !(if hold.ask.is_some() {
+                self.coordinator.keeps_recording(snapshot)
+            } else {
+                self.coordinator.keeps_hold(snapshot)
+            })
         {
             let choice = snapshot.defaults.choice.as_ref();
             let local = snapshot.kind() == ConnectionKind::LocalChat;
@@ -1219,6 +1223,15 @@ impl Brain {
                     self.observer.send(super::Seen::WordsWaiting).ok();
                     return Ok(());
                 }
+                if self.hold_awaits_list()
+                    && let Some(hold) = self.holds.pending.as_mut()
+                {
+                    hold.deadline = Instant::now() + self.coordinator.tuning.finding_wait;
+                    hold.words = Some(text);
+                    #[cfg(test)]
+                    self.observer.send(super::Seen::WordsWaiting).ok();
+                    return Ok(());
+                }
                 self.hold_submit(text, link)
             }
             Event::Decoded(_, SttResult::NotLoaded | SttResult::Stale) => {
@@ -1231,11 +1244,21 @@ impl Brain {
             Event::Screen(event) => self.hold_screen_event(event, link),
             Event::PublicationDue => {
                 self.hold_publication_due(link)?;
-                self.hold_screen_settled(link)
+                self.hold_words_settled(link)
             }
             // The loop hands a typed capture's events to `typed_event`.
             Event::Typed(_) => Ok(()),
         }
+    }
+
+    /// `ChatGPT`'s model list is still being read, and the pending hold can't answer before it.
+    fn hold_awaits_list(&self) -> bool {
+        self.account.catalog_read_pending()
+            && (self.holds.pending.as_ref())
+                .and_then(|hold| hold.snapshot.as_ref())
+                .is_some_and(|snapshot| {
+                    self.coordinator.keeps_hold(snapshot) && !self.coordinator.admits_hold(snapshot)
+                })
     }
 
     /// Hands the pending hold's transcript and screen to its run.
@@ -1449,7 +1472,7 @@ impl Brain {
         if unsupported {
             self.screen_holds_changed(link)?;
         }
-        self.hold_screen_settled(link)
+        self.hold_words_settled(link)
     }
 
     fn hold_publication_due(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
@@ -1459,7 +1482,11 @@ impl Brain {
         Ok(())
     }
 
-    fn hold_screen_settled(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
+    /// Words that wait for nothing any more go on: their picture is settled, and so is the list.
+    fn hold_words_settled(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
+        if self.hold_awaits_list() {
+            return Ok(());
+        }
         let waited = self
             .holds
             .pending

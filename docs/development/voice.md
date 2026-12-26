@@ -1197,6 +1197,15 @@ unless a check is already out, so a hold after the server has started goes on
 ([engines](engines.md#the-local-servers-check)). Nothing of the refused hold is kept. A hold
 cancelled or aimed at a thread being deleted during preparation stays `ChoiceChanged`.
 
+A proved `ChatGPT` sign-in whose model list is still unread is ready for a hold
+(`Coordinator::keeps_hold`): it records and transcribes, the shell gets its words
+(`HoldWords`) as usual, and the brain keeps them in `Hold::words` until the read ends or
+`finding_wait_s` passes. The list's arrival under the same sign-in doesn't end the hold, before or
+after its words. Then the words are submitted once. A list without the hold's model, a failed read
+or the deadline ends the hold as `ChoiceChanged` with nothing stored, and the shell puts the words
+it has back in the box. Meanwhile the shell keeps showing Transcribing, and Esc, a new turn or a
+lost shell end the hold as they end any other.
+
 Both owners, speech input's and spoken replies', take `load(models, ask)` and `unload(ask)`, where
 the ask is the caller's own counter, and send one `LoadReport { ask, event }` per outcome:
 
