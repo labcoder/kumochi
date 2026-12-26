@@ -160,11 +160,7 @@ fn settings() -> Settings {
     let settings = Settings::new(crate::platform::shortcut_section);
     settings.appearance.drawable.set(Backdrop::Blurred);
     settings.connections.set(Projection {
-        rows: rows(if KEYED.take() {
-            KeyView::Ready
-        } else {
-            KeyView::Missing
-        }),
+        rows: rows(),
         inline: other.then_some(Inline {
             removal: kumochi_shell_core::key_paste::Removal::None,
             failure: None,
@@ -318,7 +314,7 @@ fn open_picker() -> PickerShown {
 }
 
 /// Every provider's row before anyone signs in, each with its button, and the key's in `key`.
-fn rows(key: KeyView) -> [kumochi_shell_core::connections::Row; 4] {
+fn rows() -> [kumochi_shell_core::connections::Row; 4] {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(1));
@@ -334,7 +330,11 @@ fn rows(key: KeyView) -> [kumochi_shell_core::connections::Row; 4] {
         LinkEvent::Connections {
             generation: 1,
             view: ConnectionsView {
-                anthropic: key,
+                anthropic: if KEYED.take() {
+                    KeyView::Ready
+                } else {
+                    KeyView::Missing
+                },
                 anthropic_revision: Some(1),
                 claude_code: ClaudeCodeView::NotFound,
             },
