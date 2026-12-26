@@ -212,22 +212,18 @@ fn pointer() -> Option<ReleasePointer> {
 }
 
 impl DockHold {
-    /// Tells the pump of a plain Esc, delivers `event` to the hold, then tells a double tap's open,
-    /// in that order; returns the gesture's next deadline.
+    /// Delivers `event` to the hold, a plain Esc told on the way, then tells a double tap's open;
+    /// returns the gesture's next deadline.
     fn deliver(&self, stamp: u64, chord: &Chord, event: Event, at: EventTime) -> Option<Instant> {
         if let Some(serial) = at.dismiss_escape {
             self.hold.send(NativeEvent::DismissEscape(serial));
             return None;
         }
         // The plain lease fires only with no modifier down, and a hold's own Esc comes as Reset
-        // through the talk chord, so every Escape is a press. It goes before the end the fence
-        // gives a hold let go earlier: the pump gives a press to a pending hold and nothing else,
-        // and once that hold had ended the same press would stop a drawing too.
-        if event == Event::Escape {
-            let effect = KeyEffect::Escape(at.speech_escape_owner);
-            self.hold.send(NativeEvent::Keys { stamp, effect });
-        }
-        let delivered = self.hold.deliver(stamp, chord, event, at);
+        // through the talk chord, so every Escape is a press.
+        let press =
+            || (event == Event::Escape).then_some(KeyEffect::Escape(at.speech_escape_owner));
+        let delivered = self.hold.deliver(stamp, chord, event, at, press);
         if let Some(effect) = delivered.open_input {
             self.hold.send(NativeEvent::Keys { stamp, effect });
         }
@@ -1108,13 +1104,31 @@ pub(super) mod tests {
             [(1, Recognized(GestureId(3))), (1, Ended(GestureId(3)))]
         );
         keys.deliver(Event::Escape, due + LATER);
-        assert_eq!(
-            heard(&told),
-            [
-                (1, Escape(SpeechEscapeOwner::Outside)),
-                (1, Ended(GestureId(3)))
-            ],
-            "the press is told before the released hold's end, which would leave it a drawing to stop"
+        let order: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+        assert!(
+            matches!(
+                order[..],
+                [
+                    NativeEvent::Keys {
+                        effect: Escape(SpeechEscapeOwner::Outside),
+                        ..
+                    },
+                    NativeEvent::Hold {
+                        key: HoldKey::End {
+                            gesture: GestureId(3),
+                            cancelled: true,
+                            ..
+                        },
+                        ..
+                    },
+                    NativeEvent::Keys {
+                        effect: Ended(GestureId(3)),
+                        ..
+                    },
+                    ..
+                ]
+            ),
+            "the press is told before the released hold's end, which would leave it a drawing to stop: {order:?}"
         );
     }
 
