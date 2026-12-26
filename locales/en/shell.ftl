@@ -685,6 +685,7 @@ effort-medium = Medium
 effort-high = High
 effort-xhigh = Extra high
 effort-max = Max
+effort-provider-default = Provider default
 privacy-stays = It all stays here
 privacy-stays-help = { $app } keeps your chat, tasks and drawings on this computer. Screenshots aren't saved with them.
 privacy-leaves = What leaves

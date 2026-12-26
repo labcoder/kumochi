@@ -1274,8 +1274,10 @@ flowchart LR
   machine answers with an error owes a refusal to the next settle; `Stopped` always does, so a
   drawing still preparing is refused too. The stage route's end calls `stopped(None, false)` and
   owes the same refusal, so a renderer that closed with no `Stopped` opens nothing again. The
-  host opens under the capture lease in force, which binds it to the drawing slot
-  ([capture exclusion](#capture-exclusion)).
+  host opens under the capture lease in force, which covers it and binds it to the drawing slot
+  ([capture exclusion](#capture-exclusion)): the lease puts that cover back when it ends, even
+  one revoked while its first snapshots are still out. A lease already over when the pump's turn
+  takes the bind holds nothing, so the pump asks the renderer to put that host back itself.
 - **The anchor.** The dock sends `Anchored` with the dock's window after each confirmed pass that
   placed it (a first placement, a move or a display refresh), since another topmost window may
   have come between them, and `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
@@ -2626,6 +2628,13 @@ flowchart LR
   picture is an Image named by the SVG's title, or Diagram, which a chart always is. The message's
   own name says that in place of the code, which it reads only while the card shows it.
 - **The focus** inside the code, on Copy code, holds the picture back until it leaves.
+- **A late picture** keeps the passage showing below it still. The list already compensates for
+  whole rows above the viewport. Within the first visible row, the card asks the local NativeShell
+  core (`ElementRef::keep_below`) to include its measured height change in the same `ScrollBy`
+  if it was wholly above the viewport or shrinks past the top while the passage shows.
+  A card that still spans the top keeps its own top edge in place.
+  The adjustment carries a gesture along, and Chat remembers the new depth in the answer.
+  Following Latest and showing a pressed button keep their own rules.
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
@@ -3013,9 +3022,10 @@ answer), or with `TYPED_SCREEN` off.
   it was hidden. `slot` is the input custody slot a box mounts on, with its pane, and `held` why that
   slot holds an unsent item ([custody.md](custody.md), "The pump"); no view reads them yet.
 - **The model chip** (`ui::picker`, `shell::chat::pick`, `shell::chat::model`). Row two starts
-  with the chip: the model and level the open chat runs on as the catalogs name them
-  (`picker::chip`), "Pick another" once no catalog offers it or the chat's saved choice is
-  `Unavailable`. It shows only what the brain committed: the chat's by-id answer
+  with the chip: the model and level the next request would use (`picker::chip`), "Provider
+  default" when a key omits effort, and no level on a local model. It says "Pick another"
+  for an unlisted model, an unsupported required level or a saved choice of `Unavailable`.
+  It reads the chat's by-id answer
   (`Runs::model_choice`), or the default it follows. `Shell::chip_target` says what a pick edits:
   - `Global`, in a New chat and in Kumo's while it follows the default: a pick sends
     `SetDefaultModel` through `Settings::send_model_choice`'s pending slot, and the chip shows the

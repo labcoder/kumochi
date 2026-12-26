@@ -628,6 +628,7 @@ texts! {
     EffortHigh => "effort-high",
     EffortXHigh => "effort-xhigh",
     EffortMax => "effort-max",
+    EffortProviderDefault => "effort-provider-default",
     PrivacyTracking => "privacy-tracking",
     PrivacyTrackingHelp => "privacy-tracking-help",
     PrivacyFiles => "privacy-files",

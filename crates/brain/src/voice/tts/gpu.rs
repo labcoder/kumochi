@@ -82,7 +82,7 @@ pub(super) fn frames<'a>(
             if let Some((_, lacking)) = opening
                 && Instant::now() >= due
             {
-                if next.is_none() && held.is_empty() && voice.admission().pending_cancels != 0 {
+                if next.is_none() && held.is_empty() && speech.behind_cancel {
                     return Some(Err(TtsError::Cancelling));
                 }
                 tracing::warn!(lacking, "the GPU voice missed its opening deadline");

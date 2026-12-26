@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::settings::checked;
-use super::{ConnectionKind, NameError, ThreadId};
+use super::{ConnectionKind, ErrorKey, NameError, ThreadId};
 
 /// The longest thread title, in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 80;
@@ -373,6 +373,27 @@ pub fn effective_effort(supported: EffortSet, wanted: Effort) -> Effort {
         .unwrap_or_else(|| supported.lowest())
 }
 
+/// The level to send for a listed model, or `None` to omit it. Never changes the saved choice.
+///
+/// # Errors
+/// [`ErrorKey::ModelUnavailable`] when the route requires a level it can't supply.
+pub fn admit_effort(
+    connection: ConnectionKind,
+    supported: Option<EffortSet>,
+    wanted: Effort,
+) -> Result<Option<Effort>, ErrorKey> {
+    let listed = supported.is_some_and(|levels| levels.contains(wanted));
+    match connection {
+        ConnectionKind::ChatGpt => supported
+            .map(|levels| Some(effective_effort(levels, wanted)))
+            .ok_or(ErrorKey::ModelUnavailable),
+        ConnectionKind::ClaudeCode if listed => Ok(Some(wanted)),
+        ConnectionKind::ClaudeCode => Err(ErrorKey::ModelUnavailable),
+        ConnectionKind::AnthropicKey => Ok(listed.then_some(wanted)),
+        ConnectionKind::LocalChat => Ok(None),
+    }
+}
+
 /// The model and effort a thread runs on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelChoice {
@@ -508,6 +529,28 @@ mod tests {
             deduped.iter().collect::<Vec<_>>(),
             [Effort::Low, Effort::High]
         );
+    }
+
+    #[test]
+    fn effort_admission_distinguishes_a_refusal_from_a_provider_default() {
+        use ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode, LocalChat};
+        use Effort::{High, Low};
+        let low = EffortSet::new([Low]);
+        let high = EffortSet::new([High]);
+        let unavailable = Err(ErrorKey::ModelUnavailable);
+        for (route, levels, expected) in [
+            (ChatGpt, None, unavailable),
+            (ChatGpt, low, Ok(Some(Low))),
+            (ClaudeCode, None, unavailable),
+            (ClaudeCode, low, unavailable),
+            (ClaudeCode, high, Ok(Some(High))),
+            (AnthropicKey, None, Ok(None)),
+            (AnthropicKey, low, Ok(None)),
+            (AnthropicKey, high, Ok(Some(High))),
+            (LocalChat, high, Ok(None)),
+        ] {
+            assert_eq!(admit_effort(route, levels, High), expected, "{route:?}");
+        }
     }
 
     #[test]

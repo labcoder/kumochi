@@ -873,6 +873,8 @@ clock) when the presenter accepts the step as shown, and `lag_us` is how long be
 answered the presented frame that counted its paint. The report takes the lag off to get
 `accepted_paint_qpc` and gives `first_step_byte_to_accepted_paint_ms`, the endpoint the GPUI
 observer gives. It is stamped after the present returns; GPUI's observer stamps its paint before presenting.
+The shell reads its clock on both sides of the counter and dates the counter by the middle. If the
+two are more than 100 µs apart it writes no row, and the trial fails.
 Each row must name the brain's exact step and fall between its pipe queue and `StepShown`
 stamps. Before publishing a NativeShell trial, the report also requires a `draw-rest.stamps`
 row for each counted paint, in paint order, matching the shell PID, run, scene and index.
@@ -890,8 +892,8 @@ non-frame routes. Watchdog history on a frame route does not establish causality
 file has no header; the retained copy starts with `frequency <hz>` and then keeps the rows as
 written.
 
-A NativeShell trial isn't narrated. The narration-time field is zero with the current
-presenter; authored entrances and delays still count.
+The narration-time field is zero with the current presenter; authored entrances and delays
+still count.
 The report estimates narration overlap only if a narrated predecessor reserves time
 beyond its entrance.
 
@@ -910,8 +912,35 @@ drawing clock reads or file writes. Their cost has not been measured end to end.
 
 With `KUMOCHI_DRAW_NARRATED=1` beside the Gate draw fixture, the Brain's replay gives its three
 timing steps `start: speech`, each with its own fixed sentence for the local spoken-replies
-voice. The recorded plot stays step 0. The Brain and the shell accept only `1`; the shell
-reads the variable only once it admits the fixture, so it never refuses any other launch.
+voice. The recorded plot stays step 0. The Brain accepts only `1`, and so does the old shell, once
+it admits the fixture.
+
+Nobody hears the voice. A Gate shell started with the variable plays it on the real output
+device and blanks each buffer as the last thing its callback does, after taking the timing and
+the level from it. So the onsets are the device's own, and the computer's volume stays as it is.
+
+NativeShell asks the narrated question once its own session reports Spoken replies ready, on top
+of what the Plain one waits for, and it looks again at each link event. It has no deadline of its
+own: if the voice never comes, the shell quits after 65 seconds with nothing drawn, and the trial
+fails. As each step activates on the narrated pair, it adds a row to `draw-onset.stamps`, beside
+its paint stamps:
+
+```
+onset <pid> <run> <scene> <index> <qpc> <ago_us> <conducted>
+```
+
+`qpc` is the input counter just after the step activated, and `ago_us` is how long before that the
+conductor predicted its speech would start, so the report takes one off the other to get the
+onset. `conducted=0` means the step activated on its authored clock, a silent fallback, with
+`ago_us` zero. Each row must name one of the brain's steps and fall between that step's pipe queue
+and accepted paint. The counter is dated as a paint's is; a wider pair of reads leaves the onset
+missing. NativeShell stamps neither the handoff to the speaker nor the Allow.
+
+When the speaker reports the last step's speech over, heard or not, the shell adds
+`ended <pid> <run> <scene> <index>`. Without that row the last step's onset counts as missing, so a
+trial whose shell quit during the last sentence can't pass.
+
+The rest of this section is the old shell's, up to the Brain's receipt, which both share.
 
 The shell submits the narrated fixture only once its own session reports Spoken replies
 ready and the brain has acknowledged its Conducted output registration, so the first sentence
@@ -985,26 +1014,29 @@ variable. A contained worker must not decide this from an inherited environment.
 #### Narrated drawing timing
 
 `xtask draw-timing <transcript> --narrated <fps> <models-dir> [--prebuilt] <shell-sha256> <brain-sha256>`
-runs the old shell's trial with the [narrated hooks](#narrated-drawing-hooks) on. The run copies the
+runs a trial with the [narrated hooks](#narrated-drawing-hooks) on, NativeShell's unless `--gpui`
+follows `<models-dir>`. The run copies the
 voice from `<models-dir>/spoken-replies`, checked against the manifest, into its own models
 folder. It lists the voice as installed with talk-back on, and sets `max_frame_rate` to
 `<fps>`, which must be one of the caps a user can pick. Use 144 on a 144 Hz display and 60 for
 the capped trial: Automatic would pace at 60 or 72 by display. A cap never changes the display
 mode. The product pacer divides the refresh by the smallest whole number that brings it to the
-cap or under, so 60 on a 144 Hz display draws at 48 fps. The run plays audio.
+cap or under, so 60 on a 144 Hz display draws at 48 fps. The run needs an output device and makes
+no sound.
 
-The trial stops the app only after all four paints and the last step's speech outcome: its
-`draw_spoken` row, or an onset with `conducted=0`. So each sentence's final audio is in before
-the Brain writes its receipt, all under the trial's 90-second deadline. The report prints
+NativeShell quits on its own after 65 seconds, under the trial's 90-second deadline. The old shell's
+trial stops the app only after all four paints and the last step's speech outcome: its
+`draw_spoken` row, or an onset with `conducted=0`. The report prints
 `speech_rows` and `speech_lost`, and leaves out the Plain recipe's step 3 after-delay, which
 the narrated recipe doesn't have.
 
 Each speech step becomes one row of `skew.txt`, with the run, scene, step index, onset and
 paint times from the drawing call, signed skew (paint minus onset), the display refresh rate
-and the frame cap, the narrate → Allow and Allow → onset splits, and `derived_gap_us`. That gap
+and the frame cap, the narrate → Allow and Allow → onset splits, which are `NA` for NativeShell,
+and `derived_gap_us`. That gap
 is derived, not observed: the step's onset minus the previous step's onset and the previous
 segment's synthesized length. `state` is `measured`, `silent` or `missing` (no onset row,
-or an unmapped one). `refresh_hz` is the display mode from `environment-before.txt` and
+an unmapped one, or a last sentence that hadn't ended). `refresh_hz` is the display mode from `environment-before.txt` and
 `environment-after.txt`. The trial fails if the two differ. A summary line follows with
 p50, p95 and max of signed and absolute skew, nearest rank, over the measured steps. `met` is
 `1` or `0` for whether p95 absolute skew is at most 50 ms, but only when every speech step

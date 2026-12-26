@@ -24,7 +24,7 @@ after their build stops; background jobs keep their separate job-keyed collector
 
 | Part | Where it comes from |
 |---|---|
-| Model and effort | The run's snapshot: the thread's model choice, else the default model. The coordinator checks it against its route's catalog at admission. ChatGPT pins a supported effort for the run; an unavailable model or unknown effort support gives `ModelUnavailable` (see [runs](runs.md#availability)). The dev fixture needs no choice, and a real engine refuses a request without one. |
+| Model and effort | The run's snapshot: the thread's model choice, else the default model. The coordinator pins the level or its omission at admission on the chosen route (see [runs](runs.md#availability)). The dev fixture needs no choice, and a real engine refuses a request without one. |
 | Instructions | `prompts/instructions.md` and the role file for the run's origin (`kumo.md` or `task.md`). The assistant's name and the user's name come from the run's snapshot, taken once when the run starts, so a rename applies from the next run. Each name comes with a line saying it is the current one, so a different name in earlier turns or a summary is out of date. An unset user name leaves its lines out. Names are filled in one pass, so a name is never read as a placeholder. The person's own help instructions, when saved, join as their own framed and closed block, so every engine that sends this request carries them; title and summary jobs use other prompts and don't ([settings](settings.md#help-instructions)). |
 | Tools | Kumo: `draw`, `draft_issue`, `search_history`, `read_history`, `list_tasks`; a task: `draw`, `draft_issue`, `search_history`, `read_history`. |
 | Summary | The newest summary (PR 17), as `Summary of events 1–212:` and its text. Events it covers aren't sent raw. |
@@ -188,8 +188,9 @@ sequenceDiagram
   again, after the delete's answer when it's still pending. An ask from an ended run gets
   `Rebuild` and nothing is built. A job's ask is granted only while it holds the job slot under
   its account (see [Background jobs](#background-jobs)).
-  An Anthropic API-key send with an explicit effort asks for that level as well. The grant
-  requires the current catalog to offer it on the exact model in the request.
+  Every engine asks with `SendReady`. The coordinator checks its own admitted model and
+  explicit level, not a level reported by the engine. ChatGPT runs stop checking the catalog
+  after the first grant; a tool round never changes the pin.
   The first grant that carries the held picture also waits for a committed authorization class
   (no image or recipient data). The coordinator then rechecks the build, its sources and
   authority. No transport lease exists during this wait, so a refusal, cancellation or timeout

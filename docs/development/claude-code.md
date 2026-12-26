@@ -568,9 +568,10 @@ What the sweep leaves, and why it stays small (seen on the reference machine by 
 
 `engines/claude_code/launch.rs` runs one question on one launch. `runtime/claude.rs` owns the
 attempts. A run's round, or a title or summary job, whose choice names Claude Code asks one: the
-runtime's `Brain::owned_engine` calls `Claude::question` for both. It uses one of `MODELS`'
-aliases for `--model` and maps the chosen effort to its CLI word (`low`, `medium`, `high`, `xhigh`,
-`max`) only if that alias lists it. It fixes the snapshot's tool offer and takes a fresh attempt. A
+runtime's `Brain::owned_engine` calls `Claude::question` for both. Admission requires an exact
+model and level from the catalog. The launcher checks the same pair against `MODELS` before
+passing the alias as `--model` and mapping the level to its CLI word (`low`, `medium`, `high`,
+`xhigh`, `max`). It fixes the snapshot's tool offer and takes a fresh attempt. A
 refusal becomes a round that fails at once through `Unserved`: with Claude Code's own reason while
 no launch would be admitted, and otherwise with the refusal's: `ModelUnavailable` with Open
 Settings for an unlisted alias or effort, `ClaudeCodeBusy` with Retry while the lane's queue is

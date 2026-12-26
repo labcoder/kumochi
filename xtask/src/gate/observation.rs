@@ -10,9 +10,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{INPUT_SESSION_MARKER, OBSERVER_REPAINT_MESSAGE};
 
 mod draw;
-#[cfg(test)]
-pub(super) use draw::Onset;
-pub(super) use draw::{Active, DRAW_STEPS, DrawKey, DrawStep};
+pub(super) use draw::{Active, DRAW_STEPS, DrawKey, DrawStep, Onset};
 
 #[derive(Debug, Clone, Copy)]
 #[expect(

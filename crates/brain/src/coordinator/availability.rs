@@ -3,18 +3,18 @@
 //! sign-in each kind had ready when it arrived, and its first build binds the route of its
 //! choice's kind under that sign-in. Before then, a change to a kind takes it out of the arrival
 //! and the run ends once none is left; after, only a change to the route's own kind ends it. The
-//! model check (S4) runs once, on the first build, against the route's catalog.
+//! first build pins the model's effort; a send checks the pin without changing it.
 
 use std::time::Duration;
 
 use kumochi_protocol::local_tier;
 use kumochi_protocol::message::{
     Action, ConnectionKind, ControlToShell, DeliveryProof, Effort, ErrorKey, HistoryFailureCause,
-    ModelChoice, ModelInfo, ModelSlug, RunId, ScreenOff, UserError, effective_effort,
+    ModelChoice, ModelInfo, ModelSlug, RunId, ScreenOff, UserError, admit_effort,
 };
 
 use super::fallback::Proof;
-use super::{Coordinator, Effect, SendKey, Stale};
+use super::{Coordinator, Effect, Run, SendKey, Stale};
 use crate::connections::facts::{self, KINDS, PerKind};
 use crate::connections::model::error::{Failure as Stream, RejectionOrigin};
 use crate::context::window::{Limits, Window};
@@ -793,33 +793,35 @@ impl Coordinator {
         }
     }
 
-    /// Whether a send on `route` may go to `model`: on any route but the key's and the local
-    /// server's, yes; on those, only while the ready catalog offers the exact model and any
-    /// effort already in the body.
+    /// Ask `refusal` first: only a ready catalog can withdraw a model or level.
+    pub(super) fn withdrawn(&self, run: &Run) -> Option<UserError> {
+        let route = run.route?;
+        if route.kind == ConnectionKind::ChatGpt && run.chatgpt_granted {
+            return None;
+        }
+        let choice = run.snapshot.as_ref()?.choice.as_ref()?;
+        (!self.offered(route, Some(choice.model.as_str()), run.effective_effort))
+            .then(model_unavailable)
+    }
+
     pub(super) fn offered(
         &self,
         route: Route,
         model: Option<&str>,
         effort: Option<Effort>,
     ) -> bool {
-        if !matches!(
-            route.kind,
-            ConnectionKind::AnthropicKey | ConnectionKind::LocalChat
-        ) {
-            return true;
-        }
-        let (Availability::Ready(ready), Some(model)) = (self.availability_of(route.kind), model)
-        else {
+        let Availability::Ready(ready) = self.availability_of(route.kind) else {
             return false;
         };
-        ready.models.iter().any(|offered| {
-            offered.slug.as_str() == model
-                && effort.is_none_or(|level| {
-                    offered
-                        .supported_efforts
-                        .is_some_and(|set| set.contains(level))
-                })
-        })
+        ready.trusted()
+            || ready.models.iter().any(|offered| {
+                Some(offered.slug.as_str()) == model
+                    && effort.is_none_or(|level| {
+                        offered
+                            .supported_efforts
+                            .is_some_and(|set| set.contains(level))
+                    })
+            })
     }
 
     /// Why a run on `route` can't go on, if it can't: another sign-in on its kind needs a sign-in
@@ -877,8 +879,8 @@ impl Coordinator {
             })
     }
 
-    /// S4: a run's model must be in its route's catalog, as its first build read it. The
-    /// thread's choice is never changed, and nothing goes to another model.
+    /// `answers_on` checks the catalog for a hold or typed picture. A run's first build
+    /// checks the model and level together in `resolve_effort`.
     pub(super) fn unlisted(
         &self,
         kind: ConnectionKind,
@@ -890,23 +892,30 @@ impl Coordinator {
         (!ready.lists(choice)).then(model_unavailable)
     }
 
-    pub(super) fn resolve_chatgpt_effort(
+    pub(super) fn resolve_effort(
         &self,
         route: Route,
         choice: Option<&ModelChoice>,
-    ) -> Option<Effort> {
-        let choice = choice.filter(|choice| choice.connection == route.kind)?;
+    ) -> Result<Option<Effort>, UserError> {
         let Availability::Ready(ready) = self.availability_of(route.kind) else {
-            return None;
+            return Err(model_unavailable());
         };
         if route.tag != ready.connection {
-            return None;
+            return Err(model_unavailable());
         }
+        if ready.trusted() {
+            return Ok(None);
+        }
+        let choice = choice
+            .filter(|choice| choice.connection == route.kind)
+            .ok_or_else(model_unavailable)?;
         let model = ready
             .models
             .iter()
-            .find(|model| model.slug == choice.model)?;
-        Some(effective_effort(model.supported_efforts?, choice.effort))
+            .find(|model| model.slug == choice.model)
+            .ok_or_else(model_unavailable)?;
+        admit_effort(route.kind, model.supported_efforts, choice.effort)
+            .map_err(|_| model_unavailable())
     }
 
     /// The dev fixture's draw calls draw without being offered.

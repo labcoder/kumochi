@@ -934,7 +934,7 @@ pub(super) use tests::with_empty_catalog;
 impl Brain {
     pub(super) fn key_engine(&mut self, request: &RunRequest) -> Option<Box<dyn Engine>> {
         let transport = self.account.connections.transport.clone()?;
-        let (tag, motion) = self.coordinator.key_motion(request)?;
+        let (tag, motion, effort) = self.coordinator.key_motion(request)?;
         let authority = self.account.connections.verified.as_ref()?;
         if authority.tag != tag {
             return None;
@@ -942,14 +942,11 @@ impl Brain {
         // Every send, a job's rereading of the saved choice included, goes only to a model the
         // checked catalog offers now.
         let model = &request.request.choice.as_ref()?.model;
-        let efforts = self
-            .account
+        self.account
             .connections
             .models
             .iter()
-            .find(|offered| offered.info.slug == *model)?
-            .info
-            .supported_efforts;
+            .find(|offered| offered.info.slug == *model)?;
         let authority = Arc::clone(authority);
         let allowance = self.key_allowance.of(request.run)?;
         let account = self.account.reads_tx.clone();
@@ -988,7 +985,7 @@ impl Brain {
             live,
             tag,
             motion,
-            efforts,
+            effort,
         }))
     }
 

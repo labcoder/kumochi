@@ -491,9 +491,9 @@ fn chatgpt_inline_and_its_rebuild_use_the_same_granted_effort() {
         assert_eq!(body["model"], "sparse");
         assert_eq!(body["reasoning"]["effort"], "high");
     };
-    core.handle(catalog(Effort::Medium)).unwrap();
     assert_body(&core.handle(Input::CompactBuilt(done)).unwrap(), 2);
     assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+    core.handle(catalog(Effort::Medium)).unwrap();
     core.handle(Input::SendSettled {
         lease: LeaseId {
             key: SendKey::Build(key(2)),
@@ -571,7 +571,7 @@ fn compacting_on(kind: kumochi_protocol::message::ConnectionKind) -> Coordinator
             models: vec![ModelInfo {
                 slug: ModelSlug::new("haiku").expect("slug"),
                 display_name: ModelName::new("Haiku").expect("name"),
-                supported_efforts: None,
+                supported_efforts: kumochi_protocol::message::EffortSet::new([Effort::Low]),
             }],
             trusted_draw: false,
             images: Some(Vec::new()),

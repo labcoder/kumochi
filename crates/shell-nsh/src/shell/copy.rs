@@ -751,7 +751,8 @@ mod tests {
         let models = models.iter().map(|[slug, name]| ModelInfo {
             slug: ModelSlug::new(slug).unwrap(),
             display_name: ModelName::new(name).unwrap(),
-            supported_efforts: None,
+            supported_efforts: kumochi_protocol::message::EffortSet::new([Effort::Low])
+                .filter(|_| connection == ConnectionKind::ChatGpt),
         });
         LinkEvent::Data {
             generation,
