@@ -279,7 +279,10 @@ answer always comes: ending the job waits at most 5 s, and the supervisor gets 1
 
 - **A Speak** still goes through the `voice-tts` thread, whether or not Phonon is loaded. Its numbers
   are spelled out in the reply's language, then it's cut into pieces of at most 160 bytes [guess], at a
-  clause where there is one. Each piece is made whole, so that's the wait for the first sound.
+  clause where there is one. Each piece is made whole. The first can begin with half a second
+  of near silence. Before resampling, keep 50 ms before the first sample whose magnitude exceeds
+  98 out of 32,768 and skip anything earlier. Keep the whole piece if none does, and keep later
+  pieces whole so pauses inside a sentence don't change.
 - **Cancel** lets go of the piece being made at once, but the worker finishes it: the next Speak
   waits for that, up to one piece.
 - **Which voice.** Each Speak carries the voice, taken only once its install is recorded, as the GPU

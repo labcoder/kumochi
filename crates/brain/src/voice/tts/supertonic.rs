@@ -17,12 +17,14 @@ pub(super) fn frames<'a>(
     runtime: Handle,
     mut generation: watch::Receiver<u32>,
 ) -> impl Iterator<Item = Result<Vec<f32>, TtsError>> + 'a {
-    let mut chunks = text::split(text, MAX_CHUNK_BYTES, char::len_utf8);
-    let frame = usize::try_from(voice.rate / 10).unwrap_or(usize::MAX);
-    let mut pcm = Vec::new().into_iter();
+    let mut chunks = text::split(text, MAX_CHUNK_BYTES, char::len_utf8)
+        .filter(|chunk| chunk.contains(char::is_alphanumeric))
+        .enumerate();
+    let rate = usize::try_from(voice.rate).unwrap_or(usize::MAX);
+    let mut pcm = Vec::new().into_iter().skip(0);
     std::iter::from_fn(move || {
         while pcm.len() == 0 {
-            let next = chunks.find(|chunk| chunk.contains(char::is_alphanumeric))?;
+            let (index, next) = chunks.next()?;
             let spoken = runtime.block_on(async {
                 tokio::select! {
                     biased;
@@ -31,14 +33,23 @@ pub(super) fn frames<'a>(
                     spoken = voice.speak(next.to_owned(), speak.language) => Some(spoken),
                 }
             })?;
-            match spoken {
-                Ok(samples) => pcm = samples.into_iter(),
-                Err(_) => return Some(Err(TtsError::Synthesis)),
-            }
+            let Ok(samples) = spoken else {
+                return Some(Err(TtsError::Synthesis));
+            };
+            let skip = if index == 0 {
+                samples
+                    .iter()
+                    .position(|s| s.unsigned_abs() > 98)
+                    .unwrap_or(0)
+                    .saturating_sub(rate / 20)
+            } else {
+                0
+            };
+            pcm = samples.into_iter().skip(skip);
         }
         Some(Ok(pcm
             .by_ref()
-            .take(frame)
+            .take(rate / 10)
             .map(|sample| f32::from(sample) / -f32::from(i16::MIN))
             .collect()))
     })
