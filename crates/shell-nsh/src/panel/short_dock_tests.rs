@@ -357,7 +357,7 @@ fn card_button(dock: &Dock, title: &str) -> Option<NodeId> {
 }
 
 /// The list scrolls as the platform shows each stop, and only the cards near it are mounted.
-/// Mutations: keep Search over a short dock's list; show a closed card's every line there.
+/// Mutations: keep Search over a short dock's list; keep a wrapped header there.
 #[test]
 fn tab_reaches_every_card_in_a_short_dock() {
     for (display, ratio) in [([1280, 720], 2), ([1920, 1080], 2)] {
@@ -405,6 +405,26 @@ fn tab_reaches_every_card_in_a_short_dock() {
     }
 }
 
+/// How many lines the first card's last message may take, 0 for all of them.
+fn line_limit(dock: &Dock) -> Option<u32> {
+    let line = items_text(&dock.items, LONG);
+    dock.items.iter().rev().find_map(|item| match item {
+        MountItem::Text { id, text, .. } if *id == line => u32::try_from(text.max_lines).ok(),
+        _ => None,
+    })
+}
+
+/// Mutations: show a closed card's every line in a short dock; keep an open one cut.
+#[test]
+fn a_waiting_card_shows_two_lines_in_a_short_dock_until_it_is_pressed() {
+    let mut dock = task_list([1280, 720], 2, 1.5);
+    assert_eq!(line_limit(&dock), Some(2), "closed");
+    let card = card_button(&dock, "Book the campsite").expect("the first card");
+    activate_tab(&mut dock.core, card);
+    dock.settle();
+    assert_eq!(line_limit(&dock), Some(0), "open");
+}
+
 /// Default text at 1366 by 768 or more has room for everything. Mutation: raise the height under
 /// which the header folds, a card is cut, Search scrolls or a draft comes first past that dock's.
 #[test]
@@ -433,27 +453,22 @@ fn nothing_gives_way_at_default_text_from_1366_by_768() {
             !path_from_root(&dock.items, search).contains(&list),
             "{case}: Search stays over the list"
         );
-        let line = items_text(&dock.items, LONG);
-        let lines = dock.items.iter().rev().find_map(|item| match item {
-            MountItem::Text { id, text, .. } if *id == line => Some(text.max_lines),
-            _ => None,
-        });
         assert_eq!(
-            lines,
+            line_limit(&dock),
             Some(0),
             "{case}: a waiting card shows its every word"
         );
     }
 }
 
-/// The dock is as tall as its text asks on a display with the room, at 132% text by a rounding.
+/// The dock is as tall as its text asks on a display with the room, at 107% text by a rounding.
 /// Mutation: count a dock short by any fraction of a point.
 #[test]
 fn a_tasks_heading_and_card_stay_by_a_draft_in_a_dock_of_full_height() {
     for (display, text) in [
         ([1366, 768], 1.0),
         ([1920, 1080], 1.0),
-        ([1920, 1080], 1.32),
+        ([1920, 1080], 1.07),
     ] {
         let case = format!("{display:?}, text x{text}");
         let mut dock = Dock::open(display, 1, text, Some("Focus check task"), true);
