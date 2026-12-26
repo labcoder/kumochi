@@ -748,7 +748,8 @@ async fn a_title_takes_the_last_attempt_and_its_compaction_is_refused_unsent() {
 /// A 401 on a Messages post fails its run with the rejected-key notice and leaves the key
 /// Unconfirmed, so Check again comes back and the next ask is refused here as unavailable instead
 /// of sending another refused request. A 403 only fails its run, with the same notice: it can
-/// concern one model, so the key stays Ready and the next ask sends.
+/// concern one model, so the key stays Ready and the next ask sends. It names no cause, so its message
+/// is saved as refused and not accepted.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -767,7 +768,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             2,
             ErrorKey::AnthropicKeyRejected,
             ErrorKey::ModelUnavailable,
-            Some(HistoryFailureCause::AnthropicKeyRejected),
+            HistoryFailureCause::AnthropicKeyRejected,
         ),
         (
             403,
@@ -776,7 +777,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             3,
             ErrorKey::AnthropicKeyRejected,
             ErrorKey::AnthropicKeyRejected,
-            None,
+            HistoryFailureCause::Refused,
         ),
         (
             402,
@@ -785,7 +786,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             3,
             ErrorKey::AnthropicCredit,
             ErrorKey::AnthropicCredit,
-            Some(HistoryFailureCause::AnthropicCredit),
+            HistoryFailureCause::AnthropicCredit,
         ),
         (
             503,
@@ -794,7 +795,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             3,
             ErrorKey::AnthropicCredit,
             ErrorKey::AnthropicCredit,
-            Some(HistoryFailureCause::AnthropicCredit),
+            HistoryFailureCause::AnthropicCredit,
         ),
         (
             400,
@@ -803,7 +804,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             3,
             ErrorKey::AnthropicRetention,
             ErrorKey::AnthropicRetention,
-            Some(HistoryFailureCause::AnthropicRetention),
+            HistoryFailureCause::AnthropicRetention,
         ),
     ] {
         let scratch = Scratch::new(&format!("offline-key-refused-post-{status}"));
@@ -899,22 +900,19 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         let db = Store::open(&scratch.db()).expect("reopen durable history");
         let thread = db.main_thread().expect("main");
         let (rows, next) = db.pages().events_page(thread, None, 10).expect("history");
-        let kind = cause.map_or(PageEventKind::FailedUser, |cause| {
-            PageEventKind::ConnectionFailed {
-                failure: HistoryFailure {
-                    cause,
-                    delivery: DeliveryProof::NotAccepted,
-                },
-                screen: None,
-            }
-        });
+        let kind = PageEventKind::ConnectionFailed {
+            failure: HistoryFailure {
+                cause,
+                delivery: DeliveryProof::NotAccepted,
+            },
+            screen: None,
+        };
         assert_eq!(next, None);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].kind, kind);
         assert_eq!(
             rows[0].kind,
             match status {
-                400 | 402 | 503 => kind,
                 // The rejected key's next ask is refused before any post, so it's saved as not sent.
                 401 => PageEventKind::ConnectionFailed {
                     failure: HistoryFailure {
@@ -923,7 +921,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
                     },
                     screen: None,
                 },
-                _ => PageEventKind::FailedUser,
+                _ => kind,
             }
         );
         let script = peer.0.lock().expect("peer");

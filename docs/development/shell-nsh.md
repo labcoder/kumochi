@@ -2159,7 +2159,7 @@ Not sent and Try again.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
 add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
-have shown; its delivery line says Not sent. Not sent and Not delivered go, with their cause, once
+have shown; its delivery line says Not sent, or Not delivered when the provider refused it. Not sent and Not delivered go, with their cause, once
 a later turn may have carried the message ([store.md](store.md)). The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
@@ -2181,8 +2181,9 @@ The thread's newest message, when its page says it failed in a way that allows i
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
 the image), and Ask again for one that may have been read (a broken-off answer, an unproven
-delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none: its cause's
-move mends it. A message written for the model on this computer that a cloud model would now get
+delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none when
+its cause has a move that mends it, and Try again when it has no cause to name (`Refused`), labelled Try
+again without the image when it reads `Image`. A message written for the model on this computer that a cloud model would now get
 (`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
 this computer. Press Try again to send it to …", read out politely, and a press under that line sends
 it to that model only. If the model has changed since, the line changes and nothing goes. A turn that

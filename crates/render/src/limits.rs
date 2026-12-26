@@ -125,7 +125,8 @@ const FILLED_RECTS: usize = MAX_GLOBAL_FILL_VERTICES / RECT_POINTS;
 /// Primitive headers in one batch, and in one mesh: the most the global caps admit. Each
 /// producer charges every line it emits at least one path segment, and gives an object no more
 /// texts, lines and unfilled rects than its segment charge plus two, except a pie chart's title
-/// and eight legend names, which charge none; every chart paints a filled background. Filled
+/// and eight legend names, which charge none, and its labels beside the pie, one a slice at most,
+/// which their slices' segments cover; every chart paints a filled background. Filled
 /// and bordered rects and fills are paint work: a rect charges at least five points, a fill at
 /// least two. So 20,000 segments + 2 × 1,500 objects + 7 × 409 pie charts + 409 filled rects
 /// + 153 bordered rects + 1,024 fills = 27,449.

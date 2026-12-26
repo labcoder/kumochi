@@ -563,6 +563,10 @@ A turn never sent because its provider couldn't be reached is saved as
 build reads either as a generic failure that offers Ask again, which is how it reads its own. A run
 saved before these reasons keeps `engine`, which doesn't say why, so it still reads as generic.
 
+A turn its provider refused whole with a 4xx that names no cause is saved as
+`connection/refused/not_accepted`, so it reads Not delivered and offers Try again. A build from before
+that reason reads Not delivered with no button. A run saved as `engine` still reads as generic.
+
 A run that the user stopped, or a newer turn replaced, before that grant stays `interrupted`, with
 the reason `connection/stopped/not_sent` or `connection/replaced/not_sent`, and offers Try again. A
 run stopped or replaced after its grant keeps the reason `stop` or `replaced` and makes no claim. An
@@ -869,7 +873,8 @@ backups and the pagefile.
 - it's the live thread's newest user event;
 - its run failed in a way that allows that repeat, judged from the failure its page shows (a
   NotSent contradicted by a sent picture is dropped first). `NotSent` allows `try_again`, and
-  `PartialAnswer`, `Unproven` or no recorded failure allows `ask_again`. `NotAccepted`, a done
+  `PartialAnswer`, `Unproven` or no recorded failure allows `ask_again`. `NotAccepted` allows
+  `try_again` under `Refused`, which has no cause to fix, and neither under any other cause. A done
   run and one stopped or replaced after its grant allow neither.
 
 The repeat's own user event is newer than the original, so the newest-turn rule also makes a

@@ -551,16 +551,10 @@ fn delivery_line(
         return line.children(reason);
     };
     let sending = mine.asking == Asking::Sending;
-    let label = strings.get(match mine.repeat {
-        _ if sending => Text::ChatSending,
-        Some(RepeatHow::TryAgain) if mine.screen == Some(HeldScreen::Unsent) => {
-            Text::ChatTryAgainWithoutImage
-        }
-        Some(RepeatHow::AskAgain) if mine.screen == Some(HeldScreen::Image) => {
-            Text::ChatAskAgainWithoutImage
-        }
-        Some(RepeatHow::AskAgain) => Text::ChatAskAgain,
-        _ => Text::ChatTryAgain,
+    let label = strings.get(if sending {
+        Text::ChatSending
+    } else {
+        repeat_label(how, mine.screen)
     });
     let name = body.map_or_else(
         || label.clone(),
@@ -990,6 +984,17 @@ fn caret() -> View {
         .w(px(2.0))
         .h(|| px(length(Size::TextBody, 14.0)))
         .bg(|| theme().primary)
+}
+
+fn repeat_label(how: RepeatHow, screen: Option<HeldScreen>) -> Text {
+    match (how, screen) {
+        (RepeatHow::TryAgain, Some(HeldScreen::Unsent | HeldScreen::Image)) => {
+            Text::ChatTryAgainWithoutImage
+        }
+        (RepeatHow::AskAgain, Some(HeldScreen::Image)) => Text::ChatAskAgainWithoutImage,
+        (RepeatHow::TryAgain, _) => Text::ChatTryAgain,
+        (RepeatHow::AskAgain, _) => Text::ChatAskAgain,
+    }
 }
 
 fn delivery(fact: Delivery) -> Option<Text> {
@@ -1506,6 +1511,18 @@ mod tests {
         let mut plain = Shown::replied(9);
         plain.text = "One. Two.".to_owned();
         assert_eq!(live_words(&plain, 0), "One. Two.");
+    }
+
+    /// An image that went with a message its provider refused whole doesn't go with the repeat.
+    #[test]
+    fn a_repeat_of_a_message_with_an_image_says_it_goes_without_it() {
+        let image = Some(HeldScreen::Image);
+        for (how, label) in [
+            (RepeatHow::TryAgain, Text::ChatTryAgainWithoutImage),
+            (RepeatHow::AskAgain, Text::ChatAskAgainWithoutImage),
+        ] {
+            assert_eq!(repeat_label(how, image), label);
+        }
     }
 
     #[test]
