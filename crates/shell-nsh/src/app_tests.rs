@@ -600,6 +600,8 @@ impl Component for WelcomeConnect {
         });
         settings.connections.set(Projection {
             inline: Some(Inline {
+                removal: kumochi_shell_core::key_paste::Removal::None,
+                failure: None,
                 view: kumochi_protocol::message::KeyView::Ready,
                 revision: Some(1),
                 attempt: None,

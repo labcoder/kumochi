@@ -166,6 +166,8 @@ fn settings() -> Settings {
             KeyView::Missing
         }),
         inline: other.then_some(Inline {
+            removal: kumochi_shell_core::key_paste::Removal::None,
+            failure: None,
             view: KeyView::Missing,
             revision: None,
             attempt: None,

@@ -571,6 +571,8 @@ fn inline_binding_requires_a_current_visit_and_ends_at_coverage() {
     };
     assert!(ask(&mut shell, visit.clone()).is_none());
     shell.connections.last.inline = Some(super::Inline {
+        removal: kumochi_shell_core::key_paste::Removal::None,
+        failure: None,
         view: KeyView::Missing,
         revision: None,
         attempt: None,

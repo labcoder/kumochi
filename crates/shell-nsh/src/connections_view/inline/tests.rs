@@ -26,18 +26,17 @@ fn a_lent_draft_exposes_only_the_key_region_and_never_prints_it() {
 fn neither_a_receipt_nor_an_unsettled_save_can_claim_a_verified_key() {
     use KeyCheckOutcome::{Checked, Committed, Failed, PairUnsupported, ReadyToSubmit};
     let key = Inline {
+        removal: Removal::None,
+        failure: None,
         view: KeyView::Ready,
         revision: Some(4),
         attempt: None,
     };
     let check = |outcome| {
-        indication(
-            Inline {
-                attempt: Some((1, outcome)),
-                ..key
-            },
-            None,
-        )
+        indication(Inline {
+            attempt: Some((1, outcome)),
+            ..key
+        })
     };
     for outcome in [
         ReadyToSubmit,
@@ -54,8 +53,8 @@ fn neither_a_receipt_nor_an_unsettled_save_can_claim_a_verified_key() {
     let unsupported = check(PairUnsupported);
     assert!(unsupported.dots && !unsupported.verified && unsupported.disabled);
     assert_eq!(unsupported.note, Some(Text::AnthropicEntryUnavailable));
-    for removal in [Text::AnthropicRemoving, Text::AnthropicRemovePending] {
-        let status = indication(key, Some(removal));
+    for removal in [Removal::Waiting, Removal::Retry] {
+        let status = indication(Inline { removal, ..key });
         assert!(status.disabled && !status.dots && !status.verified);
     }
 }
@@ -74,21 +73,21 @@ fn only_the_current_attempt_can_fail_and_edits_retire_its_error() {
         send(1, Checked);
         send(2, ReadyToSubmit);
         send(1, Rejected(KeyRejection::Refused));
-        assert_eq!(editor.error.get_untracked(), None);
+        assert_eq!(editor.feedback.error.get_untracked(), None);
         editor.observe(SensitiveState { epoch: 13, ..empty });
         send(2, Rejected(KeyRejection::AdminKey));
         assert_eq!(
-            editor.error.get_untracked(),
-            Some((2, Text::AnthropicAdminKeyReason))
+            editor.feedback.error.get_untracked().map(|e| e.1),
+            Some(Text::AnthropicAdminKeyReason)
         );
         editor.observe(SensitiveState { epoch: 14, ..SHOWN });
-        assert_eq!(editor.error.get_untracked(), None);
+        assert_eq!(editor.feedback.error.get_untracked(), None);
         editor.observe(SensitiveState { epoch: 15, ..empty });
         send(3, Checked);
         send(3, Failed(KeyCheckFailure::Unavailable));
         assert_eq!(
-            editor.error.get_untracked(),
-            Some((3, Text::AnthropicTryAgain))
+            editor.feedback.error.get_untracked().map(|e| e.1),
+            Some(Text::AnthropicTryAgain)
         );
         send(4, ReadyToSubmit);
         editor.observe(SensitiveState {
@@ -97,12 +96,21 @@ fn only_the_current_attempt_can_fail_and_edits_retire_its_error() {
             ..empty
         });
         send(4, Unverified);
-        assert_eq!(editor.error.get_untracked(), None);
+        assert_eq!(editor.feedback.error.get_untracked(), None);
+        for reason in [KeyRejection::Credit, KeyRejection::RateLimited] {
+            send(5, ReadyToSubmit);
+            send(5, Rejected(reason));
+            assert_eq!(
+                editor.feedback.error.get_untracked().map(|e| e.1),
+                Some(Text::AnthropicTryAgain)
+            );
+        }
     });
 }
 
 thread_local! {
     static EXERCISE: Cell<Option<fn(Editor)>> = const { Cell::new(None) };
+    static TRIGGER: Cell<nsh_core::NodeId> = const { Cell::new(0) };
     static CONTROLS: Cell<Option<[nsh_core::NodeId; 2]>> = const { Cell::new(None) };
 }
 
@@ -113,7 +121,7 @@ impl Component for BoundRow {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let editor = Editor::new(computed(|| false));
+        let editor = Editor::new(computed(|| false), Feedback::new());
         let owner = Arc::new(());
         editor.binding.replace(Some(KeyBinding::detached(&owner)));
         editor.ready.set(true);
@@ -141,6 +149,16 @@ fn exercise(f: fn(Editor)) -> Vec<MountItem> {
     mounted(f).0.commit().map_or_default(|b| b.items)
 }
 
+fn press(core: &mut Core<crate::platform::TextEngine>, f: fn(Editor)) {
+    EXERCISE.set(Some(f));
+    assert!(core.component_event(
+        TRIGGER.get(),
+        EventKind::Press,
+        &EventPayload::Press(nsh_core::PressEvent::default())
+    ));
+    assert!(EXERCISE.take().is_none());
+}
+
 fn mounted(f: fn(Editor)) -> (Core<crate::platform::TextEngine>, [nsh_core::NodeId; 2]) {
     let mut core = Core::new(
         crate::platform::TextEngine::default(),
@@ -156,13 +174,8 @@ fn mounted(f: fn(Editor)) -> (Core<crate::platform::TextEngine>, [nsh_core::Node
             _ => None,
         })
         .unwrap();
-    EXERCISE.set(Some(f));
-    assert!(core.component_event(
-        trigger,
-        EventKind::Press,
-        &EventPayload::Press(nsh_core::PressEvent::default())
-    ));
-    assert!(EXERCISE.take().is_none());
+    TRIGGER.set(trigger);
+    press(&mut core, f);
     let [eye, submit] = CONTROLS.take().unwrap();
     assert_ne!(eye, submit);
     for button in [eye, submit] {
@@ -177,7 +190,7 @@ fn mounted(f: fn(Editor)) -> (Core<crate::platform::TextEngine>, [nsh_core::Node
 }
 
 #[derive(Default)]
-struct EditorCalls(RefCell<Vec<(&'static str, Ticket)>>);
+struct EditorCalls(RefCell<Vec<(&'static str, Ticket)>>, bool);
 
 impl sensitive::Editors for EditorCalls {
     fn fill(&self, _: Ticket, _: &SensitiveText) -> Result<SensitiveState, Refused> {
@@ -210,9 +223,15 @@ impl sensitive::Editors for EditorCalls {
             return Err(Refused::TooLong);
         }
         self.0.borrow_mut().push(("take", ticket));
-        into[..6].copy_from_slice(b"sample");
+        let took = if self.1 {
+            into.fill(0);
+            Took::TooLong
+        } else {
+            into[..6].copy_from_slice(b"sample");
+            Took::Draft { len: 6 }
+        };
         Ok((
-            sensitive::Took::Draft { len: 6 },
+            took,
             SensitiveState {
                 visit: SHOWN.visit,
                 epoch: ticket.epoch + 1,
@@ -234,24 +253,44 @@ impl sensitive::Editors for EditorCalls {
     }
 }
 
+fn submit_once(editor: Editor) {
+    let (submit, submissions) = async_channel::bounded(1);
+    editor.submissions.replace(Some(submissions));
+    submit
+        .try_send(Submission {
+            ticket: Ticket {
+                node: editor.field.node().unwrap(),
+                epoch: SHOWN.epoch,
+            },
+            pending: Arc::new(()),
+        })
+        .unwrap();
+    editor.submit();
+}
+
+#[test]
+fn an_oversize_take_reports_a_format_error_instead_of_an_outage() {
+    sensitive::install(Rc::new(EditorCalls(RefCell::default(), true)));
+    let (mut core, _) = mounted(submit_once);
+    core.run_component_tasks();
+    for task in core.take_main_thread_tasks() {
+        task.run();
+    }
+    core.run_component_tasks();
+    press(&mut core, |editor| {
+        assert_eq!(
+            editor.feedback.error.get_untracked().map(|e| e.1),
+            Some(Text::AnthropicFormat)
+        );
+        assert!(!editor.observed.get_untracked().unwrap().filled);
+    });
+}
+
 #[test]
 fn a_dropped_take_clears_just_the_original_ticket() {
     let calls = Rc::new(EditorCalls::default());
     sensitive::install(Rc::<EditorCalls>::clone(&calls));
-    let (mut core, _) = mounted(|editor| {
-        let (submit, submissions) = async_channel::bounded(1);
-        editor.submissions.replace(Some(submissions));
-        submit
-            .try_send(Submission {
-                ticket: Ticket {
-                    node: editor.field.node().unwrap(),
-                    epoch: SHOWN.epoch,
-                },
-                pending: Arc::new(()),
-            })
-            .unwrap();
-        editor.submit();
-    });
+    let (mut core, _) = mounted(submit_once);
     core.run_component_tasks();
     drop(core.take_main_thread_tasks());
     core.run_component_tasks();
@@ -262,6 +301,32 @@ fn a_dropped_take_clears_just_the_original_ticket() {
     assert!(
         matches!(calls.0.take().as_slice(), [("clear", ticket)] if ticket.epoch == SHOWN.epoch)
     );
+    press(&mut core, |editor| {
+        let cleared = editor.observed.get_untracked().unwrap();
+        assert!(!cleared.filled && !cleared.shown && cleared.epoch == SHOWN.epoch + 1);
+    });
+}
+
+#[test]
+fn an_attempt_and_an_edit_with_the_same_number_get_separate_timers() {
+    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let _entered = clock.enter();
+    let (mut core, _) = mounted(|editor| {
+        let request = editor.begin(None).unwrap();
+        assert!(editor.refused(&request, None, Text::AnthropicTryAgain));
+    });
+    core.run_component_tasks();
+    clock.advance_to(clock.now() + Duration::from_secs(6));
+    press(&mut core, |editor| {
+        editor.outcome(Some((SHOWN.epoch, KeyCheckOutcome::ReadyToSubmit)));
+        editor.outcome(Some((SHOWN.epoch, KeyCheckOutcome::Unverified)));
+    });
+    core.run_component_tasks();
+    clock.advance_to(clock.now() + Duration::from_secs(4));
+    core.run_component_tasks();
+    press(&mut core, |editor| {
+        assert!(editor.feedback.error.get_untracked().is_some());
+    });
 }
 
 #[test]
@@ -432,8 +497,26 @@ fn a_replaced_editor_retires_the_take_even_if_it_reports_an_empty_draft() {
         };
         editor.observe(empty);
         assert!(!request.live());
-        assert!(!editor.refused(&request, Some(empty), Text::AnthropicTryAgain));
-        assert_eq!(editor.error.get_untracked(), None);
+        assert!(!editor.refused(&request, None, Text::AnthropicTryAgain));
+        assert_eq!(
+            editor.feedback.error.get_untracked().map(|e| e.1),
+            Some(Text::AnthropicTryAgain)
+        );
+        assert!(!editor.ready.get_untracked());
+    });
+    exercise(|editor| {
+        let request = editor.begin(None).unwrap();
+        assert!(editor.refused(&request, None, Text::AnthropicTryAgain));
+        editor.observe(SensitiveState {
+            epoch: 12,
+            visit: 2,
+            ..Default::default()
+        });
+        assert_eq!(
+            editor.feedback.error.get_untracked().map(|e| e.1),
+            Some(Text::AnthropicTryAgain)
+        );
+        assert!(!editor.ready.get_untracked());
     });
 }
 
@@ -448,7 +531,7 @@ fn escape_or_a_different_empty_epoch_supersedes_the_queued_take() {
         };
         editor.observe(empty);
         assert!(!editor.refused(&request, None, Text::AnthropicTryAgain));
-        assert_eq!(editor.error.get_untracked(), None);
+        assert_eq!(editor.feedback.error.get_untracked(), None);
         editor.observe(SensitiveState { epoch: 13, ..SHOWN });
         let next = editor.begin(None).unwrap();
         editor.observe(SensitiveState { epoch: 15, ..empty });
@@ -457,7 +540,7 @@ fn escape_or_a_different_empty_epoch_supersedes_the_queued_take() {
             Some(SensitiveState { epoch: 14, ..empty }),
             Text::AnthropicTryAgain
         ));
-        assert_eq!(editor.error.get_untracked(), None);
+        assert_eq!(editor.feedback.error.get_untracked(), None);
         assert_eq!(editor.observed.get_untracked().unwrap().epoch, 15);
     });
 }
@@ -699,8 +782,8 @@ fn a_refusal_timeout_or_late_empty_take_reports_only_on_the_original_draft() {
         let request = editor.begin(None).unwrap();
         assert!(editor.refused(&request, None, Text::AnthropicTryAgain));
         assert_eq!(
-            editor.error.get_untracked(),
-            Some((11, Text::AnthropicTryAgain))
+            editor.feedback.error.get_untracked().map(|e| e.1),
+            Some(Text::AnthropicTryAgain)
         );
         editor.observe(SensitiveState { epoch: 12, ..SHOWN });
         let mut request = editor.begin(None).unwrap();
@@ -708,8 +791,8 @@ fn a_refusal_timeout_or_late_empty_take_reports_only_on_the_original_draft() {
         assert!(!request.live());
         assert!(editor.refused(&request, None, Text::AnthropicTryAgain));
         assert_eq!(
-            editor.error.get_untracked(),
-            Some((12, Text::AnthropicTryAgain))
+            editor.feedback.error.get_untracked().map(|e| e.1),
+            Some(Text::AnthropicTryAgain)
         );
         editor.observe(SensitiveState { epoch: 13, ..SHOWN });
         let mut request = editor.begin(None).unwrap();
@@ -722,13 +805,13 @@ fn a_refusal_timeout_or_late_empty_take_reports_only_on_the_original_draft() {
         editor.observe(empty);
         assert!(editor.refused(&request, Some(empty), Text::AnthropicTryAgain));
         assert_eq!(
-            editor.error.get_untracked(),
-            Some((13, Text::AnthropicTryAgain))
+            editor.feedback.error.get_untracked().map(|e| e.1),
+            Some(Text::AnthropicTryAgain)
         );
         editor.observe(SensitiveState { epoch: 15, ..SHOWN });
         let old = editor.begin(None).unwrap();
         editor.observe(SensitiveState { epoch: 16, ..SHOWN });
         assert!(!editor.refused(&old, None, Text::AnthropicTryAgain));
-        assert_eq!(editor.error.get_untracked(), None);
+        assert_eq!(editor.feedback.error.get_untracked(), None);
     });
 }

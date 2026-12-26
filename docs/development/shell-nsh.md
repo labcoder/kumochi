@@ -3584,8 +3584,12 @@ its late reply cannot release the replacement. Hide does not depend on a Show pe
 A refusal or timeout can clear and report only
 on the original epoch. A returned take can also report on its own empty epoch, never on an
 unrelated empty observation such as Escape. A different editor visit revokes the request.
-A refusal is announced politely for ten seconds or until the next edit. The field remains
-editable. Until the verify-before-save path is integrated, even a taken draft is wiped
+If a native clear retires the editor instead of emptying it, the row mounts a fresh field
+and asks the person to try again if a draft was lost. Each refusal has its own ten-second
+timer on the row, independent of the attempt. Editing dismisses it sooner. Removal and
+retry come from the model's `Removal`, not the heading or notice. Both hide saved dots
+and block entry until settled. Welcome points to Settings for the retry.
+Until the verify-before-save path is integrated, even a taken draft is wiped
 and reported as a temporary failure, never sent to the current
 save-first path. Enabling the row needs both native adapters and the verified-commit owner;
 the latter must supply the submit origin, attempt, expiry, saved-key state and reconciliation.
