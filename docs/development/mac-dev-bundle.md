@@ -1,7 +1,8 @@
 # macOS bundles
 
 A signed, provisioned bundle is the only way the brain gets its data protection keychain groups
-on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused. `cargo xtask
+on macOS: an unsigned or ad-hoc Cargo build can't hold them, so its shell opens but starts no
+brain, and its brain refuses before it makes or locks a data folder. `cargo xtask
 mac-bundle` builds that bundle for the Dev edition by default. It's for development on a Mac
 you've provisioned. `--beta` stages the distinct Release edition with a Developer ID Application
 certificate and two Release Developer ID profiles. That is packaging only: the Release shell and

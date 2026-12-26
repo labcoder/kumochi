@@ -546,9 +546,11 @@ impl<S: InstanceStore> Root<S> {
             .map(drop)
     }
 
-    /// Admits the parent shell on `pair` by `by`: a fence, custody, a fence again, the item,
-    /// the key, READY, the handshake and the greeting, then the commit claim. It runs once: a
-    /// later call refuses without touching the root. The attempt is in the root before its first
+    /// Admits the parent shell on `pair` by `by`: a fence, this process as the item's writer,
+    /// custody, a fence again, the item, the key, READY, the handshake and the greeting, then the
+    /// commit claim. `store` comes before `custody` in every mode, so a process that isn't
+    /// entitled to the item looks up, makes and locks no folder. It runs once: a later call
+    /// refuses without touching the root. The attempt is in the root before its first
     /// item call, so settlement finds whatever a refusal or a dropped call left.
     ///
     /// # Errors
@@ -576,13 +578,13 @@ impl<S: InstanceStore> Root<S> {
         if P::closed(&pair) {
             return Err(ParentBoundError::Refused);
         }
+        let store = Arc::new(store().map_err(|_| ParentBoundError::Refused)?);
         let custody = custody().map_err(|error| match error {
             CustodyError::Busy => ParentBoundError::Busy,
             CustodyError::Untrusted => ParentBoundError::Untrusted,
             _ => ParentBoundError::Refused,
         })?;
         fence()?;
-        let store = Arc::new(store().map_err(|_| ParentBoundError::Refused)?);
         let attempt = self.instance.insert(InstanceAttempt::new(custody, store));
         let key = OwnedKey::generate().map_err(|_| ParentBoundError::Refused)?;
         attempt
