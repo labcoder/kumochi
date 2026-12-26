@@ -22,8 +22,8 @@ into its controls. Under **Appearance**,
 **Solid**. A choice is listed only where the system can draw it. If it can't, the dock uses the
 richest one it can, or Solid when transparency is reduced or a Windows contrast theme is on, without changing your preference. The backdrop is for the dock's peek and panel; Kumochi's
 own window, from **Open as window**, is always solid. **Panel width** sets how wide the peek and the
-docked panel open: **Small**, **Medium** (the default) or **Large**. The change shows at once. Larger text
-widens them further. The panel opens at no more than about half the screen's width, so on a small display two
+docked panel open: **Small**, **Medium** (the default) or **Large**. The change shows at once. On Windows,
+larger text widens them further. The panel opens at no more than about half the screen's width, so on a small display two
 choices can look the same. In a wide panel Kumo's answers keep to a comfortable line length, while tables and
 code use the full width. Kumochi's own window keeps its size. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
@@ -49,6 +49,12 @@ it back on there. **Kumo’s frame rate** offers **Balanced**
 (every refresh when Kumo has your attention, and slower when it's small beside other things) or **Uncapped** (the display's refresh rate everywhere while Kumo is animating). A setting whose save takes a moment shows **Saving…** in place of its description, and a refused
 save goes back to the saved choice and says **Not saved. Try again.** there; point at it to see why. Nothing on the page moves meanwhile. The description returns once a save of
 that setting succeeds, or once you edit a refused name. Confirmed changes take effect without restarting.
+
+**Text size.** On Windows, Kumochi's text follows the system's text size. On a Mac, it doesn't
+follow **Text size** in System Settings, under **Accessibility → Display**. To make it bigger on a
+Mac, use **Zoom** under **Accessibility**, or choose **Larger Text** under **Displays**, which enlarges
+everything on the screen
+([Apple's guide](https://support.apple.com/guide/mac-help/increase-the-size-of-whats-on-your-screen-mchlbc4c53ca/mac)).
 
 In Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one, wrapping at
 either end, on Windows and the Mac. In the GPUI shell, focus returns to the Settings frame; use
