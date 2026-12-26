@@ -61,17 +61,22 @@ from is each platform's load policy: Windows stages the pins and checks the impo
 (`platform/sherpa/staging.rs`); the Mac has none yet, so speech input stays off there until G4
 adds one.
 
-An absolute path to `dlopen` names only the library itself. In a process without the hardened
-runtime, dyld still resolves its dependencies through its install names, `@rpath` and the
-`DYLD_*` variables, and nothing about the load proves which image was mapped. So G4's Mac policy
-must add an identity check of the loaded image and a dependency check before speech activates
-there; `check_pin` alone isn't enough.
+An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
+separately. Checking a mapped file later can't prevent an initializer running. The Mac
+[Dev packaging check](mac-dev-bundle.md#dormant-speech-leaf-check) therefore keeps hardened
+library validation on (Apple or the executable's team), then restricts non-Apple libraries
+to that team **and** the two final CodeDirectory hashes. These are code identities, not file
+digests. The control applies to the brain executable in every role. Apple system code,
+including Core ML, is not excluded.
 
-That policy will differ, not just port. Apple documents that under the hardened runtime a
-library loads only if Apple or the app's own team signed it, so a downloaded third-party
-library won't load and the Mac natives will likely ship inside the signed bundle rather than be
-fetched and staged (not yet checked on a signed build). The shared hash check still applies to
-whatever path that policy hands it.
+Before signing, `mac-bundle` checks the staged bytes against the two upstream pins and
+reads the arm64 load commands with `otool`. The brain has no private startup link or run
+path. Each dylib in its `Contents/Frameworks` has its own `@rpath` install name and only
+`@loader_path` as a run path. The only private import is sherpa's `@rpath/libonnxruntime.dylib`.
+The check rejects unknown commands, embedded environment overrides, weak, lazy, upward
+and re-export load commands, and any `LC_LOAD_DYLIB` with an `options` line.
+The outer signature covers the nested helper; `codesign` must read back the exact two-hash
+constraint. An unrecognized tool output fails packaging.
 
 ## Offline Mac arm64 ABI fixture
 
@@ -88,10 +93,11 @@ wrong hash must refuse.
 The normal arm64 Mac CI runs those two refusal tests with local scratch and synthetic bytes.
 It does not need the vendor archive or run the native load.
 
-The same protocol module owns a data-only record for the libraries' future signed byte sizes
-and hashes. It has a versioned header and exactly two fixed slots, ONNX Runtime then sherpa-onnx,
-without paths. The codec does not authenticate files; there is no signed loader or packager
-using the record yet, and it is not part of the speech wire.
+The packager writes the protocol module's 88-byte `SignedLibraries` record to the helper's
+`Contents/Resources/speech-libraries.bin` before sealing it. After the header come two fixed
+slots, ONNX Runtime then sherpa-onnx: final signed size and raw SHA-256, no paths. It isn't
+on the speech wire. The codec alone doesn't authenticate files. A future loader must still
+authenticate the package and check both final files **before** loading either.
 
 With the pins already extracted, build the brain test binary with
 `cargo test --locked --offline -p kumochi-brain --lib --no-run`. Run the reported executable

@@ -24,6 +24,7 @@ mod icon;
 mod notarize;
 mod plist;
 mod process;
+mod speech;
 
 const APP_ID: &str = "com.apple.application-identifier";
 const TEAM_ID: &str = "com.apple.developer.team-identifier";
@@ -59,7 +60,9 @@ const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+    "  mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture [--speech-libraries <dir>]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+                    --speech-libraries needs --shell nsh and the Dev speech fixture.
+                    It signs the two pinned arm64 dylibs locally, without loading them.
                     for an Anthropic API key check, use --shell nsh --first-light --key-paste
                     and confirm 'first-light API-key paste: enabled'. Without --key-paste
                     you can't add or replace a key. --first-light adds the drawing replay;
@@ -156,6 +159,7 @@ struct Args {
     first_light: bool,
     key_paste: bool,
     speech_leaf_fixture: bool,
+    speech_libraries: Option<PathBuf>,
     live_budget: Option<u32>,
     identity: String,
     shell_profile: PathBuf,
@@ -211,29 +215,8 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         read(&args.shell_profile, "shell")?,
         read(&args.brain_profile, "brain")?,
     );
-    let checked = |now: &str| {
-        for role in [&shell, &brain] {
-            check(
-                &role.profile,
-                role.id,
-                ids.instance_group,
-                &args.identity,
-                now,
-                args.mode,
-            )
-            .with_context(|| format!("the {} profile", role.name))?;
-        }
-        ensure!(
-            shell.profile.team == brain.profile.team,
-            "the two profiles belong to different teams"
-        );
-        ensure!(
-            shell.profile.prefix == brain.profile.prefix,
-            "the two profiles have different App ID prefixes"
-        );
-        Ok(())
-    };
-    checked(&utc_now()?)?;
+    let checked = || check_pair([&shell, &brain], &args, ids.instance_group);
+    checked()?;
     let (team, prefix) = (&shell.profile.team, &shell.profile.prefix);
     let notary = notarize::profile();
     // Asked before the build, so broken credentials fail fast and a dormant beta stays unstamped.
@@ -244,7 +227,12 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         Timestamp::Omitted
     };
 
-    std::fs::create_dir(&args.out).context("creating the output folder, which must not exist")?;
+    if args.speech_libraries.is_some() {
+        speech::private_output(&args.out)?;
+    } else {
+        std::fs::create_dir(&args.out)
+            .context("creating the output folder, which must not exist")?;
+    }
     let features = args.features();
     let version = build_version()?;
     let built = build(args.shell, features, args.mode)?;
@@ -254,8 +242,16 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         stage(role, app, &built, version).with_context(|| format!("staging the {}", role.name))?;
     }
     // The build can be long, so a profile that expired meanwhile is refused before signing.
-    checked(&utc_now()?)?;
-    for (role, app) in [(&brain, &brain_app), (&shell, &shell_app)] {
+    checked()?;
+    let constraint = args
+        .speech_libraries
+        .as_deref()
+        .map(|source| speech::stage(source, &brain_app, &args.out, &args.identity, team))
+        .transpose()?;
+    for (role, app, constraint) in [
+        (&brain, &brain_app, constraint.as_deref()),
+        (&shell, &shell_app, None),
+    ] {
         let file = args.out.join(format!("{}.entitlements", role.exe));
         std::fs::write(
             &file,
@@ -267,7 +263,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 role.microphone,
             ))?,
         )?;
-        sign(app, &file, &args.identity, timestamp)
+        sign(app, &file, &args.identity, timestamp, constraint)
             .with_context(|| format!("signing the {}", role.name))?;
     }
     command(
@@ -279,6 +275,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     for (role, app) in [(&brain, &brain_app), (&shell, &shell_app)] {
         audit(app, role.id, ids.instance_group, role.microphone)
             .with_context(|| format!("the signed {}", role.name))?;
+    }
+    if constraint.is_some() {
+        speech::verify(&brain_app, &args.identity, team)?;
     }
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;
@@ -330,8 +329,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
     let (mut first_light, mut key_paste, mut speech_leaf_fixture) = (false, false, false);
-    let mut live_budget = None;
-    let mut shell_kind = None;
+    let (mut live_budget, mut speech_libraries, mut shell_kind) = (None, None, None);
     while let Some(flag) = args.next() {
         if let Some(value) = flag.strip_prefix(LIVE_BUDGET_ARG) {
             let count =
@@ -376,6 +374,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--shell-profile" => ("--shell-profile", &mut shell),
             "--brain-profile" => ("--brain-profile", &mut brain),
             "--out" => ("--out", &mut out),
+            "--speech-libraries" => ("--speech-libraries", &mut speech_libraries),
             // An unknown argument could be a misplaced hash or path, so it isn't echoed.
             _ => bail!("mac-bundle doesn't take that argument"),
         };
@@ -410,11 +409,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         !first_light || shell_kind == Shell::Nsh,
         "--first-light needs --shell nsh: only the NativeShell shell has a first-light link"
     );
-    let identity = identity.context("mac-bundle needs --identity")?;
-    // Only an exact certificate hash, so codesign never picks an identity by name.
     ensure!(
-        identity.len() == 40 && identity.bytes().all(|b| b.is_ascii_hexdigit()),
-        "--identity is a 40-digit SHA-1 certificate hash"
+        speech_libraries.is_none() || (speech_leaf_fixture && shell_kind == Shell::Nsh),
+        "--speech-libraries needs --speech-leaf-fixture and --shell nsh"
     );
     Ok(Args {
         mode,
@@ -422,12 +419,23 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         first_light,
         key_paste,
         speech_leaf_fixture,
+        speech_libraries: speech_libraries.map(PathBuf::from),
         live_budget,
-        identity: identity.to_ascii_uppercase(),
+        identity: signing_identity(identity)?,
         shell_profile: shell.context("mac-bundle needs --shell-profile")?.into(),
         brain_profile: brain.context("mac-bundle needs --brain-profile")?.into(),
         out: out.context("mac-bundle needs --out")?.into(),
     })
+}
+
+fn signing_identity(value: Option<String>) -> Result<String> {
+    let identity = value.context("mac-bundle needs --identity")?;
+    // Only an exact certificate hash, so codesign never picks an identity by name.
+    ensure!(
+        identity.len() == 40 && identity.bytes().all(|b| b.is_ascii_hexdigit()),
+        "--identity is a 40-digit SHA-1 certificate hash"
+    );
+    Ok(identity.to_ascii_uppercase())
 }
 
 impl Args {
@@ -563,6 +571,30 @@ fn strings(key: &str, json: &[u8]) -> Result<Vec<String>> {
         .with_context(|| format!("the profile's {key} has the wrong type"))
 }
 
+fn check_pair([shell, brain]: [&Role<'_>; 2], args: &Args, group: &str) -> Result<()> {
+    let now = utc_now()?;
+    for role in [shell, brain] {
+        check(
+            &role.profile,
+            role.id,
+            group,
+            &args.identity,
+            &now,
+            args.mode,
+        )
+        .with_context(|| format!("the {} profile", role.name))?;
+    }
+    ensure!(
+        shell.profile.team == brain.profile.team,
+        "the two profiles belong to different teams"
+    );
+    ensure!(
+        shell.profile.prefix == brain.profile.prefix,
+        "the two profiles have different App ID prefixes"
+    );
+    Ok(())
+}
+
 /// The profile is a current macOS one from a well-formed team, for exactly `id`, authorizing
 /// `identity`'s certificate, allowing both of the role's keychain groups, and of the kind the mode
 /// signs with: Developer ID for beta, development otherwise.
@@ -668,13 +700,16 @@ fn signature(app: &Path) -> Result<(Value, Vec<u8>)> {
         &["-d", "--xml", "--entitlements", "-"],
         app,
     )?;
+    Ok((to_json(&signed)?, description(app)?))
+}
+
+fn description(app: &Path) -> Result<Vec<u8>> {
     // codesign writes the description to stderr, so the shell moves it to stdout.
     let mut display = Command::new("/bin/sh");
     display
         .args(["-c", "exec /usr/bin/codesign -dvvv \"$1\" 2>&1", "sh"])
         .arg(app);
-    let display = bounded("codesign", &mut display, None, SIGN_WAIT)?;
-    Ok((to_json(&signed)?, display))
+    bounded("codesign", &mut display, None, SIGN_WAIT)
 }
 
 /// The checks `audit` makes, on what it read: no debugger entitlement, the hardened runtime on
@@ -995,16 +1030,25 @@ fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64)
     Ok(())
 }
 
-fn sign(app: &Path, entitlements: &Path, identity: &str, timestamp: Timestamp) -> Result<()> {
+fn sign(
+    app: &Path,
+    entitlements: &Path,
+    identity: &str,
+    timestamp: Timestamp,
+    constraint: Option<&Path>,
+) -> Result<()> {
     let entitlements = entitlements
         .to_str()
         .context("an entitlements path that is text")?;
-    command(
-        "/usr/bin/codesign",
-        &sign_args(entitlements, identity, timestamp),
-        app,
-    )
-    .map(drop)
+    let mut args = sign_args(entitlements, identity, timestamp).to_vec();
+    if let Some(path) = constraint {
+        args.extend([
+            "--enforce-constraint-validity",
+            "--library-constraint",
+            path.to_str().context("a text constraint path")?,
+        ]);
+    }
+    command("/usr/bin/codesign", &args, app).map(drop)
 }
 
 /// codesign's arguments before the app. Only a bundle that will be notarized is given a secure

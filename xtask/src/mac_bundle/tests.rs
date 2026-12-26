@@ -90,6 +90,7 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
             first_light: false,
             key_paste: false,
             speech_leaf_fixture: false,
+            speech_libraries: None,
             live_budget: None,
             identity: SHA1.to_owned(),
             shell_profile: "s".into(),
@@ -971,6 +972,35 @@ fn speech_leaf_fixture_build_selects_only_its_feature_and_excludes_other_modes()
     )
     .unwrap_err();
     assert_eq!(repeated.to_string(), "--speech-leaf-fixture given twice");
+}
+
+#[test]
+fn signed_speech_inputs_are_opt_in_only_on_the_native_dev_fixture() {
+    let required = [
+        "--identity",
+        SHA1,
+        "--shell-profile",
+        "s",
+        "--brain-profile",
+        "b",
+        "--out",
+        "out",
+    ];
+    let fixture = ["--speech-leaf-fixture", "--shell", "nsh"];
+    let libraries = ["--speech-libraries", "local"];
+    let parse = |flags: &[&str]| args(&[required.as_slice(), flags].concat());
+    let selected = [fixture.as_slice(), libraries.as_slice()].concat();
+    assert_eq!(
+        parse(&selected).unwrap().features(),
+        Some(SPEECH_LEAF_FIXTURE)
+    );
+    assert!(parse(&libraries).is_err());
+    assert!(parse(&[&fixture[..1], &libraries].concat()).is_err());
+    assert!(parse(&[&fixture[1..], &libraries].concat()).is_err());
+    assert!(parse(&[selected.as_slice(), &libraries].concat()).is_err());
+    for flag in ["--beta", "--first-light", "--key-paste", "--live-budget=1"] {
+        assert!(parse(&[selected.as_slice(), &[flag]].concat()).is_err());
+    }
 }
 
 #[test]
