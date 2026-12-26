@@ -780,14 +780,16 @@ a window or launches the product, and removes its registrations when it ends.
 
 `xtask cold-start <path-session.txt> [--new-files]` runs ten input-free launches of NativeShell
 as the gate identity. It measures from process creation to the first dock present **after the
-pill's first visible style**, the earliest that could show the pill. A present during placement
-can still be empty; this is not a pixel check. The tool builds the images it launches, or takes
-pinned ones ([the gate identity](gate-identity.md)).
+UI thread marks the pill's first visible style**. The report calls it “the earliest that could
+show the pill”. Even the counted present can be empty: this is not a pixel check. The tool
+builds the images it launches, or takes pinned ones ([the gate identity](gate-identity.md)).
 
 Every launch must take at most 400 ms, and the median of launches 2–10 at most 325 ms. Use
 `--new-files` only to attest that launch 1 is the first start of newly installed or updated
-files. The report keeps that launch but doesn't apply the 400 ms limit to it. A fresh profile
-alone doesn't qualify. Neither staging nor the hashes can establish whether files have run.
+files. This includes images the tool builds from changed code if those images have never run.
+Running the build command again, staging another copy or creating a fresh profile doesn't
+qualify. The report keeps that launch but doesn't apply the 400 ms limit to it. Neither staging
+nor the hashes can establish whether files have run.
 
 The complete stdout **and** stderr transcript is required evidence. In Git Bash, choose a fresh
 absolute filename outside the repository, in an existing folder, whose name ends in
@@ -815,8 +817,11 @@ Each launch works like this:
   one process the run launched.
 - The run waits up to 3 s for the brain and both its workers, records for 3 s, and stops the trace.
   The shell quits on its own after 8 s, and every process must exit cleanly.
-- On quit the shell reports its process ID and first visible pill style's QPC (`pill-style.txt`).
-  A missing, duplicate, stale or tied timestamp, or no later present, leaves the launch unmeasured.
+- On quit the shell reports its process ID and the UI thread's QPC (`pill-style.txt`). The
+  marker runs after the batch that applies the visible pill style. If the UI thread paints
+  between applying the batch and running the marker, the time can read up to about one frame
+  late. Don't tune against that frame. A missing, duplicate, stale or tied timestamp, or no
+  later present, leaves the launch unmeasured.
 - The dock's chain is the one that presented at a sync interval above 0 and showed a present. A
   chain that never waits is a fill shader's own visual, which NativeShell hosts once it has
   settled ([shell-nsh.md](shell-nsh.md)). No waiting chain, or several, leaves the launch
@@ -841,9 +846,10 @@ Each launch works like this:
   `anchor_estimate_ms` is not a physical lower bound, because the creation time's own granularity
   is outside that bracket.
 
-`cold.tsv` ends with nearest-rank p50, p95 and maximum; no outlier is dropped. These are fresh
-processes, not a cache-flushed boot: OS caches aren't purged. Launch 1 starts a profile already
-marked onboarded, so onboarding's own start cost is unmeasured.
+`cold.tsv` ends with nearest-rank p50, p95 and maximum for all ten, then launch 1, whether it
+was a first start of new files, the slowest ordinary launch and the warm median. No outlier is
+dropped. These are fresh processes, not a cache-flushed boot: OS caches aren't purged. Launch 1
+starts a profile already marked onboarded, so onboarding's own start cost is unmeasured.
 
 ### Offline drawing timing
 

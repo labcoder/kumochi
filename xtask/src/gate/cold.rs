@@ -139,10 +139,11 @@ fn score(
     let first = samples[0];
     samples[1..].sort_by(f64::total_cmp);
     let warm = samples[5];
+    let warm_max = samples[9];
     let slowest = if new_files {
-        samples[9]
+        warm_max
     } else {
-        samples[9].max(first)
+        warm_max.max(first)
     };
     samples.sort_by(f64::total_cmp);
     writeln!(
@@ -150,8 +151,12 @@ fn score(
         "n=10 successful=10 attempted=10 p50_upper_ms={:.6} p95_upper_ms={:.6} max_upper_ms={:.6}; nearest-rank; no outliers removed\nfirst_upper_ms={first:.6} new_files={new_files} ordinary_max_upper_ms={slowest:.6} budget_ms=400 warm_p50_upper_ms={warm:.6} warm_budget_ms=325; the earliest that could show the pill",
         samples[4], samples[9], samples[9]
     )?;
-    ensure!(slowest <= 400.0, "ordinary dock start exceeds 400 ms");
+    ensure!(warm_max <= 400.0, "ordinary dock start exceeds 400 ms");
     ensure!(warm <= 325.0, "warm dock start median exceeds 325 ms");
+    ensure!(
+        slowest <= 400.0,
+        "launch 1 exceeds 400 ms; only a first start of new files declared in advance with --new-files is exempt"
+    );
     Ok(())
 }
 
@@ -312,6 +317,20 @@ mod tests {
         ] {
             assert!(pill_style(text, 17).is_err());
         }
+    }
+
+    #[test]
+    fn only_a_first_launch_overrun_explains_the_new_files_exception() {
+        let error = |launches| {
+            score(std::io::sink(), launches, FirstLaunch::Ordinary)
+                .unwrap_err()
+                .to_string()
+        };
+        let mut launches = [325.0; 10];
+        launches[0] = 401.0;
+        assert!(error(launches).contains("--new-files"));
+        launches[9] = 401.0;
+        assert!(!error(launches).contains("--new-files"));
     }
 
     #[test]

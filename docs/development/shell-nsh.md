@@ -57,10 +57,11 @@ On Windows, `main` goes in this order:
 4. It logs `shell started` with the build, the identity and the edition.
 5. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
-The Windows Gate build notes the first time the pill has confirmed visible geometry and
-positive opacity in its style. On quit, off the UI thread, it writes `pill-style <pid> <qpc>`
-to stdout. The [cold-start gate](input.md#cold-start) uses this to exclude an empty present
-on first show. It isn't a paint callback or proof that the pill reached the display.
+When the placed pill first has visible geometry and positive opacity, the Windows Gate build
+queues a clock reading on the UI thread, after it applies that style. On quit, off the UI
+thread, the shell writes `pill-style <pid> <qpc>` to stdout. The
+[cold-start gate](input.md#cold-start) excludes presents before the marker. The marker is
+not a paint callback or proof that the pill reached the display.
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
 it only through `Host::start`, and the root through the traits [below](#platform-contract). On

@@ -724,7 +724,11 @@ impl crate::platform::Dock for super::Windows {
     }
 
     fn pill_visible() {
-        super::PILL_STYLE.get_or_init(presence::performance_counter);
+        if super::PILL_STYLE.get().is_none() {
+            drop(nsh_core::element::run_on_main_thread(|| {
+                super::PILL_STYLE.get_or_init(presence::performance_counter);
+            }));
+        }
     }
 
     fn place_again() {

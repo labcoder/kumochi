@@ -577,6 +577,19 @@ mod tests {
     }
 
     #[test]
+    fn the_omitted_dock_present_cannot_borrow_the_first_rows_display_proof() {
+        let rows = parse(&csv(&waiting(&seed_row(386, 20, "7", "0"))), 35620).unwrap();
+        let windows = shown(&[(1, false), (9, true)]);
+        assert!(rows.dock(&windows, PACE).is_err());
+        let after_seed = Pace {
+            pill_style: 380,
+            ..PACE
+        };
+        let first = rows.dock(&windows, after_seed).unwrap();
+        assert_eq!((first.present, first.displayed), (386, 399));
+    }
+
+    #[test]
     fn a_later_pill_needs_its_own_display_proof_and_window_watch() {
         let docks = [(1, false), (9, true)];
         let pace = Pace {
