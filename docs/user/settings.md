@@ -55,7 +55,7 @@ suits your display; a higher cap is smoother and uses more power. Kumochi draws 
 display's refresh divides evenly, so motion stays steady, and Settings shows that rate. On a
 75–119 Hz display that's about half the refresh; choose 120 or 144 there for smoother motion.
 
-**Quit Kumochi** quits as the tray's **Quit** does, asking first if a task is still running and
+**Quit Kumochi** quits as **Quit Kumochi** in the tray menu does, asking first if a task is still running and
 the warning is on. If you can reach **General** while the question is pending, **Cancel Quit**
 lets you stay. The tray menu can't open Settings during the question, and **Cancel Quit** can't
 undo an accepted quit. If you chose **Don’t show this again**, turn on **Ask before quitting during
@@ -68,11 +68,21 @@ a task** in **General** to bring the warning back.
 **Solid**. A choice is listed only where the system can draw it. If it can't, the dock uses the
 richest one it can, or Solid when transparency is reduced or a Windows contrast theme is on, without changing your preference. The backdrop is for the dock's peek and panel; Kumochi's
 own window, from **Open as window**, is always solid. **Panel width** sets how wide the peek and the
-docked panel open: **Small**, **Medium** (the default) or **Large**. The change shows at once. Larger text
-widens them further. The panel opens at no more than about half the screen's width, so on a small display two
+docked panel open: **Small**, **Medium** (the default) or **Large**. The change shows at once. On Windows,
+larger text widens them further. The panel opens at no more than about half the screen's width, so on a small display two
 choices can look the same. In a wide panel Kumo's answers keep to a comfortable line length, while tables and
 code use the full width. Kumochi's own window keeps its size. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice.
+
+**Text size.** On Windows, Kumochi's text follows the system's text size. On a Mac, it doesn't
+follow **Text size** in System Settings, under **Accessibility → Display**. To make it bigger on a
+Mac, use **Zoom** under **Accessibility**, or choose **Larger Text** under **Displays**, which enlarges
+everything on the screen
+([Apple's guide](https://support.apple.com/guide/mac-help/increase-the-size-of-whats-on-your-screen-mchlbc4c53ca/mac)).
+
+## Connections
+
+Manages your [model accounts](accounts.md) and [GitHub connection](github.md).
 
 ## Models
 
@@ -101,10 +111,6 @@ See [voice](voice.md) for installing and removing each part.
 Choose or practice the keys you hold to talk and double-tap to type; see [the
 shortcut](shortcut.md#your-own-shortcut). **Try it here** is only practice: it doesn't open chat,
 record audio or take a screenshot.
-
-## Connections
-
-Manages your [model accounts](accounts.md) and [GitHub connection](github.md).
 
 ## Privacy
 

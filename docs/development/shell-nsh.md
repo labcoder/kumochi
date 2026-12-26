@@ -3851,7 +3851,9 @@ component holds the mouse, a stop left something behind, or the change came firs
 hold voice only, and the next release starts the sources again.
 No mouse move or hover invalidates the watch.
 
-The acknowledgement names the lease it started. Release readiness also requires an open
+The acknowledgement names the lease it started, and is made by `platform/screen_watch.rs`'s
+`answer`, which every system's adapter shares: it starts nothing when the bit is already set or
+no sources are ready, and stops them again when the pump is gone. Release readiness also requires an open
 matching session and input, unexpired cover, and unchanged watch and display generations.
 The proxy invalidates its old display bit on a display or DPI change or destruction, before
 notifying the pump. Without the drawing owner reading these bits never clears them, so a queued wake or
