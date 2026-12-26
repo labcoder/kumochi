@@ -894,8 +894,24 @@ fn everyday_forms_draw_the_same_picture_as_the_plain_chart() {
         "flowchart TB\nA[/One\\] --> B[\\\"Two\"/]".to_owned(),
         "flowchart TB\nA(((One))) --> B(-Two-)".to_owned(),
         "flowchart TB\nA>One] --> B[Two]".to_owned(),
+        "flowchart TB\nA[&#79;ne] ----> B[\"Tw#111;\"]".to_owned(),
     ] {
         assert!(drawn(&source) == expected, "{source:?}");
+    }
+}
+
+#[test]
+fn only_an_entity_keeps_a_bare_group_title_open_at_its_semicolon() {
+    for (header, title) in [
+        ("Q &amp; A;", "Q & A"),
+        ("Team R&D;", "Team R&D"),
+        ("Step #1;", "Step #1"),
+    ] {
+        let items = drawn(&format!("flowchart TB\nsubgraph {header} B[Box]\nend\n"));
+        labelled(&items, title);
+        labelled(&items, "Box");
+        let quoted = format!("flowchart TB\nsubgraph \"{title}\"\nB[Box]\nend\n");
+        assert_eq!(items, drawn(&quoted), "{header}");
     }
 }
 

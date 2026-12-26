@@ -939,7 +939,8 @@ The D1 subset accepts `flowchart` and `graph`, TB/TD/BT/LR/RL directions, box,
 round, pill, diamond, circle and cylinder nodes, chains and spaced `&` fan-out,
 normal/open/dotted/thick labelled links with no, end or both arrowheads, nested
 subgraphs and whole-line `%%` comments. An unquoted label may hold brackets when they
-pair up, as in `a[Sun (hot)]`, and `<br>` in any label is a line break. Subgraphs may set their own direction;
+pair up, as in `a[Sun (hot)]`, and `<br>` in any label is a line break. A longer arrow such as
+`---->` is the ordinary one of its kind. Subgraphs may set their own direction;
 otherwise it inherits from the nearest diagram. Source order determines node
 first-mention order and edge fan-out order.
 
@@ -969,14 +970,20 @@ during fan-out. Other diagrams' ids, non-node ids and retired ids remain
 unavailable. Only new objects consume slots. The log retains
 the original source, so recovery resolves the same references in step order.
 
-Symbolic directions and BR, minimum-length links, edge ids,
-other heads, `@{…}` metadata, accessibility text, other HTML, entity codes,
+Symbolic directions and BR, edge ids,
+other heads, `@{…}` metadata, accessibility text, other HTML, other entity codes,
 Mermaid Markdown strings and non-WireId identifiers return `Unsupported` rather
 than disappearing. Unknown header words, including misspellings, and refused
 statement-leading id bytes also return `Unsupported`; D1 does not distinguish
 an unknown diagram kind from a typo. Malformed or truncated D1 syntax returns `Malformed`, including
 an `import` after an otherwise valid graph. Text and source limits remain enforced;
 labels such as `click style direction end` and `1<2` are ordinary text.
+
+Label text decodes `amp`, `lt`, `gt`, `quot`, `apos`, `nbsp` and decimal or hex character
+numbers, written `&amp;` and `&#38;` or Mermaid's `#amp;` and `#38;`. It decodes once, after
+the tag check, so the result is never markup. A code for a control character, a line
+break or a character XML can't hold is refused. In an unquoted subgraph title, a `;` that
+closes one of these codes is part of the title; any other `;` ends it.
 
 An arrow may name a subgraph, before or after it opens, and meets that group's titled
 frame. Only an arrow compiled from Mermaid can: a plain `edge` record still joins two
@@ -1742,6 +1749,19 @@ deadline. Carried tracks and earlier objects keep their times. A host calls it o
 it observes the activation's first paint. `first_appearance()` is the earliest instant an
 object the view's own step put appears with something to paint, clipped to the deadline, or
 `None` when it put none.
+`settle(now)` ends all of the view's motion at once by dropping its deadline to zero, which is what
+an at-rest view has: every object is in place at its end values and later samples are the same. A
+spin stays at the angle it showed at `now`. A settled view ignores `delay_entrance` and has no
+`first_appearance()`, and a later step moves only what it puts or changes itself.
+
+**Reduce motion** is applied once, in shell-core's `Presenter`, for every shell that passes the
+system's setting to `set_motion`. While it's on, `consume_ready_into` settles each step's
+view before it is installed. It reads `entrance_end()` first, so the step still ends when its
+entrance would have and the steps after it keep their start times. Turning it on settles each open
+scene where it was last sampled and samples its frame again in place, including one still waiting
+for its first paint; a scene a Stop has frozen stays as it is until its cut. Turning it off touches
+no view, so nothing restarts. The frame loop does no extra work: a settled view asks for no frames.
+NativeShell passes the setting. The GPUI shell doesn't, so its drawings always move.
 
 `travels(t)` is true while a position, scale or rotation track, a glide, or a slide, fly or pop
 entrance can still hold ink outside its resting card, delays included. Opacity, draw, color, fade

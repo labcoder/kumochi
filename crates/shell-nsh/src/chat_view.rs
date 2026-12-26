@@ -16,8 +16,8 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, Owner, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString,
     Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
-    font_scale, list, provide_context, px, relative, request_animation_frame, scroll, signal,
-    spawn, stored, timer, untracked, view, when,
+    font_scale, list, provide_context, px, relative, request_animation_frame, signal, spawn,
+    stored, timer, untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -46,7 +46,6 @@ mod card;
 #[path = "chat_view/clip.rs"]
 mod clip;
 pub(crate) use answer::{LINK_SCHEMES, Note, Notes, copy, plain};
-pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
 pub(crate) use row::COPIED_FOR;
 pub(crate) use row::under_newest;
@@ -254,11 +253,6 @@ impl Conversation {
     /// Whether an expanded picture or video covers the host the conversation shows in.
     pub(crate) fn covered(self) -> bool {
         self.pictures.covered()
-    }
-
-    /// Whether a card says why Kumo can't answer now.
-    pub(crate) fn carded(self) -> bool {
-        self.page.with(|p| p.card.is_some())
     }
 
     pub(crate) fn new(chat: Chat) -> Self {
@@ -1187,6 +1181,7 @@ pub(crate) fn content(
             .then(|| conversation.page.with(|p| p.card))
             .flatten()
     });
+    room.follow_card(move || recovery.with(Option::is_some));
     let history = view()
         .flex_grow(1.0)
         .flex_shrink_0()
@@ -1207,20 +1202,14 @@ pub(crate) fn content(
         .child(lightbox::lightbox(list));
     let footer = dynamic(move || {
         recovery.get().map(|shown| {
-            scroll()
-                .keep_content_mounted()
-                .min_h(card::recovery_viewport_min)
-                .flex_shrink(move || f32::from(!shares_footer()))
-                .child(
-                    view()
-                        .flex_col()
-                        .flex_shrink(0.0)
-                        .child(when(
-                            move || !shares_footer(),
-                            move || latest(list, 0.0, || px(0.0)),
-                        ))
-                        .child(card::card(list, shown, shares_footer)),
-                )
+            view()
+                .flex_col()
+                .flex_shrink_0()
+                .child(when(
+                    move || !shares_footer(),
+                    move || latest(list, 0.0, || px(0.0)),
+                ))
+                .child(room.card(card::card(list, shown, shares_footer)))
         })
     });
     (history, footer)

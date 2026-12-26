@@ -10,6 +10,7 @@ use kumochi_scene::text::Bounded;
 use kumochi_shell_core::link::policy::{self, Sent};
 use kumochi_shell_core::link::{LinkHandle, NarrationWake, Session};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
+use kumochi_shell_core::presence::kumo::Motion;
 use kumochi_shell_core::presenter::owner::{self, Port, WakeKind};
 use kumochi_shell_core::presenter::{Completion, Presenter, PreviewRefused, Sample};
 use kumochi_shell_core::runs::{Applied, Registration};
@@ -58,6 +59,13 @@ impl Driver<'_> {
         // Recovered drawings start on a cleared screen, so none keeps the last session's stage.
         self.drawings.placed = None;
         self.drawings.change_pose();
+        owner::draw_changed(self);
+    }
+
+    /// How much the system lets drawings move, at start and on each change. What a reduced motion
+    /// finished is drawn now.
+    pub(crate) fn motion(&mut self, motion: Motion) {
+        self.drawings.presenter.set_motion(motion);
         owner::draw_changed(self);
     }
 
