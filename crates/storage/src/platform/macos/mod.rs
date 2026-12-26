@@ -15,6 +15,8 @@ pub use super::partial::{Left, PartialFile, PublishRefused};
 pub use crate::platform::unix::AcquisitionError;
 #[cfg(any(test, feature = "test-support"))]
 pub use anchored_models::anchor_models_at;
+#[cfg(debug_assertions)]
+pub use anchored_models::apart_from_support;
 pub use anchored_models::{
     check_model_final, create_model_dir, create_model_write, discard_model, discard_model_partial,
     hold_model_chain, hold_model_creation, keep_model_final, model_file, model_final,

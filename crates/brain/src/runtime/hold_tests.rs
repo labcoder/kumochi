@@ -133,13 +133,12 @@ fn install_input(
     stt: SttHandle,
     heard: mpsc::UnboundedReceiver<crate::voice::LoadReport>,
 ) -> Arc<super::voice::HeldFetch> {
-    let (_, tts) = Reports::new();
+    use super::voice::absent;
     let (fetch, _results) = super::voice::held_fetch();
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None, None, None),
-        [heard, tts, Reports::new().1, Reports::new().1],
+        ((Some(stt), heard), absent(), absent(), absent()),
         Arc::<super::voice::HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(

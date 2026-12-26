@@ -90,14 +90,32 @@ impl Models {
     fn at(lock: &Path) -> io::Result<Self> {
         let anchor = lock
             .parent()
-            .filter(|_| lock.is_absolute() && lock.ends_with(LOCK))
+            .filter(|_| lock.ends_with(LOCK))
             .ok_or(io::ErrorKind::PermissionDenied)?;
+        check_scratch(anchor)?;
         Ok(Self(anchor.to_owned()))
     }
 
     pub(in crate::platform) fn open(
         &self,
         names: &[&str],
+    ) -> Result<(PathBuf, ModelFiles), NativeError> {
+        self.open_checked(names, |name, file| {
+            let pin = VoicePart::SpeechInput
+                .files()
+                .find(|pin| pin.name == name)
+                .ok_or(NativeError::Pin)?;
+            check_pin(file, pin.bytes, pin.sha256, None).map_err(|error| match error {
+                PinError::Mismatch => NativeError::Pin,
+                PinError::Io => NativeError::Load,
+            })
+        })
+    }
+
+    fn open_checked(
+        &self,
+        names: &[&str],
+        check: impl Fn(&str, &mut File) -> Result<(), NativeError>,
     ) -> Result<(PathBuf, ModelFiles), NativeError> {
         let anchor = &self.0;
         let models = anchor
@@ -114,14 +132,7 @@ impl Models {
             _ => NativeError::ModelPath,
         })?;
         for (name, file) in names.iter().zip(&mut held.files) {
-            let pin = VoicePart::SpeechInput
-                .files()
-                .find(|pin| pin.name == *name)
-                .ok_or(NativeError::Pin)?;
-            check_pin(file, pin.bytes, pin.sha256, None).map_err(|error| match error {
-                PinError::Mismatch => NativeError::Pin,
-                PinError::Io => NativeError::Load,
-            })?;
+            check(name, file)?;
         }
         for (name, file) in names.iter().zip(&held.files) {
             keep_sealed(anchor, file, &models.join(name), Seal::ReadOnly)
@@ -211,9 +222,7 @@ async fn round_trip(speech: &SpeechHandle) -> Result<(), SpeechError> {
             speech.decode(16_000, &SILENCE),
             speech.decode(16_000, &SILENCE[..8000])
         )?;
-        if speech.unload_owned(generation).await? != generation {
-            return Err(SpeechError::WorkerLost);
-        }
+        speech.unload_owned(generation).await?;
         if !matches!(
             speech.decode(16_000, &SILENCE).await,
             Err(SpeechError::NotLoaded)
@@ -265,7 +274,16 @@ fn claim(shell: &ShellProcess) -> Result<LeafLaunch, ParentBoundError> {
     Ok(LeafLaunch::committed(committed, incarnation))
 }
 
+fn check_scratch(scratch: &Path) -> io::Result<()> {
+    if scratch.is_absolute() && kumochi_storage::apart_from_support(scratch) {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
 fn scratch_lock(scratch: &Path) -> io::Result<File> {
+    check_scratch(scratch)?;
     let anchor = scratch.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let chain = kumochi_storage::hold_private_chain(anchor, scratch)
         .map_err(|_| io::ErrorKind::PermissionDenied)?;
@@ -286,6 +304,52 @@ mod tests {
 
     use super::*;
     use crate::platform::speech_wire::{SpeechReply, SpeechRequest};
+
+    #[test]
+    fn the_model_anchor_must_be_separate_from_application_support() {
+        let support = kumochi_storage::application_support_dir().unwrap();
+        assert!(Models::at(&support.join(LOCK)).is_err());
+        assert!(Models::at(&support.parent().unwrap().join(LOCK)).is_err());
+    }
+
+    #[test]
+    fn a_name_replaced_with_identical_bytes_during_the_last_hash_is_refused() {
+        use sha2::{Digest as _, Sha256};
+
+        let scratch = crate::scratch::dir("speech-name");
+        let root = scratch.canonicalize().unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let models = Models::at(&root.join(LOCK)).unwrap();
+        let dir = root
+            .join(DATA_DIR)
+            .join(MODELS_DIR)
+            .join(VoicePart::SpeechInput.dir());
+        kumochi_storage::create_private_dir(&root, &dir).unwrap();
+        let names = ["encoder.int8.onnx", "tokens.txt"];
+        let write = |name: &str| {
+            let path = dir.join(name);
+            fs::write(&path, b"abc").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        };
+        for name in names {
+            write(name);
+        }
+        let digest = crate::platform::library::hex(&Sha256::digest(b"abc"));
+        let open = |replace| {
+            models
+                .open_checked(&names, |name, file| {
+                    check_pin(file, 3, &digest, None).unwrap();
+                    if replace && name == names[1] {
+                        fs::remove_file(dir.join(names[0])).unwrap();
+                        write(names[0]);
+                    }
+                    Ok(())
+                })
+                .map(drop)
+        };
+        assert_eq!(open(false), Ok(()));
+        assert_eq!(open(true), Err(NativeError::ModelPath));
+    }
 
     #[test]
     fn only_private_pinned_models_below_the_fixture_lock_can_reach_the_recognizer() {
@@ -362,15 +426,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_replacement_does_not_count_as_a_reload() {
-        let (speech, mut requests) = SpeechHandle::detached();
+        let replacement = Generation(1);
+        let (speech, mut requests) = SpeechHandle::detached_at(replacement);
         let play = async {
-            let (_, answer) = requests.recv().await.unwrap();
-            answer
-                .send(Ok((SpeechReply::Loaded, Generation(1))))
-                .unwrap();
+            let (load, answer) = requests.recv().await.unwrap();
+            assert!(matches!(load, SpeechRequest::Load { .. }));
+            answer.send(Ok((SpeechReply::Loaded, replacement))).unwrap();
+            requests.recv().await
         };
-        let (result, ()) = tokio::time::timeout(DEADLINES.unload, async {
-            tokio::join!(round_trip(&speech), play)
+        let result = tokio::time::timeout(DEADLINES.unload, async {
+            tokio::select! {
+                result = round_trip(&speech) => result,
+                _ = play => panic!("a replacement received a decode"),
+            }
         })
         .await
         .unwrap();

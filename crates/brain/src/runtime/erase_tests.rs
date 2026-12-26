@@ -516,6 +516,50 @@ async fn a_request_outside_the_folders_a_start_erases_fails_and_fences_nothing()
 
 #[cfg(windows)]
 #[tokio::test]
+async fn an_old_connections_erase_cannot_release_the_new_ones_voice_install() {
+    use super::voice::absent;
+    use crate::voice::{Reports, stt};
+    use kumochi_protocol::voice::VoicePart::SpeechInput;
+
+    let scratch = Scratch::trusted("erase-voice-start");
+    let mut brain = erasable(&scratch);
+    let (fetch, _results) = super::voice::held_fetch();
+    let (_release, held) = std::sync::mpsc::channel();
+    let (reports, heard) = Reports::new();
+    let (input, _) = stt::held_for_runtime(reports, held);
+    brain.attach_voice(
+        scratch.dir().join("models"),
+        &[],
+        ((Some(input), heard), absent(), absent(), absent()),
+        fetch,
+    );
+    let old = fenced(&mut brain, 1);
+    brain.drop_unrecorded_erase();
+    brain.epoch += 1;
+    let current = fenced(&mut brain, 1);
+    let install = |brain: &mut Brain| {
+        brain
+            .queue_settings(SettingsOp::InstallVoice(SpeechInput), None)
+            .unwrap();
+        brain.pump_settings_offline();
+    };
+    install(&mut brain);
+    assert!(!brain.voice_fetching());
+    assert!(brain.erase_checked(old, Some(false)).is_none());
+    assert!(!brain.voice_fetching());
+    brain
+        .queue_settings(SettingsOp::CancelVoiceInstall, None)
+        .unwrap();
+    brain.pump_settings_offline();
+    assert!(brain.erase_checked(current, Some(false)).is_some());
+    assert!(!brain.voice_fetching());
+    install(&mut brain);
+    assert!(brain.voice_fetching());
+    brain.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn a_fenced_erase_lets_local_writes_go_on() {
     let scratch = Scratch::trusted("erase-writers");
     let mut brain = erasable(&scratch);

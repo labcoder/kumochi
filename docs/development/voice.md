@@ -500,13 +500,21 @@ with: a fetch's result, a handle's report (the token is its ask), a write's resu
 A completion for any other token than the part's current one changes nothing, except while a
 removal holds or drains it (see [Remove](#remove)).
 
-At brain start, with no network, after unfinished removals:
+Windows starts voice after the removal sweep, under kernel containment. `start_speech` starts
+the supervisor and input thread independently of spoken replies. Each handle travels with its
+own report receiver to `Brain::attach_voice`. It starts one installer and orders the receivers
+as `VoicePart::ALL`: speech input, spoken replies, GPU, multilingual. Reconnecting drains
+pending reports into the same installer before the opening view. The parent-bound Mac start
+doesn't attach voice.
 
-1. The speech worker's supervisor with its `SttHandle`, and the `TtsHandle`, start. One that
-   can't start leaves its part `Failed { VoiceLoad }` for the session; it never shows `Loading`.
-   Spoken replies' handle goes into the pump, the one reader of TTS.
-2. Each part listed in `installed` gets a size check of every manifest file. A part that passes
-   loads; one that fails is `Failed { VoiceCorrupt, installed: true }` and doesn't load.
+At startup, without network access:
+
+1. A missing `SttHandle` or `TtsHandle` shows `VoiceUnavailable` for the session, not `Loading`.
+   The pump owns the `TtsHandle`; the GPU and multilingual voices need it too. A started owner
+   whose model fails to load instead reports a load failure.
+2. For each available, installed part, complete manifest sizes allow a load, except that Hold
+   to talk off leaves speech input unloaded. Missing or short files give
+   `Failed { VoiceCorrupt, installed: true }`.
    shortcut: a corrupt file of the right size still loads until an install re-hashes it.
 3. A removal whose folder couldn't be deleted is `Failed { VoiceStorage, installed: false }`.
    One whose folder is gone shows `NotInstalled` while its `RemoveDone` write is in flight, and

@@ -6,6 +6,8 @@ use super::{Containment, ContainmentTier, Job, Mode};
 use crate::{BrainError, config::Config, runtime::Brain};
 
 use crate::engines::claude_code::lane::{Host, Lane};
+use crate::runtime::voice::Started;
+use crate::voice::stt::SttHandle;
 use crate::{runtime::claude, speech, voice};
 
 pub(crate) enum ClaudeSetting {
@@ -95,6 +97,25 @@ pub(crate) fn start(
     drop(claude);
 }
 
+fn start_speech(
+    runtime: &tokio::runtime::Handle,
+    exe: &Path,
+    jobs: &Arc<Job>,
+) -> Started<SttHandle> {
+    let natives = exe
+        .parent()
+        .expect("the brain's path names a file in a folder")
+        .to_path_buf();
+    let (reports, heard) = voice::Reports::new();
+    let stt = speech::SpeechSupervisor::start(exe.to_path_buf(), Arc::clone(jobs))
+        .and_then(|speech| SttHandle::spawn(runtime.clone(), speech, natives, reports))
+        .inspect_err(|error| {
+            tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "speech input can't start");
+        })
+        .ok();
+    (stt, heard)
+}
+
 fn start_voice(
     brain: &mut Brain,
     models: std::path::PathBuf,
@@ -103,22 +124,11 @@ fn start_voice(
     jobs: &Arc<Job>,
 ) {
     use voice::Reports;
-    use voice::stt::SttHandle;
     use voice::supertonic::Supertonic;
     use voice::tts::TtsHandle;
 
     let runtime = tokio::runtime::Handle::current();
-    let natives = exe
-        .parent()
-        .expect("the brain's path names a file in a folder")
-        .to_path_buf();
-    let (stt_reports, stt_heard) = Reports::new();
-    let stt = speech::SpeechSupervisor::start(exe.to_path_buf(), Arc::clone(jobs))
-        .and_then(|speech| SttHandle::spawn(runtime.clone(), speech, natives, stt_reports))
-        .inspect_err(|error| {
-            tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "speech input can't start");
-        })
-        .ok();
+    let input = start_speech(&runtime, exe, jobs);
     let (tts_reports, tts_heard) = Reports::new();
     let windows_x64 = cfg!(all(windows, target_arch = "x86_64"));
     let (supertonic_reports, supertonic_heard) = Reports::new();
@@ -154,8 +164,12 @@ fn start_voice(
     brain.attach_voice(
         models,
         stuck,
-        (stt, tts, gpu, supertonic),
-        [stt_heard, tts_heard, gpu_heard, supertonic_heard],
+        (
+            input,
+            (tts, tts_heard),
+            (gpu, gpu_heard),
+            (supertonic, supertonic_heard),
+        ),
         fetcher,
     );
     if windows_x64 {
@@ -270,6 +284,43 @@ async fn requested_native_workers_refuse_without_containment() {
             matches!(result, Err(BrainError::Helpers(error)) if error.kind() == ErrorKind::Unsupported)
         );
     }
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn missing_speech_worker_leaves_the_windows_reply_owners_running() {
+    use kumochi_protocol::message::{ErrorKey, PartState};
+    use kumochi_protocol::voice::VoicePart;
+
+    let scratch = crate::test_support::Scratch::trusted("voice-missing-worker");
+    let models = scratch.dir().join("models");
+    drop(super::create_model_dir(&models.join(VoicePart::SpokenRepliesGpu.dir())).unwrap());
+    let mut brain = crate::test_support::brain(&scratch, "");
+    assert!(!brain.gpu_container_unowned(&models));
+    let exe = scratch.dir().join("missing.exe");
+    let jobs = Arc::new(Job::new().unwrap());
+    start_voice(&mut brain, models, &[], &exe, &jobs);
+    let view = brain.attached_voice();
+    assert_eq!(
+        view.speech_input,
+        PartState::Failed {
+            key: ErrorKey::VoiceUnavailable,
+            installed: false
+        }
+    );
+    assert_eq!(view.spoken_replies, PartState::NotInstalled);
+    if cfg!(target_arch = "x86_64") {
+        assert_eq!(view.multilingual, Some(PartState::NotInstalled));
+        let gpu = view
+            .gpu
+            .expect("the card folder is found even without enough memory");
+        assert!(gpu.files);
+        assert_eq!(gpu.setup, voice::gpu::fits(super::installed_memory()));
+    } else {
+        assert_eq!(view.multilingual, None);
+        assert_eq!(view.gpu, None);
+    }
+    brain.close().await;
 }
 
 #[cfg(all(test, windows))]

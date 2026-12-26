@@ -53,8 +53,12 @@ fn attach(scratch: &Scratch, saved: &str, input_short: Option<u64>) -> Rig {
     brain.attach_voice(
         models.clone(),
         &[],
-        (Some(stt), Some(tts), None, None),
-        [stt_heard, tts_heard, Reports::new().1, Reports::new().1],
+        (
+            (Some(stt), stt_heard),
+            (Some(tts), tts_heard),
+            absent(),
+            absent(),
+        ),
         Arc::<HeldFetch>::clone(&fetch),
     );
     #[cfg(not(windows))]

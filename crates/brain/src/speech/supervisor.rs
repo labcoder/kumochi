@@ -118,7 +118,12 @@ impl SpeechHandle {
     /// A handle whose requests the test answers.
     #[cfg(test)]
     pub(crate) fn detached() -> (Self, supervise::Played<Speech>) {
-        let (inner, requests) = supervise::detached();
+        Self::detached_at(Generation(0))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detached_at(generation: Generation) -> (Self, supervise::Played<Speech>) {
+        let (inner, requests) = supervise::detached_at(generation);
         let deadlines = DEADLINES;
         (Self { inner, deadlines }, requests)
     }

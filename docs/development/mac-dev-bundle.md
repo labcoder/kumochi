@@ -63,8 +63,9 @@ Before a separately authorized signed check:
    and [both sealed pins](voice-natives.md#signed-mac-speech-package) too.
 2. Export `SIGNED_SPEECH_FIXTURE_SCRATCH` as a fresh, empty, dedicated mode-0700 folder under a
    canonical user-owned APFS parent, outside Application Support and file-provider paths. A
-   directory directly under root-owned `/tmp` does not qualify. The held-folder check verifies
-   privacy, not that the caller chose disposable scratch. Never reuse a previous scratch folder.
+   directory directly under root-owned `/tmp` does not qualify. Before creating the lock and
+   again when deriving the model root, the fixture refuses Application Support, its ancestors
+   and descendants. Privacy checks cannot prove a folder is disposable. Never reuse scratch.
 
 With those checks complete and the run authorized, use the feature matching the package:
 
